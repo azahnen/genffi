@@ -1,5 +1,5 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "fs";
-import { dirname } from "path";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname } from "node:path";
 
 export type File = { path: string; content: string };
 
@@ -8,7 +8,7 @@ export type Result = { name: string; files: File[] };
 export const write = (
   result: Result,
   basePath: string,
-  verbose?: boolean
+  verbose?: boolean,
 ): boolean => {
   let noChanges = true;
   const messages = [];
@@ -30,9 +30,7 @@ export const write = (
 
     if (verbose) messages.push(`  - ${path}: UPDATED`);
   }
-
-  console.log(`- ${result.name}: ${noChanges ? "NO CHANGES" : "UPDATED"}`);
-  messages.forEach((msg) => console.log(msg));
+  messages.forEach((_msg) => {});
 
   return noChanges;
 };

@@ -1,6 +1,6 @@
-// Jest Snapshot v1, https://goo.gl/fbAQLP
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
 
-exports[`generateGoApi handle and fold 1`] = `
+exports[`generateGoApi > handle and fold 1`] = `
 {
   "files": [
     {
@@ -79,7 +79,7 @@ type ReadOnlyBlob interface {
 }
 `;
 
-exports[`generateGoApi simple command handler 1`] = `
+exports[`generateGoApi > simple command handler 1`] = `
 {
   "files": [
     {

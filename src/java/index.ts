@@ -1,7 +1,13 @@
-import { Definition } from "typescript-json-schema";
-import { Defs, constsNs, enumsNs, defs, getValue } from "../common/schema.js";
-import { Result, File } from "../common/io.js";
-import { Generator } from "../common/index.js";
+import type { Definition } from "typescript-json-schema";
+import type { Generator } from "../common/index.js";
+import type { File, Result } from "../common/io.js";
+import {
+  constsNs,
+  type Defs,
+  defs,
+  enumsNs,
+  getValue,
+} from "../common/schema.js";
 import {
   generateDataRecord,
   generateIdentifiersClass,
@@ -11,7 +17,7 @@ import {
 export type OnNamespace = (
   ns: string,
   nsInterface?: string,
-  nsInterfaceDef?: Definition
+  nsInterfaceDef?: Definition,
 ) => void;
 
 export type OnClass = (ns: string, name: string, def?: any) => void;
@@ -36,7 +42,7 @@ export const generateJava = (
   dataNs: string[],
   suffixNs: string[],
   additionalClasses: ClassGenerators = [],
-  hooks?: Hooks
+  hooks?: Hooks,
 ): Result => {
   const definitions = schema.definitions || {};
   let consts: Defs = [];
@@ -55,10 +61,10 @@ export const generateJava = (
     let nsInterface: string | undefined;
     let nsInterfaceDef: Definition | undefined;
     let nsDiscriminator: string | undefined;
-    let nsDiscriminators: { [key: string]: string } = {};
+    const nsDiscriminators: { [key: string]: string } = {};
 
     for (const [key, def] of Object.entries(entries)) {
-      if (dataNs.includes(ns) && def && def.interface) {
+      if (dataNs.includes(ns) && def?.interface) {
         nsInterface = getName(key, ns, suffixNs);
         nsInterfaceDef = def as Definition;
         if (def.discriminator) {
@@ -67,27 +73,23 @@ export const generateJava = (
       }
     }
 
-    if (hooks && hooks.onNamespace) {
+    if (hooks?.onNamespace) {
       hooks.onNamespace(ns, nsInterface, nsInterfaceDef);
     }
 
     for (const [key, def] of Object.entries(entries)) {
       if (dataNs.includes(ns) && def && !def.interface) {
-        if (
-          nsDiscriminator &&
-          def.properties &&
-          def.properties[nsDiscriminator]
-        ) {
+        if (nsDiscriminator && def.properties?.[nsDiscriminator]) {
           // getValue returns a quoted string literal (e.g. `"OpenStore"`); the
           // @JsonSubTypes.Type template re-quotes it, so strip the outer quotes here.
           nsDiscriminators[getName(key, ns, suffixNs)] = getValue(
             def.properties[nsDiscriminator],
             "",
-            true
+            true,
           ).replace(/^"|"$/g, "");
         }
 
-        if (hooks && hooks.onClass) {
+        if (hooks?.onClass) {
           hooks.onClass(ns, getName(key, ns, suffixNs), def);
         }
 
@@ -95,8 +97,8 @@ export const generateJava = (
           generateClass(
             getName(key, ns, suffixNs),
             pkg,
-            generateDataRecord(def, suffixNs, nsInterface)
-          )
+            generateDataRecord(def, suffixNs, nsInterface),
+          ),
         );
       }
     }
@@ -109,9 +111,9 @@ export const generateJava = (
             nsInterfaceDef as Definition,
             suffixNs,
             nsDiscriminators,
-            nsDiscriminator
-          )
-        )
+            nsDiscriminator,
+          ),
+        ),
       );
     }
   }
@@ -120,8 +122,8 @@ export const generateJava = (
     generateClass(
       "Identifiers",
       pkg,
-      generateIdentifiersClass(consts, enums, suffixNs)
-    )
+      generateIdentifiersClass(consts, enums, suffixNs),
+    ),
   );
 
   const classes =
@@ -147,7 +149,7 @@ const getName = (name: string, ns: string, suffixNs: string[]) => {
 const generateClass = (
   name: string,
   pkg: string,
-  generate: Generator
+  generate: Generator,
 ): File => {
   return toFile(name, pkg, generate(name, pkg));
 };

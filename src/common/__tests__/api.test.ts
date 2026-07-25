@@ -1,9 +1,8 @@
-import { describe, it, expect } from "@jest/globals";
+import { describe, expect, it } from "vitest";
 import { generateApi } from "../api.ts";
 
-// resolved against the repo root, which is jest's rootDir
-const fixture = (name: string) =>
-  `src/common/__tests__/${name}.fixtures.ts`;
+// resolved against the repo root, which is vitest's root
+const fixture = (name: string) => `src/common/__tests__/${name}.fixtures.ts`;
 
 // the two fixtures are identical apart from where the enum sits in the source,
 // so resolution must not depend on which one it is
@@ -17,8 +16,9 @@ describe.each([["enum-param"], ["enum-last"]])(
     });
 
     it("should flag struct properties of an enum type", () => {
-      const props = api.structs.find((s) => s.name === "StoreSource")
-        ?.properties;
+      const props = api.structs.find(
+        (s) => s.name === "StoreSource",
+      )?.properties;
 
       expect(props).toEqual([
         { name: "src", type: "string", enum: false },
@@ -47,5 +47,5 @@ describe.each([["enum-param"], ["enum-last"]])(
         { name: "source", type: "StoreSource", enum: false },
       ]);
     });
-  }
+  },
 );

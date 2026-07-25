@@ -1,10 +1,4 @@
-import {
-  BasicType,
-  FunctionType,
-  InterfaceType,
-  Type,
-  VarType,
-} from "./api.ts";
+import type { BasicType, FunctionType, InterfaceType, VarType } from "./api.ts";
 
 export type TypeMapping = Record<BasicType, string>;
 
@@ -25,7 +19,7 @@ export type LangMapper = {
     type: string,
     value: string,
     prefix?: string,
-    pointer?: boolean
+    pointer?: boolean,
   ) => string;
   isCustom: (type: string) => boolean;
   isArray: (type: string) => boolean;
@@ -42,7 +36,7 @@ export const needsLength = (type: string): boolean =>
 export const langMapper = (
   typeMapper: TypeMapper,
   valueMapper: ValueMapper,
-  bridgeMapping?: BridgeMapping
+  bridgeMapping?: BridgeMapping,
 ): LangMapper => {
   const isCustom = (type: string) =>
     !Object.hasOwn(typeMapper, type) &&
@@ -95,19 +89,19 @@ export type BridgeMapping = {
     type: string,
     obj: string,
     func: string,
-    params: string[]
+    params: string[],
   ) => string[];
   body2: (
     f: FunctionType,
     obj: string,
     func: string,
-    params: string[]
+    params: string[],
   ) => string[];
   body3: (
     type: string,
     obj: string,
     func: string,
-    params: string[]
+    params: string[],
   ) => string[];
 
   paramRet: (f: FunctionType) => string[];
@@ -116,13 +110,13 @@ export type BridgeMapping = {
     name: string,
     params: string,
     returns: string,
-    body: string
+    body: string,
   ) => string;
 };
 
 export const typeToLang = (
   type: string,
-  { toArray, toCustom = (type: string) => type, ...mapping }: TypeMapper
+  { toArray, toCustom = (type: string) => type, ...mapping }: TypeMapper,
 ): string => {
   const isArray = type.endsWith("[]");
   const typ = isArray ? type.substring(0, type.length - 2) : type;
@@ -146,12 +140,12 @@ export const typeToLang = (
 export const valueToLang = (
   {
     toArray,
-    toCustom = (type: string, value: string) => value,
+    toCustom = (_type: string, value: string) => value,
     ...mapping
   }: ValueMapper,
   type: string,
   value: string,
-  prefix: string
+  prefix: string,
 ): string => {
   const isArray = type.endsWith("[]");
   const typ = isArray ? type.substring(0, type.length - 2) : type;
@@ -180,7 +174,7 @@ export const bridgeToLang = (
   i: InterfaceType,
   f: FunctionType,
   special: Special,
-  bridge: BridgeMapping
+  bridge: BridgeMapping,
 ): string => {
   const func = bridge.wrapped(i.name, f.name);
   const cfunc = bridge.wrapper(i.name, f.name);
@@ -211,7 +205,7 @@ export const bridgeToLang = (
   const returnType = bridge.return(
     f.returnType,
     special.handle.includes(f.returnType),
-    special.fold.includes(f.returnType)
+    special.fold.includes(f.returnType),
   );
   const paramsFolded = i.fold ? special.folded[i.name]?.params || [] : [];
   const folded = i.fold ? `${special.folded[i.name]?.returnType || ""}\n` : "";
@@ -241,6 +235,6 @@ export const bridgeToLang = (
     cfunc,
     allParams,
     returnType,
-    `${folded}${returns}${cleanup}`
+    `${folded}${returns}${cleanup}`,
   );
 };

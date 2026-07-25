@@ -1,13 +1,13 @@
 import * as TJS from "typescript-json-schema";
 
-import { Result } from "../common/io.js";
+import type { Result } from "../common/io.js";
 
 export type SchemaResult = Result & { obj: any; namespaces: string[] };
 
 export const generateJsonSchema = (
   name: string,
   source: string,
-  fileName: string = "schema"
+  fileName: string = "schema",
 ): SchemaResult => {
   const schema = generate(source);
 
@@ -68,8 +68,8 @@ const generate = (source: string) => {
     new Set(
       symbols
         .filter((s) => s.split(".").length >= 3)
-        .map((s) => s.split(".")[1])
-    )
+        .map((s) => s.split(".")[1]),
+    ),
   );
 
   const fixedSchema = fix(schema, namespaces);
@@ -103,7 +103,7 @@ const fix = (schema: TJS.Definition, namespaces: string[]) => {
     JSON.stringify(newSchema)
       .replaceAll("Ts2xModel.", "")
       .replaceAll(new RegExp(`(${namespaces.join("|")})\\.`, "g"), "$1/")
-      .replaceAll("_1", "")
+      .replaceAll("_1", ""),
   );
 
   normalizeBooleanKeywords(parsed);
@@ -111,7 +111,7 @@ const fix = (schema: TJS.Definition, namespaces: string[]) => {
   deinlineObjects(parsed);
 
   return parsed;
-}
+};
 
 // `typescript-json-schema` has no JSON Schema equivalent for `bigint` and settles
 // on `type: "number"`, so a field the author declared as an arbitrary-precision
@@ -154,7 +154,7 @@ function collapseAnonymousRefs(definitions: { [key: string]: any }): void {
   const bodies = new Map<string, any>(
     Object.entries(definitions)
       .filter(([key]) => anonymousKey.test(key))
-      .map(([key, value]) => [`#/definitions/${key}`, value])
+      .map(([key, value]) => [`#/definitions/${key}`, value]),
   );
 
   if (bodies.size === 0) {
@@ -191,7 +191,9 @@ function collapseAnonymousRefs(definitions: { [key: string]: any }): void {
       adopt(definitions, key, key);
     } else {
       // a namespace container: its values are the definitions
-      Object.keys(value).forEach((key2) => adopt(value, key2, `${key}.${key2}`));
+      Object.keys(value).forEach((key2) => {
+        adopt(value, key2, `${key}.${key2}`);
+      });
     }
   }
 
@@ -252,9 +254,9 @@ function deinlineObjects(schema: any): void {
     if (isSchema(value)) {
       index(value, key);
     } else {
-      Object.entries<any>(value).forEach(([key2, value2]) =>
-        index(value2, `${key}/${key2}`)
-      );
+      Object.entries<any>(value).forEach(([key2, value2]) => {
+        index(value2, `${key}/${key2}`);
+      });
     }
   }
 
@@ -277,8 +279,8 @@ function deinlineObjects(schema: any): void {
       // and this matches what TJS emits for a plain property reference
       const annotations = Object.fromEntries(
         Object.entries(value).filter(
-          ([k]) => !structuralKeywords.includes(k) && k !== "description"
-        )
+          ([k]) => !structuralKeywords.includes(k) && k !== "description",
+        ),
       );
       node[key] = { ...annotations, $ref: ref };
     }
@@ -295,8 +297,8 @@ function shapeOf(def: any): string | null {
     Object.fromEntries(
       structuralKeywords
         .filter((keyword) => Object.hasOwn(def, keyword))
-        .map((keyword) => [keyword, def[keyword]])
-    )
+        .map((keyword) => [keyword, def[keyword]]),
+    ),
   );
 }
 
@@ -305,9 +307,9 @@ function canonical(value: unknown): string {
   return JSON.stringify(value, (_key, val) =>
     val && typeof val === "object" && !Array.isArray(val)
       ? Object.fromEntries(
-          Object.entries(val).sort(([a], [b]) => a.localeCompare(b))
+          Object.entries(val).sort(([a], [b]) => a.localeCompare(b)),
         )
-      : val
+      : val,
   );
 }
 
@@ -327,12 +329,16 @@ function visit(node: any, fn: (node: any) => void): void {
     return;
   }
   if (Array.isArray(node)) {
-    node.forEach((item) => visit(item, fn));
+    node.forEach((item) => {
+      visit(item, fn);
+    });
     return;
   }
 
   fn(node);
-  Object.values(node).forEach((value) => visit(value, fn));
+  Object.values(node).forEach((value) => {
+    visit(value, fn);
+  });
 }
 
 // A JSDoc tag with no argument (e.g. `@interface`) surfaces as an empty string.
@@ -353,13 +359,13 @@ function normalizeBooleanKeywords(obj: any): void {
       normalizeBooleanKeywords(value);
     }
   }
-};
+}
 
 function handleKey(
   key: string,
   value: any,
   newDefinitions: any,
-  namespaces: string[]
+  namespaces: string[],
 ) {
   let handled = false;
 

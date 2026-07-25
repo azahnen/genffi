@@ -1,4 +1,4 @@
-import { describe, it, expect } from "@jest/globals";
+import { describe, expect, it } from "vitest";
 import { typeToC } from "../c.ts";
 
 describe("typeToC", () => {

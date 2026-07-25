@@ -1,7 +1,8 @@
-import { Definition, DefinitionOrBoolean } from "typescript-json-schema";
+import type { Definition, DefinitionOrBoolean } from "typescript-json-schema";
+import type { Generator } from "../common/index.js";
 import {
   DataType,
-  Defs,
+  type Defs,
   defs,
   getDefault,
   getType,
@@ -9,7 +10,6 @@ import {
   isConst,
   isEnum,
 } from "../common/schema.js";
-import { Generator } from "../common/index.js";
 
 const identifiersPrefix = "Identifiers.";
 
@@ -85,8 +85,8 @@ public ${name}(`;
       if (Object.hasOwn(entry, "default")) {
         code += `
   this.${key} = java.util.Objects.requireNonNullElse(${key},${getDefault(
-          entry
-        )});`;
+    entry,
+  )});`;
       } else {
         code += `
   this.${key} = ${key};`;
@@ -158,8 +158,8 @@ public ${name}(`;
       if (Object.hasOwn(entry, "default")) {
         code += `
   this.${key} = java.util.Objects.requireNonNullElse(${key},${getDefault(
-          entry
-        )});`;
+    entry,
+  )});`;
       } else {
         code += `
   this.${key} = ${key};`;
@@ -190,7 +190,7 @@ export const generateInterface =
     schema: Definition,
     suffixNs: string[],
     discriminators: { [key: string]: string },
-    discriminatorKey?: string
+    discriminatorKey?: string,
   ): Generator =>
   (name: string, pkg: string): string => {
     const properties = schema.properties || {};
@@ -261,7 +261,7 @@ public interface ${name} {
         continue;
       }
       code += `
-  enum ${key} { ${entry["enum"]?.join(", ")} };`;
+  enum ${key} { ${entry.enum?.join(", ")} };`;
     }
 
     code += `

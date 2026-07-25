@@ -1,6 +1,6 @@
-// Jest Snapshot v1, https://goo.gl/fbAQLP
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
 
-exports[`generateCgoWrapper2 handle and fold 1`] = `
+exports[`generateCgoWrapper2 > handle and fold 1`] = `
 {
   "files": [
     {
@@ -328,7 +328,7 @@ func CMapSlice[T, U any](source []T, f func(T) U) *U {
 }
 `;
 
-exports[`generateCgoWrapper2 simple command handler 1`] = `
+exports[`generateCgoWrapper2 > simple command handler 1`] = `
 {
   "files": [
     {

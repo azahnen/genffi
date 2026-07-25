@@ -1,12 +1,11 @@
-import {
+import type {
   ApiType,
-  FunctionType,
   InterfaceType,
   StructType,
   VarType,
 } from "../common/api.ts";
-import { Generator } from "../common/index.ts";
-import { Result } from "../common/io.ts";
+import type { Generator } from "../common/index.ts";
+import type { Result } from "../common/io.ts";
 import { firstLetterUpperCase } from "../common/schema.ts";
 import { go } from "./lang.ts";
 import { funcHeader, generateFile } from "./shared.ts";
@@ -15,13 +14,13 @@ export const generateGoApi = (
   name: string,
   api: ApiType,
   pkg: string,
-  dataNs: string[],
-  filePrefixes: Record<string, string> = {}
+  _dataNs: string[],
+  filePrefixes: Record<string, string> = {},
 ) => {
   const result: Result = { name, files: [] };
 
   result.files.push(
-    generateFile("gen", "", pkg, filePrefixes, generateApi(api))
+    generateFile("gen", "", pkg, filePrefixes, generateApi(api)),
   );
 
   return result;
@@ -29,8 +28,8 @@ export const generateGoApi = (
 
 const generateApi =
   (api: ApiType): Generator =>
-  (name: string, pkg: string): string => {
-    let code = `package ${pkg}  
+  (_name: string, pkg: string): string => {
+    const code = `package ${pkg}  
 
 ${api.enums.map(enumToGo).join("\n")}
 
@@ -68,7 +67,7 @@ const enumToGo = (s: StructType): string => {
       (p, i) =>
         `${s.name}${p.name} ${s.name} = ${
           p.type === "string" ? `"${p.name}"` : i
-        }`
+        }`,
     )
     .join("\n  ");
 

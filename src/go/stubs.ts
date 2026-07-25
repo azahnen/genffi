@@ -1,25 +1,8 @@
-import {
-  ApiType,
-  FunctionType,
-  InterfaceType,
-  StructType,
-  VarType,
-} from "../common/api.ts";
-import { typeToC } from "../common/c.ts";
-import { Generator } from "../common/index.ts";
-import { Result } from "../common/io.ts";
-import {
-  BridgeMapping,
-  typeToLang,
-  valueToLang,
-  bridgeToLang,
-  Special,
-} from "../common/lang.ts";
-import {
-  firstLetterToLowerCase,
-  firstLetterUpperCase,
-} from "../common/schema.ts";
-import { funcHeader, funcHeaderPkg, generateFile } from "./shared.ts";
+import type { ApiType, FunctionType, InterfaceType } from "../common/api.ts";
+import type { Generator } from "../common/index.ts";
+import type { Result } from "../common/io.ts";
+import type { Special } from "../common/lang.ts";
+import { funcHeaderPkg, generateFile } from "./shared.ts";
 
 export const generateGoStubs = (
   name: string,
@@ -27,8 +10,8 @@ export const generateGoStubs = (
   pkg: string,
   pkgApi: string,
   module: string,
-  dataNs: string[],
-  filePrefixes: Record<string, string> = {}
+  _dataNs: string[],
+  filePrefixes: Record<string, string> = {},
 ) => {
   const result: Result = { name, files: [] };
 
@@ -45,8 +28,8 @@ export const generateGoStubs = (
       "",
       pkg,
       filePrefixes,
-      generateStubs(api, module, pkg, pkgApi, specialTypes)
-    )
+      generateStubs(api, module, pkg, pkgApi, specialTypes),
+    ),
   );
 
   return result;
@@ -56,12 +39,12 @@ export const generateStubs =
   (
     api: ApiType,
     module: string,
-    pkgClib: string,
+    _pkgClib: string,
     pkgApi: string,
-    special: Special
+    special: Special,
   ): Generator =>
-  (name: string, pkg: string): string => {
-    let code = `package ${pkg}
+  (_name: string, pkg: string): string => {
+    const code = `package ${pkg}
 		
 //import "fmt"
 import api "${module}/${pkgApi}"
@@ -95,7 +78,7 @@ ${funcs}
 const funcToGo = (
   i: InterfaceType,
   f: FunctionType,
-  special: Special
+  _special: Special,
 ): string => {
   const header = funcHeaderPkg(f, "api");
 

@@ -1,0 +1,58 @@
+# Git hooks — https://lefthook.dev/configuration/
+# Installed by the `prepare` script on `npm install`.
+# Skip once with `LEFTHOOK=0 git commit ...`, or with `git commit --no-verify`.
+$schema: ./node_modules/lefthook/schema.json
+
+# Fail loudly if the hooks were never installed, rather than silently not running.
+assert_lefthook_installed: true
+
+pre-commit:
+  parallel: true
+  jobs:
+    # Lints only what is being committed. Deliberately does NOT autofix or
+    # re-stage, so the commit contains exactly what you staged — run
+    # `npm run lint` to fix. CI additionally runs the slower --type-aware pass.
+    - name: lint
+      glob: "*.{ts,js,mjs,cjs,json,jsonc,md}"
+      run: npx oxlint {staged_files}
+      fail_text: "oxlint found issues — run `npm run lint`, then re-stage"
+
+    - name: format
+      glob: "*.{ts,js,mjs,cjs,json,jsonc,md}"
+      run: npx oxfmt --check {staged_files}
+      fail_text: "unformatted files — run `npm run lint`, then re-stage"
+
+    # Whole-project: type errors cross file boundaries, so a staged-file subset
+    # would miss them. Only runs when TypeScript actually changed.
+    - name: typecheck
+      glob: "*.ts"
+      run: npm run type:check
+      fail_text: "tsc reported type errors"
+
+    # Reuses the CI script so the two cannot disagree on which files count.
+    - name: spellcheck
+      glob: "*.{ts,md}"
+      run: npm run spell:check
+      fail_text: "unknown words — fix them, or add them to .cspell.json"
+
+commit-msg:
+  jobs:
+    # semantic-release derives the version bump and changelog purely from commit
+    # messages, so a malformed subject silently produces a wrong release or none at
+    # all. `npm run cz` writes conforming messages interactively; this enforces them
+    # for plain `git commit -m` too. `{1}` is the commit-message file git passes in.
+    - name: commitlint
+      run: npx commitlint --edit {1}
+      fail_text: "commit message is not a conventional commit — try `npm run cz`"
+
+pre-push:
+  parallel: true
+  jobs:
+    # Kept out of pre-commit so commits stay fast; these are the slower gates.
+    - name: test
+      run: npm test
+      fail_text: "tests failed"
+
+    - name: build
+      run: npm run build
+      fail_text: "build failed"

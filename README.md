@@ -23,10 +23,10 @@ definition.
 `generate(cfg)` runs **two independent extraction passes** over your source `.ts`
 file, because behavior and data are described differently:
 
-| Pass | Source construct | Mechanism | Drives |
-|------|------------------|-----------|--------|
+| Pass      | Source construct                 | Mechanism                | Drives                                     |
+| --------- | -------------------------------- | ------------------------ | ------------------------------------------ |
 | **Model** | `Ts2xModel.*` types/enums/consts | `typescript-json-schema` | JSON Schema, Java, Go model, TS validators |
-| **API** | `Ts2xApi.*` interfaces | TS compiler AST walk | Go api, CGo wrapper, Go stubs |
+| **API**   | `Ts2xApi.*` interfaces           | TS compiler AST walk     | Go api, CGo wrapper, Go stubs              |
 
 Everything you want generated must live under one of two namespaces:
 
@@ -73,18 +73,18 @@ namespace Ts2xApi {
 
 ### Interface annotations
 
-| Tag | Meaning |
-|-----|---------|
-| `@singleton` | One global instance, created in the generated `InitLibrary()` via `clib.NewInit()`. |
-| `@handle` | Stateful object passed across the FFI boundary as an `int64` index into a generated handle table (`<type>_handles`). Returned by factory methods, consumed by later calls. |
-| `@fold` | A lightweight accessor object whose methods are **inlined** into the parent's call chain instead of getting their own handle — avoids a round-trip for cheap value objects. |
+| Tag          | Meaning                                                                                                                                                                     |
+| ------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `@singleton` | One global instance, created in the generated `InitLibrary()` via `clib.NewInit()`.                                                                                         |
+| `@handle`    | Stateful object passed across the FFI boundary as an `int64` index into a generated handle table (`<type>_handles`). Returned by factory methods, consumed by later calls.  |
+| `@fold`      | A lightweight accessor object whose methods are **inlined** into the parent's call chain instead of getting their own handle — avoids a round-trip for cheap value objects. |
 
 ### Method annotations
 
-| Tag | Effect on the generated C ABI |
-|-----|-------------------------------|
-| `@throws` | Adds a `cerr **C.char` out-parameter; a non-nil Go `error` is written back as a C string. |
-| `@optional` | Adds a `cok *C.short` out-parameter; the "present" flag is written back as `0`/`1`. |
+| Tag         | Effect on the generated C ABI                                                             |
+| ----------- | ----------------------------------------------------------------------------------------- |
+| `@throws`   | Adds a `cerr **C.char` out-parameter; a non-nil Go `error` is written back as a C string. |
+| `@optional` | Adds a `cok *C.short` out-parameter; the "present" flag is written back as `0`/`1`.       |
 
 ### Supported types
 
@@ -94,17 +94,19 @@ referencing other model/API structs and enums.
 
 Type mapping (API path):
 
-| TS | Go | C ABI |
-|----|-----|-------|
-| `boolean` | `bool` | `C.short` |
-| `number` | `float64` | `C.double` |
-| `bigint` | `int64` | `C.longlong` |
-| `string` | `string` | `*C.char` |
-| `Uint8Array` | `[]byte` | `*C.char` |
-| `T[]` | `[]T` | `*T` (+ a `<name>_length` field) |
+| TS           | Go        | C ABI                            |
+| ------------ | --------- | -------------------------------- |
+| `boolean`    | `bool`    | `C.short`                        |
+| `number`     | `float64` | `C.double`                       |
+| `bigint`     | `int64`   | `C.longlong`                     |
+| `string`     | `string`  | `*C.char`                        |
+| `Uint8Array` | `[]byte`  | `*C.char`                        |
+| `T[]`        | `[]T`     | `*T` (+ a `<name>_length` field) |
 
-> ⚠️ Binary `Uint8Array` values are currently length-detected with `strlen`, which
-> truncates payloads containing null bytes. Tracked in [`TODO.md`](./TODO.md).
+> Binary payloads are length-safe: `Uint8Array` and `T[]` carry an explicit length
+> across the boundary rather than relying on `strlen`, so values containing null bytes
+> survive intact. Inbound params take a `<name>_length C.size_t`, returns take a
+> `clen *C.size_t` out-parameter, and struct fields get a `<name>_length` companion.
 
 ---
 
@@ -114,13 +116,13 @@ Model types generate JSON Schema, Java records/interfaces, Go structs, and TS
 validators. Polymorphism, constants, defaults, and hidden fields are expressed with
 schema keywords surfaced as JSDoc/validation annotations:
 
-| Keyword | Meaning |
-|---------|---------|
-| `interface` | Marks a type as the namespace's interface (base type). |
+| Keyword         | Meaning                                                                     |
+| --------------- | --------------------------------------------------------------------------- |
+| `interface`     | Marks a type as the namespace's interface (base type).                      |
 | `discriminator` | Names the property used for polymorphic (`@JsonSubTypes`) dispatch in Java. |
-| `optional` | Field maps to `Optional<T>` (Java) / `*T` (Go). |
-| `hide` | Field is emitted as a `null`/hidden constant. |
-| `default` | Supplies a default applied in the generated constructor. |
+| `optional`      | Field maps to `Optional<T>` (Java) / `*T` (Go).                             |
+| `hide`          | Field is emitted as a `null`/hidden constant.                               |
+| `default`       | Supplies a default applied in the generated constructor.                    |
 
 Constants and enums are collected into dedicated `Consts` / `Enums` namespaces and
 rendered per target (e.g. a Java `Identifiers` interface, Go `const` blocks).
@@ -129,16 +131,16 @@ rendered per target (e.g. a Java `Identifiers` interface, Go `const` blocks).
 
 ## Targets
 
-| Target | Output | Maturity |
-|--------|--------|----------|
-| **JSON Schema** | `schema.json` | ✅ Stable — backbone of the model pipeline |
-| **Java** | Records, interfaces (Jackson `@JsonSubTypes` polymorphism), `Identifiers` | ✅ Most complete data target |
-| **Go model** | Structs, interfaces, constructors w/ defaults, consts, enums | ✅ Stable |
-| **Go api** | Go `interface` definitions for the API | ✅ Stable |
-| **Go CGo wrapper** | `package main` with `//export`ed C-ABI functions, C typedefs, handle tables, `InitLibrary` | ✅ The centerpiece |
-| **Go stubs** | Impl skeletons (`panic("not implemented yet")`) to fill in | ✅ Stable |
-| **TS validators** | Ajv-based `validate.ts` | ⚠️ Works, but assumes a `Command` namespace + fixed import path |
-| **JS / N-API** | *Currently a copy of the Go CGo wrapper* | ❌ Incomplete — not real Node bindings yet |
+| Target             | Output                                                                                     | Maturity                                                        |
+| ------------------ | ------------------------------------------------------------------------------------------ | --------------------------------------------------------------- |
+| **JSON Schema**    | `schema.json`                                                                              | ✅ Stable — backbone of the model pipeline                      |
+| **Java**           | Records, interfaces (Jackson `@JsonSubTypes` polymorphism), `Identifiers`                  | ✅ Most complete data target                                    |
+| **Go model**       | Structs, interfaces, constructors w/ defaults, consts, enums                               | ✅ Stable                                                       |
+| **Go api**         | Go `interface` definitions for the API                                                     | ✅ Stable                                                       |
+| **Go CGo wrapper** | `package main` with `//export`ed C-ABI functions, C typedefs, handle tables, `InitLibrary` | ✅ The centerpiece                                              |
+| **Go stubs**       | Impl skeletons (`panic("not implemented yet")`) to fill in                                 | ✅ Stable                                                       |
+| **TS validators**  | Ajv-based `validate.ts`                                                                    | ⚠️ Works, but assumes a `Command` namespace + fixed import path |
+| **JS / N-API**     | _Currently a copy of the Go CGo wrapper_                                                   | ❌ Incomplete — not real Node bindings yet                      |
 
 ---
 
@@ -165,19 +167,20 @@ as JSON:
 namespace Ts2xApi {
   /** @singleton */
   export interface CommandHandler {
-    execute: (command: Uint8Array) => Uint8Array;   // the entire FFI surface
+    execute: (command: Uint8Array) => Uint8Array; // the entire FFI surface
   }
 }
 
 namespace Ts2xModel {
-  export namespace Command {          // the name MUST be "Command"
+  export namespace Command {
+    // the name MUST be "Command"
     /**
      * @interface                     // marks the polymorphic base
      * @discriminator kind            // property that tells subtypes apart
      */
-    export type Base = { kind: string };   // the base type MUST be named "Base"
+    export type Base = { kind: string }; // the base type MUST be named "Base"
 
-    export type OpenStore  = { kind: "OpenStore";  src: string };
+    export type OpenStore = { kind: "OpenStore"; src: string };
     export type CloseStore = { kind: "CloseStore"; id: number };
   }
 }
@@ -246,7 +249,7 @@ generate({
     model: { pkg: "model" },
     api: { pkg: "api" },
     cgo: { pkg: "internal/clib" }, // generates the C shared-library wrapper
-    impl: { pkg: "impl" },         // generates stubs to implement
+    impl: { pkg: "impl" }, // generates stubs to implement
   },
 
   ts: { basePath: "./gen/ts" },
@@ -255,14 +258,14 @@ generate({
 
 ### Config reference
 
-| Field | Type | Notes |
-|-------|------|-------|
-| `source` | `string` | Path to the `.ts` file containing your `Ts2xApi`/`Ts2xModel` definitions. |
-| `verbose` | `boolean?` | Log per-file `UPDATED` / `NO CHANGES`. |
-| `schema` | `{ basePath, label? }?` | Emit JSON Schema. |
-| `ts` | `{ basePath, label? }?` | Emit Ajv validators. |
-| `java` | `{ basePath, pkg, classSuffixes?, additionalClasses?, hooks? }?` | Emit Java. `hooks` (`onNamespace`/`onClass`) and `additionalClasses` allow project-specific extension. |
-| `go` | `GoCfg?` | Emit Go. Sub-keys `model` / `api` / `cgo` / `impl` are each optional and independently toggle their generator. `cgo` and `impl` require `api`. `module` is your Go module path; `filePrefixes` maps namespace → filename prefix. |
+| Field     | Type                                                             | Notes                                                                                                                                                                                                                            |
+| --------- | ---------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `source`  | `string`                                                         | Path to the `.ts` file containing your `Ts2xApi`/`Ts2xModel` definitions.                                                                                                                                                        |
+| `verbose` | `boolean?`                                                       | Log per-file `UPDATED` / `NO CHANGES`.                                                                                                                                                                                           |
+| `schema`  | `{ basePath, label? }?`                                          | Emit JSON Schema.                                                                                                                                                                                                                |
+| `ts`      | `{ basePath, label? }?`                                          | Emit Ajv validators.                                                                                                                                                                                                             |
+| `java`    | `{ basePath, pkg, classSuffixes?, additionalClasses?, hooks? }?` | Emit Java. `hooks` (`onNamespace`/`onClass`) and `additionalClasses` allow project-specific extension.                                                                                                                           |
+| `go`      | `GoCfg?`                                                         | Emit Go. Sub-keys `model` / `api` / `cgo` / `impl` are each optional and independently toggle their generator. `cgo` and `impl` require `api`. `module` is your Go module path; `filePrefixes` maps namespace → filename prefix. |
 
 Generated files are only written when their content changes (see `write` in
 `src/common/io.ts`).
@@ -271,17 +274,59 @@ Generated files are only written when their content changes (see `write` in
 
 ## Development
 
-Requires Node (see `volta` pin in `package.json`).
+Requires Node >= 22.18 (see `engines.node` in `package.json`; CI pins `.nvmrc`).
 
 ```bash
-npm run build        # esbuild ESM bundle + d.ts via tsc
+npm run build        # tsdown: ESM bundle + rolled-up d.ts
 npm run example      # build, then generate from examples/model.ts into examples/gen
 npm run example:command  # build, then generate the command-handler example
-npm test             # jest (snapshot tests over fixtures)
+npm test             # vitest (snapshot tests over fixtures)
+npm run test:watch   # vitest in watch mode
+npm run test:coverage    # vitest with v8 coverage
 npm run snap         # update snapshots
 npm run type:check   # tsc --noEmit
-npm run lint         # biome check --write
+npm run lint         # oxlint --fix, then oxfmt (writes)
+npm run lint:check   # oxlint --type-aware + oxfmt --check (CI, read-only)
 ```
+
+Linting and formatting are handled by [oxc](https://oxc.rs): `oxlint`
+(`.oxlintrc.json`) and `oxfmt` (`.oxfmtrc.json`). `lint:check` additionally runs
+oxlint's **type-aware** rules via `oxlint-tsgolint`, which need real type
+information and so catch things a syntax-only linter cannot — currently 12
+warnings about values that may stringify to `[object Object]` in generated output
+(tracked in [`TODO.md`](./TODO.md)). Type-aware findings are warnings and do not
+fail the build.
+
+`npm run build` also flags dependencies that are declared but never imported. In CI it
+additionally packs the tarball and validates it with
+[publint](https://publint.dev) and [attw](https://arethetypeswrong.github.io) — these
+shell out to `npm pack`, so they are `ci-only` to keep local builds fast.
+
+### Git hooks
+
+[lefthook](https://lefthook.dev) runs the fast gates before a commit and the slow
+ones before a push. It installs itself via the `prepare` script on `npm install`;
+`lefthook.yml` holds the config.
+
+| Hook         | Jobs                                 | Time  |
+| ------------ | ------------------------------------ | ----- |
+| `pre-commit` | oxlint, oxfmt `--check`, tsc, cspell | ~1.3s |
+| `commit-msg` | commitlint                           | ~0.5s |
+| `pre-push`   | vitest, build                        | ~3.9s |
+
+Commit messages must be [conventional commits](https://www.conventionalcommits.org)
+(`.commitlintrc.json`). `semantic-release` derives the version bump and the changelog
+from them, so a malformed subject means a wrong release or no release at all —
+`npm run cz` walks you through a conforming message interactively.
+
+The hooks **check but never rewrite** your staged files — a failure tells you to run
+`npm run lint` and re-stage, so a commit always contains exactly what you staged.
+
+Note that lefthook hides unstaged changes while hooks run, so the checks see only
+what is actually being committed. Because `tsc` and `cspell` are whole-project, a
+partial commit that stages only some files of a larger change can legitimately fail
+even though your editor looks clean — stage the rest, or skip with
+`LEFTHOOK=0 git commit` / `git commit --no-verify`.
 
 Tests live beside sources in `__tests__/` and are snapshot-based, driven by the
 hand-built API fixtures in `src/__tests__/fixtures.ts`.

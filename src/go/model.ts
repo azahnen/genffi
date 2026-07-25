@@ -1,9 +1,11 @@
-import { Definition, DefinitionOrBoolean } from "typescript-json-schema";
+import type { Definition, DefinitionOrBoolean } from "typescript-json-schema";
+import type { Generator } from "../common/index.js";
+import type { Result } from "../common/io.js";
 import {
   constsNs,
   DataType,
+  type Defs,
   defs,
-  Defs,
   enumsNs,
   firstLetterUpperCase,
   getDefault,
@@ -12,8 +14,6 @@ import {
   isConst,
   isEnum,
 } from "../common/schema.js";
-import { Result } from "../common/io.js";
-import { Generator } from "../common/index.js";
 import { generateFile, getName } from "./shared.js";
 
 export const generateGoModel = (
@@ -21,7 +21,7 @@ export const generateGoModel = (
   schema: Definition,
   pkg: string,
   dataNs: string[],
-  filePrefixes: Record<string, string> = {}
+  filePrefixes: Record<string, string> = {},
 ) => {
   const definitions = schema.definitions || {};
   let consts: Defs = [];
@@ -40,7 +40,7 @@ export const generateGoModel = (
     let nsInterface: string | undefined;
 
     for (const [key, def] of Object.entries(entries)) {
-      if (dataNs.includes(ns) && def && def.interface) {
+      if (dataNs.includes(ns) && def?.interface) {
         const intface = getName(key, ns);
 
         if (!def.anyOf) {
@@ -48,7 +48,7 @@ export const generateGoModel = (
         }
 
         result.files.push(
-          generateFile(intface, ns, pkg, filePrefixes, generateInterface(def))
+          generateFile(intface, ns, pkg, filePrefixes, generateInterface(def)),
         );
       }
     }
@@ -61,23 +61,23 @@ export const generateGoModel = (
             ns,
             pkg,
             filePrefixes,
-            generateDataStruct(def, nsInterface)
-          )
+            generateDataStruct(def, nsInterface),
+          ),
         );
       }
     }
   }
 
   result.files.push(
-    generateFile("consts", "", pkg, filePrefixes, generateConsts(consts))
+    generateFile("consts", "", pkg, filePrefixes, generateConsts(consts)),
   );
 
   result.files.push(
-    generateFile("enums", "", pkg, filePrefixes, generateEnums(enums))
+    generateFile("enums", "", pkg, filePrefixes, generateEnums(enums)),
   );
 
   result.files.push(
-    generateFile("util", "", pkg, filePrefixes, generateUtil())
+    generateFile("util", "", pkg, filePrefixes, generateUtil()),
   );
 
   return result;
@@ -178,8 +178,8 @@ func New${name}(`;
 
 const generateUtil =
   (): Generator =>
-  (name: string, pkg: string): string => {
-    let code = `
+  (_name: string, pkg: string): string => {
+    const code = `
 package ${pkg}  
 
 func ptr[T any](t T) *T { return &t }
@@ -224,7 +224,7 @@ type ${name} interface {
 
 const generateConsts =
   (consts: Defs): Generator =>
-  (name: string, pkg: string): string => {
+  (_name: string, pkg: string): string => {
     const toType = (entry: Definition) => getType(entry, getLanguageType);
 
     let code = `
@@ -247,8 +247,8 @@ const ${key} ${toType(entry)} = ${getValue(entry)}`;
 
 const generateEnums =
   (enums: Defs): Generator =>
-  (name: string, pkg: string): string => {
-    const toType = (entry: Definition) => getType(entry, getLanguageType);
+  (_name: string, pkg: string): string => {
+    const _toType = (entry: Definition) => getType(entry, getLanguageType);
 
     let code = `
 package ${pkg}  
@@ -262,9 +262,7 @@ package ${pkg}
 type ${key} string
   
 const (
-  ${entry["enum"]
-    ?.map((name) => `${key}${name} ${key} = "${name}"`)
-    .join("\n  ")}
+  ${entry.enum?.map((name) => `${key}${name} ${key} = "${name}"`).join("\n  ")}
 )
     `;
     }

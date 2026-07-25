@@ -1,16 +1,14 @@
-import { describe, it, expect } from "@jest/globals";
+import { describe, expect, it } from "vitest";
+import type { FunctionType, InterfaceType } from "../api.ts";
 import {
-  typeToLang,
-  valueToLang,
+  type BridgeMapping,
   bridgeToLang,
-  TypeMapping,
-  ValueMapping,
-  Special,
-  BridgeMapping,
-  TypeMapper,
-  ValueMapper,
+  type Special,
+  type TypeMapper,
+  typeToLang,
+  type ValueMapper,
+  valueToLang,
 } from "../lang.ts";
-import { FunctionType, InterfaceType, VarType } from "../api.ts";
 
 // Mock data for testing
 const typeMapper: TypeMapper = {
@@ -62,7 +60,9 @@ const bridge: BridgeMapping = {
   body1: (type, obj, func, params) => [
     `body1_${type}_${obj}_${func}_${params.join(",")}`,
   ],
-  body2: (f, obj, func, params) => [`body2_${obj}_${func}_${params.join(",")}`],
+  body2: (_f, obj, func, params) => [
+    `body2_${obj}_${func}_${params.join(",")}`,
+  ],
   body3: (type, obj, func, params) => [
     `body3_${type}_${obj}_${func}_${params.join(",")}`,
   ],
@@ -85,7 +85,7 @@ describe("typeToLang", () => {
 
   it("should throw error for unknown types", () => {
     expect(() => typeToLang("unknown", typeMapper)).toThrow(
-      "Unknown type: unknown"
+      "Unknown type: unknown",
     );
   });
 });
@@ -93,28 +93,28 @@ describe("typeToLang", () => {
 describe("valueToLang", () => {
   it("should map basic values correctly", () => {
     expect(valueToLang(valueMapper, "boolean", "true", "prefix_")).toBe(
-      "prefix_bool(true)"
+      "prefix_bool(true)",
     );
     expect(valueToLang(valueMapper, "number", "42", "prefix_")).toBe(
-      "prefix_int(42)"
+      "prefix_int(42)",
     );
   });
 
   it("should map array values correctly", () => {
     expect(valueToLang(valueMapper, "boolean[]", "true", "prefix_")).toBe(
-      "prefix_bool(true)"
+      "prefix_bool(true)",
     );
     expect(valueToLang(valueMapper, "number[]", "42", "prefix_")).toBe(
-      "prefix_int(42)"
+      "prefix_int(42)",
     );
     expect(valueToLang(valueMapper, "CustomType[]", "Custom", "prefix_")).toBe(
-      "CustomType[](Custom)"
+      "CustomType[](Custom)",
     );
   });
 
   it("should throw error for unknown types", () => {
     expect(() =>
-      valueToLang(valueMapper, "unknown", "value", "prefix_")
+      valueToLang(valueMapper, "unknown", "value", "prefix_"),
     ).toThrow("Unknown type: unknown");
   });
 });
@@ -153,7 +153,7 @@ describe("funcToLang", () => {
       interfaceType,
       specialFunctionType,
       special,
-      bridge
+      bridge,
     );
     expect(result).toContain("funcDef_wrapper_TestInterface_specialFunction");
   });

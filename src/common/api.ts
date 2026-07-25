@@ -1,5 +1,5 @@
-import * as TJS from "typescript-json-schema";
 import * as ts from "typescript";
+import * as TJS from "typescript-json-schema";
 
 export type BasicType =
   | "boolean"
@@ -80,7 +80,7 @@ const analyze = (program: ts.Program): ApiType => {
             const parsed = parseFunction(
               prop.getName(),
               propTypeName,
-              propDocTags
+              propDocTags,
             );
             //console.log(parsed);
             //console.log(toC(parsed!));
@@ -181,7 +181,7 @@ const analyze = (program: ts.Program): ApiType => {
   };
 };
 
-const toC = (f: FunctionType): string => {
+const _toC = (f: FunctionType): string => {
   const params = f.params
     .map((p) => `const ${toCType(p.type)} ${p.name}`)
     .join(", ");
@@ -205,7 +205,7 @@ const toCType = (type: string): string => {
   throw new Error(`Unknown type: ${type}`);
 };
 
-const toJavaType = (type: string): string => {
+const _toJavaType = (type: string): string => {
   if (type === "boolean") {
     return "boolean";
   }
@@ -224,7 +224,7 @@ const toJavaType = (type: string): string => {
 const parseFunction = (
   name: string,
   body: string,
-  docTags: ts.JSDocTagInfo[]
+  docTags: ts.JSDocTagInfo[],
 ): FunctionType | null => {
   const functionRegex = /\(([^)]*)\)\s*=>\s*([^\s]+)/;
   const match = body.match(functionRegex);

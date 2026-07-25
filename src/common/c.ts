@@ -1,4 +1,4 @@
-import { TypeMapper, TypeMapping, typeToLang } from "./lang.ts";
+import { type TypeMapper, typeToLang } from "./lang.ts";
 
 const cTypeMapping: TypeMapper = {
   boolean: "short",

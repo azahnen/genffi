@@ -1,7 +1,7 @@
-import { describe, it, expect } from "@jest/globals";
+import { describe, expect, it } from "vitest";
 import { generateJsonSchema } from "../index.ts";
 
-// resolved against the repo root, which is jest's rootDir
+// resolved against the repo root, which is vitest's root
 const fixture = (name: string) =>
   `src/json-schema/__tests__/${name}.fixtures.ts`;
 
@@ -16,7 +16,10 @@ describe("generateJsonSchema cross-type references", () => {
   it("should keep the body of a directly referenced type", () => {
     // TJS hoists it into `__type` and leaves a bare $ref behind, which renders as
     // a record/struct with no fields at all
-    expect(Object.keys(config.StoreConfig.properties)).toEqual(["src", "level"]);
+    expect(Object.keys(config.StoreConfig.properties)).toEqual([
+      "src",
+      "level",
+    ]);
     expect(config.StoreConfig.$ref).toBeUndefined();
   });
 
@@ -34,9 +37,11 @@ describe("generateJsonSchema cross-type references", () => {
     // alone rather than discarding the author's JSDoc.
     expect(config.DaemonConfig.properties.stores.type).toBe("array");
     expect(config.DaemonConfig.properties.stores.items.$ref).toBe(
-      "#/definitions/Config/StoreConfig"
+      "#/definitions/Config/StoreConfig",
     );
-    expect(config.DaemonConfig.properties.stores.items.properties).toBeUndefined();
+    expect(
+      config.DaemonConfig.properties.stores.items.properties,
+    ).toBeUndefined();
   });
 
   it("should leave a direct reference as a plain $ref", () => {

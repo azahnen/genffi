@@ -1,4 +1,8 @@
-import { langMapper, TypeMapper, ValueMapper } from "../common/lang.ts";
+import {
+  langMapper,
+  type TypeMapper,
+  type ValueMapper,
+} from "../common/lang.ts";
 
 const typeMapperGo: TypeMapper = {
   boolean: "bool",

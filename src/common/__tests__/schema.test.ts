@@ -1,4 +1,4 @@
-import { describe, it, expect } from "@jest/globals";
+import { describe, expect, it } from "vitest";
 import { DataType, getType } from "../schema.ts";
 
 // echo the DataType back so the dispatch itself is what gets asserted, not any

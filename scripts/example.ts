@@ -40,5 +40,3 @@ generate({
     impl: { pkg: "impl" },
   },
 });
-
-console.log("\nDone. See ./examples/gen");

@@ -1,15 +1,14 @@
-import { Result } from "../common/io.js";
-import { Generator } from "../common/index.js";
-import { FunctionType } from "../common/api.ts";
+import type { FunctionType } from "../common/api.ts";
+import type { Generator } from "../common/index.js";
 import { firstLetterUpperCase } from "../common/schema.ts";
 import { go } from "./lang.ts";
 
 export const getName = (
   name: string,
   ns?: string,
-  filePrefixes?: Record<string, string>
+  filePrefixes?: Record<string, string>,
 ) => {
-  return ns && filePrefixes && filePrefixes[ns]
+  return ns && filePrefixes?.[ns]
     ? `${filePrefixes[ns]}${name.toLowerCase()}`
     : name.toLowerCase();
 };
@@ -19,7 +18,7 @@ export const generateFile = (
   ns: string,
   pkg: string,
   filePrefixes: Record<string, string>,
-  generate: Generator
+  generate: Generator,
 ) => {
   const dir = pkg.replaceAll(".", "/");
   const file = getName(name, ns, filePrefixes);
@@ -55,7 +54,7 @@ export const funcHeaderPkg = (f: FunctionType, apiPkg?: string): string => {
   }
 
   const ret2 =
-    ret.length > 1 ? `(${ret.join(", ")})` : ret.length == 1 ? ret[0] : "";
+    ret.length > 1 ? `(${ret.join(", ")})` : ret.length === 1 ? ret[0] : "";
 
   return `${firstLetterUpperCase(f.name)}(${params}) ${ret2}`;
 };

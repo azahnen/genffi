@@ -1,4 +1,4 @@
-import { Definition } from "typescript-json-schema";
+import type { Definition } from "typescript-json-schema";
 
 import {
   validationKeywordsBoolean,
@@ -8,7 +8,7 @@ import {
 export const generateJsValidators = (
   schema: Definition,
   name: string,
-  fileName: string = "validate"
+  fileName: string = "validate",
 ) => {
   const code = generateValidators(schema);
 
@@ -82,7 +82,7 @@ const validators: { [key: string]: ValidateFunction } = {
   `;
 
   for (const [ns, entries] of Object.entries(definitions)) {
-    for (const [key, def] of Object.entries(entries)) {
+    for (const [key, _def] of Object.entries(entries)) {
       code += `
   '${ns}/${key}': getSchema("#/definitions/${ns}/${key}"),
         `;
@@ -95,7 +95,7 @@ const validators: { [key: string]: ValidateFunction } = {
         `;
 
   for (const [ns, entries] of Object.entries(definitions)) {
-    for (const [key, def] of Object.entries(entries)) {
+    for (const [key, _def] of Object.entries(entries)) {
       code += `
 export const validate${ns}${key} = (data: any) => validate(validators['${ns}/${key}'], data, '${ns}.${key}');
               `;
@@ -109,7 +109,7 @@ export const validate${ns}${key} = (data: any) => validate(validators['${ns}/${k
     code += `
 export const validate${ns} = (data: ${ns}.Base) => {
             `;
-    for (const [key, def] of Object.entries(entries)) {
+    for (const [key, _def] of Object.entries(entries)) {
       if (key === "Base") {
         continue;
       }

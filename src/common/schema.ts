@@ -1,4 +1,4 @@
-import { Definition, DefinitionOrBoolean } from "typescript-json-schema";
+import type { Definition, DefinitionOrBoolean } from "typescript-json-schema";
 
 export type Defs = [string, Definition][];
 
@@ -27,7 +27,7 @@ export const getType = (
   schema: DefinitionOrBoolean,
   getLanguageType: (type: DataType, innerType?: string) => string,
   suffixNs: string[] = [],
-  identifiersPrefix: string = ""
+  identifiersPrefix: string = "",
 ): string => {
   if (typeof schema === "boolean") {
     return getLanguageType(DataType.BOOLEAN);
@@ -39,7 +39,7 @@ export const getType = (
     if (schema.type === "array" && schema.items) {
       return getLanguageType(
         DataType.ARRAY,
-        getType(schema.items as DefinitionOrBoolean, getLanguageType, suffixNs)
+        getType(schema.items as DefinitionOrBoolean, getLanguageType, suffixNs),
       );
     }
     const type =
@@ -48,10 +48,10 @@ export const getType = (
           ? DataType.INTEGER64
           : DataType.INTEGER
         : schema.type === "number"
-        ? DataType.NUMBER
-        : schema.type === "boolean"
-        ? DataType.BOOLEAN
-        : DataType.STRING;
+          ? DataType.NUMBER
+          : schema.type === "boolean"
+            ? DataType.BOOLEAN
+            : DataType.STRING;
     if (Object.hasOwn(schema, "optional")) {
       return getLanguageType(DataType.OPTIONAL, getLanguageType(type));
     }
@@ -83,7 +83,7 @@ export const getType = (
 export const getValue = (
   schema: DefinitionOrBoolean,
   prefix: string = "",
-  ignoreQualifier?: boolean
+  ignoreQualifier?: boolean,
 ): string => {
   if (typeof schema === "boolean") {
     return schema ? "true" : "false";
@@ -133,9 +133,7 @@ export const isEnum = (schema: DefinitionOrBoolean) => {
   return (
     typeof schema === "object" &&
     (Object.hasOwn(schema, "enum") ||
-      (Object.hasOwn(schema, "$ref") &&
-        schema.$ref &&
-        schema.$ref.includes(enumsPath)))
+      (Object.hasOwn(schema, "$ref") && schema.$ref?.includes(enumsPath)))
   );
 };
 

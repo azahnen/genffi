@@ -1,33 +1,32 @@
 //import { equal, deepEqual } from "node:assert/strict";
-import { describe, it, expect } from "@jest/globals";
-import {
-  generateCgoWrapper,
-  intfaceToVar,
-  intfaceToGetter,
-  intfaceToInit,
-  intfaceToHandles,
-  structMapper,
-  enumMapper,
-  propFromC,
-  propFromGo,
-  propFromGoPointer,
-  structToC,
-  enumToC,
-  propToC,
-  funcToGo,
-  valueToGo,
-  valueToCgoParam,
-  valueToCgoReturn,
-  typeToCgo,
-} from "../cgo.ts";
-import {
+import { describe, expect, it } from "vitest";
+import { fixtures } from "../../__tests__/fixtures.ts";
+import type {
   ApiType,
   InterfaceType,
   StructType,
   VarType,
-  FunctionType,
 } from "../../common/api.ts";
-import { fixtures } from "../../__tests__/fixtures.ts";
+import {
+  enumMapper,
+  enumToC,
+  funcToGo,
+  generateCgoWrapper,
+  intfaceToGetter,
+  intfaceToHandles,
+  intfaceToInit,
+  intfaceToVar,
+  propFromC,
+  propFromGo,
+  propFromGoPointer,
+  propToC,
+  structMapper,
+  structToC,
+  typeToCgo,
+  valueToCgoParam,
+  valueToCgoReturn,
+  valueToGo,
+} from "../cgo.ts";
 
 describe("generateCgoWrapper2", () => {
   for (const fixture of fixtures) {
@@ -38,7 +37,7 @@ describe("generateCgoWrapper2", () => {
         "test",
         "api",
         "foo",
-        []
+        [],
       );
 
       expect(result).toMatchSnapshot();
@@ -77,7 +76,7 @@ describe("generateCgoWrapper", () => {
       "testPkgApi",
       "testModule",
       ["dataNs1", "dataNs2"],
-      { prefix1: "prefixValue1" }
+      { prefix1: "prefixValue1" },
     );
 
     expect(result.name).toEqual("TestName");
@@ -152,10 +151,10 @@ describe("structMapper", () => {
     };
     const result = structMapper(struct);
     expect(
-      result.includes("func GoTestStruct(fromC *C.TestStruct) api.TestStruct")
+      result.includes("func GoTestStruct(fromC *C.TestStruct) api.TestStruct"),
     ).toEqual(true);
     expect(
-      result.includes("func CTestStruct(fromGo api.TestStruct) C.TestStruct")
+      result.includes("func CTestStruct(fromGo api.TestStruct) C.TestStruct"),
     ).toEqual(true);
   });
 });
@@ -171,10 +170,10 @@ describe("enumMapper", () => {
     };
     const result = enumMapper(enumType);
     expect(
-      result.includes("func GoTestEnum(fromC *C.TestEnum) api.TestEnum")
+      result.includes("func GoTestEnum(fromC *C.TestEnum) api.TestEnum"),
     ).toEqual(true);
     expect(
-      result.includes("func CTestEnum(fromGo api.TestEnum) C.TestEnum")
+      result.includes("func CTestEnum(fromGo api.TestEnum) C.TestEnum"),
     ).toEqual(true);
   });
 });
@@ -263,7 +262,7 @@ describe("funcToGo", () => {
     const special = { handle: [], fold: [], folded: {} };
     const result = funcToGo(intface, intface.functions[0], special);
     expect(
-      result.includes("func TestInterface_TestFunction(param1 *C.char)")
+      result.includes("func TestInterface_TestFunction(param1 *C.char)"),
     ).toEqual(true);
   });
 });

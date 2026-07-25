@@ -1,4 +1,4 @@
-import {
+import type {
   ApiType,
   FunctionType,
   InterfaceType,
@@ -6,18 +6,13 @@ import {
   VarType,
 } from "../common/api.ts";
 import { typeToC } from "../common/c.ts";
-import { Generator } from "../common/index.ts";
-import { Result } from "../common/io.ts";
+import type { Generator } from "../common/index.ts";
+import type { Result } from "../common/io.ts";
 import {
-  BridgeMapping,
-  typeToLang,
-  valueToLang,
+  type BridgeMapping,
   bridgeToLang,
   needsLength,
-  Special,
-  TypeMapper,
-  ValueMapper,
-  langMapper,
+  type Special,
 } from "../common/lang.ts";
 import {
   firstLetterToLowerCase,
@@ -32,8 +27,8 @@ export const generateCgoWrapper = (
   pkg: string,
   pkgApi: string,
   module: string,
-  dataNs: string[],
-  filePrefixes: Record<string, string> = {}
+  _dataNs: string[],
+  filePrefixes: Record<string, string> = {},
 ) => {
   const result: Result = { name, files: [] };
 
@@ -47,10 +42,10 @@ export const generateCgoWrapper = (
     generateFile(
       "clib",
       "",
-      pkg + "/main",
+      `${pkg}/main`,
       filePrefixes,
-      generateClib(api, module, pkg, pkgApi, specialTypes)
-    )
+      generateClib(api, module, pkg, pkgApi, specialTypes),
+    ),
   );
 
   return result;
@@ -62,10 +57,10 @@ export const generateClib =
     module: string,
     pkgClib: string,
     pkgApi: string,
-    special: Special
+    special: Special,
   ): Generator =>
-  (name: string, pkg: string): string => {
-    let code = `package main  
+  (_name: string, _pkg: string): string => {
+    const code = `package main  
 
 /*
 #include <string.h>
@@ -221,13 +216,13 @@ export const intfaceToVar = (i: InterfaceType): string => {
 
 export const intfaceToGetter = (i: InterfaceType): string => {
   return `${firstLetterUpperCase(i.name)}() api.${firstLetterUpperCase(
-    i.name
+    i.name,
   )}`;
 };
 
 export const intfaceToInit = (i: InterfaceType): string => {
   return `${firstLetterToLowerCase(i.name)} = init.${firstLetterUpperCase(
-    i.name
+    i.name,
   )}()`;
 };
 
@@ -267,14 +262,10 @@ func C${i.name}(fromGo api.${i.name}) C.${i.name} {
 const freeValue = (
   type: string,
   expr: string,
-  enums: StructType[]
+  enums: StructType[],
 ): string[] => {
   if (type.endsWith("[]")) {
-    const element = freeValue(
-      type.substring(0, type.length - 2),
-      "e",
-      enums
-    );
+    const element = freeValue(type.substring(0, type.length - 2), "e", enums);
     const loop =
       element.length === 0
         ? []
@@ -341,20 +332,20 @@ func C${s.name}(fromGo api.${s.name}) C.${s.name} {
 export const propFromC = (v: VarType): string => {
   return `${firstLetterUpperCase(v.name)}: ${valueToGo(
     v.type,
-    `fromC.${v.name}`
+    `fromC.${v.name}`,
   )}`;
 };
 
 export const propFromGo = (v: VarType): string => {
   return `${v.name}: ${valueToCgoParam(
     v.type,
-    `fromGo.${firstLetterUpperCase(v.name)}`
+    `fromGo.${firstLetterUpperCase(v.name)}`,
   )}`;
 };
 
 export const propLengthFromGo = (v: VarType): string => {
   return `${v.name}_length: C.size_t(len(fromGo.${firstLetterUpperCase(
-    v.name
+    v.name,
   )}))`;
 };
 
@@ -362,7 +353,7 @@ export const propFromGoPointer = (v: VarType): string => {
   return `${v.name}: ${valueToCgoParam(
     v.type,
     `fromGo.${firstLetterUpperCase(v.name)}`,
-    true
+    true,
   )}`;
 };
 
@@ -410,7 +401,7 @@ const cgoToGoBridge: BridgeMapping = {
   cleanup: (handle: string) => `\n  ${handle} = nil`,
   wrapper: (iname: string, fname: string) =>
     `${firstLetterUpperCase(iname)}_${firstLetterUpperCase(fname)}`,
-  wrapped: (iname: string, fname: string) => `${firstLetterUpperCase(fname)}`,
+  wrapped: (_iname: string, fname: string) => `${firstLetterUpperCase(fname)}`,
   folded: (obj: string) => `folded := ${obj}`,
   obj(type: string, handle: boolean, fold: boolean) {
     const name = this.typeToName(type);
@@ -488,7 +479,7 @@ const cgoToGoBridge: BridgeMapping = {
     name: string,
     params: string,
     returns: string,
-    body: string
+    body: string,
   ) => `//export ${name}
 	func ${name}(${params}) ${returns} {
 		${body}
@@ -502,7 +493,7 @@ export const valueToGo = (type: string, value: string): string => {
 export const funcToGo = (
   i: InterfaceType,
   f: FunctionType,
-  special: Special
+  special: Special,
 ): string => bridgeToLang(i, f, special, cgoToGoBridge);
 
 export const typeToCgo = (type: string): string => {
@@ -513,7 +504,7 @@ export const valueToCgo = (
   type: string,
   value: string,
   prefix: string,
-  pointer?: boolean
+  pointer?: boolean,
 ): string => {
   return (
     (pointer && cgo.isCustom(type) && !cgo.isArray(type) ? "&" : "") +
@@ -524,7 +515,7 @@ export const valueToCgo = (
 export const valueToCgoParam = (
   type: string,
   value: string,
-  pointer?: boolean
+  pointer?: boolean,
 ): string => valueToCgo(type, value, "", pointer);
 
 export const valueToCgoReturn = (type: string, value: string): string =>
