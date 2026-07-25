@@ -95,12 +95,36 @@ const fix = (schema: TJS.Definition, namespaces: string[]) => {
 
   const newSchema = { ...schema, definitions: newDefinitions };
 
-  return JSON.parse(
+  const parsed = JSON.parse(
     JSON.stringify(newSchema)
       .replaceAll("Ts2xModel.", "")
       .replaceAll(new RegExp(`(${namespaces.join("|")})\\.`, "g"), "$1/")
       .replaceAll("_1", "")
   );
+
+  normalizeBooleanKeywords(parsed);
+
+  return parsed;
+}
+
+// A JSDoc tag with no argument (e.g. `@interface`) surfaces as an empty string.
+// Treat the presence of a boolean validation keyword as `true` so consumers can rely
+// on truthiness (e.g. `def.interface`) rather than each checking `Object.hasOwn`.
+function normalizeBooleanKeywords(obj: any): void {
+  if (obj === null || typeof obj !== "object") {
+    return;
+  }
+  if (Array.isArray(obj)) {
+    obj.forEach(normalizeBooleanKeywords);
+    return;
+  }
+  for (const [key, value] of Object.entries(obj)) {
+    if (validationKeywordsBoolean.includes(key) && value === "") {
+      obj[key] = true;
+    } else {
+      normalizeBooleanKeywords(value);
+    }
+  }
 };
 
 function handleKey(

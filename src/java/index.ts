@@ -78,11 +78,13 @@ export const generateJava = (
           def.properties &&
           def.properties[nsDiscriminator]
         ) {
+          // getValue returns a quoted string literal (e.g. `"OpenStore"`); the
+          // @JsonSubTypes.Type template re-quotes it, so strip the outer quotes here.
           nsDiscriminators[getName(key, ns, suffixNs)] = getValue(
             def.properties[nsDiscriminator],
             "",
             true
-          );
+          ).replace(/^"|"$/g, "");
         }
 
         if (hooks && hooks.onClass) {
