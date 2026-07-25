@@ -1,50 +1,316 @@
 # genffi
 
-## Features
+**Generate FFI bindings and data models from a single TypeScript source of truth.**
 
-### Node.js, npm version
+You describe your API surface and data model once, in TypeScript. genffi extracts it
+and emits matching code across languages — a JSON Schema, Java DTOs, a Go data model,
+Go interface definitions, a Go **CGo shared-library wrapper** (`//export`ed C ABI),
+Go implementation stubs, and TypeScript (Ajv) validators.
 
-TypeScript Library Starter relies on [Volta](https://volta.sh/) to ensure the Node.js version is consistent across developers. It's also used in the GitHub workflow file.
+The intended architecture: implement a **core in Go**, compile it to a **C shared
+library** via the generated CGo wrapper, and call into it from other languages (Java,
+Node, …) through the FFI — with every side's types staying in sync with the one TS
+definition.
 
-### TypeScript
+> Status: the Go, Java, and JSON-Schema targets are the mature, load-bearing ones.
+> The JS / N-API target is **experimental and incomplete** — see
+> [Targets](#targets) and [`TODO.md`](./TODO.md).
 
-Leverages [esbuild](https://github.com/evanw/esbuild) for blazing-fast builds but keeps `tsc` to generate `.d.ts` files.
-Generates a single ESM build.
+---
 
-Commands:
+## How it works
 
-- `build`: runs type checking, then ESM and `d.ts` files in the `build/` directory
-- `clean`: removes the `build/` directory
-- `type:check`: runs type checking
+`generate(cfg)` runs **two independent extraction passes** over your source `.ts`
+file, because behavior and data are described differently:
 
-### Tests
+| Pass | Source construct | Mechanism | Drives |
+|------|------------------|-----------|--------|
+| **Model** | `Ts2xModel.*` types/enums/consts | `typescript-json-schema` | JSON Schema, Java, Go model, TS validators |
+| **API** | `Ts2xApi.*` interfaces | TS compiler AST walk | Go api, CGo wrapper, Go stubs |
 
-TypeScript Library Starter uses [Node.js's native test runner](https://nodejs.org/api/test.html). Coverage is done using [c8](https://github.com/bcoe/c8) but will switch to Node.js's one once out.
+Everything you want generated must live under one of two namespaces:
 
-Commands:
+- **`Ts2xModel`** — your data types (records, enums, constants, config objects).
+- **`Ts2xApi`** — your behavioral interfaces (services and their methods).
 
-- `test`: runs test runner
-- `test:watch`: runs test runner in watch mode
-- `test:coverage`: runs test runner and generates coverage reports
+Types and namespaces outside these prefixes are ignored.
 
-### Format & lint
+---
 
-This template relies on [Biome](https://biomejs.dev/) to do both formatting & linting in no time.
-It also uses [cspell](https://github.com/streetsidesoftware/cspell) to ensure correct spelling.
+## Defining an API (`Ts2xApi`)
 
-Commands:
+An API is a set of interfaces whose methods become FFI-exported functions. Method
+semantics are controlled with **JSDoc annotations** on the interface or method.
 
-- `lint`: runs Biome with automatic fixing
-- `lint:check`: runs Biome without automatic fixing (used in CI)
-- `spell:check`: runs spell checking
+```ts
+namespace Ts2xApi {
+  /** @singleton */
+  interface CommandHandler {
+    execute: (command: Uint8Array) => Uint8Array;
+  }
 
-### Releasing
+  /** @singleton */
+  interface Stores {
+    open: (cfg: StoreCfg) => Store;
+    close: (store: Store) => void;
+  }
 
-Under the hood, this library uses [semantic-release](https://github.com/semantic-release/semantic-release) and [Commitizen](https://github.com/commitizen/cz-cli).
-The goal is to avoid manual release processes. Using `semantic-release` will automatically create a GitHub release (hence tags) as well as an npm release.
-Based on your commit history, `semantic-release` will automatically create a patch, feature, or breaking release.
+  /** @handle */
+  interface Store {
+    config: () => StoreCfg;
+    status: () => StoreStatus;
+    blobReader: (basePath: string) => BlobReader;
+  }
 
-Commands:
+  /** @fold */
+  interface BlobReader {
+    path: () => string;
+    /** @throws */
+    syncBlobsToFs: (path: string) => string;
+  }
+}
+```
 
-- `cz`: interactive CLI that helps you generate a proper git commit message, using [Commitizen](https://github.com/commitizen/cz-cli)
-- `semantic-release`: triggers a release (used in CI)
+### Interface annotations
+
+| Tag | Meaning |
+|-----|---------|
+| `@singleton` | One global instance, created in the generated `InitLibrary()` via `clib.NewInit()`. |
+| `@handle` | Stateful object passed across the FFI boundary as an `int64` index into a generated handle table (`<type>_handles`). Returned by factory methods, consumed by later calls. |
+| `@fold` | A lightweight accessor object whose methods are **inlined** into the parent's call chain instead of getting their own handle — avoids a round-trip for cheap value objects. |
+
+### Method annotations
+
+| Tag | Effect on the generated C ABI |
+|-----|-------------------------------|
+| `@throws` | Adds a `cerr **C.char` out-parameter; a non-nil Go `error` is written back as a C string. |
+| `@optional` | Adds a `cok *C.short` out-parameter; the "present" flag is written back as `0`/`1`. |
+
+### Supported types
+
+Basic: `boolean`, `number`, `bigint`, `string`, `Uint8Array`, `void`.
+Arrays of the basic types (`string[]`, `number[]`, …). Custom (capitalized) types
+referencing other model/API structs and enums.
+
+Type mapping (API path):
+
+| TS | Go | C ABI |
+|----|-----|-------|
+| `boolean` | `bool` | `C.short` |
+| `number` | `float64` | `C.double` |
+| `bigint` | `int64` | `C.longlong` |
+| `string` | `string` | `*C.char` |
+| `Uint8Array` | `[]byte` | `*C.char` |
+| `T[]` | `[]T` | `*T` (+ a `<name>_length` field) |
+
+> ⚠️ Binary `Uint8Array` values are currently length-detected with `strlen`, which
+> truncates payloads containing null bytes. Tracked in [`TODO.md`](./TODO.md).
+
+---
+
+## Defining a data model (`Ts2xModel`)
+
+Model types generate JSON Schema, Java records/interfaces, Go structs, and TS
+validators. Polymorphism, constants, defaults, and hidden fields are expressed with
+schema keywords surfaced as JSDoc/validation annotations:
+
+| Keyword | Meaning |
+|---------|---------|
+| `interface` | Marks a type as the namespace's interface (base type). |
+| `discriminator` | Names the property used for polymorphic (`@JsonSubTypes`) dispatch in Java. |
+| `optional` | Field maps to `Optional<T>` (Java) / `*T` (Go). |
+| `hide` | Field is emitted as a `null`/hidden constant. |
+| `default` | Supplies a default applied in the generated constructor. |
+
+Constants and enums are collected into dedicated `Consts` / `Enums` namespaces and
+rendered per target (e.g. a Java `Identifiers` interface, Go `const` blocks).
+
+---
+
+## Targets
+
+| Target | Output | Maturity |
+|--------|--------|----------|
+| **JSON Schema** | `schema.json` | ✅ Stable — backbone of the model pipeline |
+| **Java** | Records, interfaces (Jackson `@JsonSubTypes` polymorphism), `Identifiers` | ✅ Most complete data target |
+| **Go model** | Structs, interfaces, constructors w/ defaults, consts, enums | ✅ Stable |
+| **Go api** | Go `interface` definitions for the API | ✅ Stable |
+| **Go CGo wrapper** | `package main` with `//export`ed C-ABI functions, C typedefs, handle tables, `InitLibrary` | ✅ The centerpiece |
+| **Go stubs** | Impl skeletons (`panic("not implemented yet")`) to fill in | ✅ Stable |
+| **TS validators** | Ajv-based `validate.ts` | ⚠️ Works, but assumes a `Command` namespace + fixed import path |
+| **JS / N-API** | *Currently a copy of the Go CGo wrapper* | ❌ Incomplete — not real Node bindings yet |
+
+---
+
+## Two patterns
+
+There are two ways to shape the FFI surface. They are **conventions over the same
+pipeline**, not separate modes — you choose by how you write your definitions.
+
+### 1. Full API generation
+
+Model a rich, strongly-typed surface as `Ts2xApi` interfaces. Each method becomes its
+own FFI-exported function, with structs, enums, handles, and errors marshaled across
+the C ABI. Use this when you want the boundary itself to be typed and granular.
+
+See [`examples/model.ts`](./examples/model.ts).
+
+### 2. Command handler (single JSON function)
+
+Collapse the FFI surface to **one** byte-in / byte-out function, and move all the
+domain richness into the **data model** as a discriminated union of commands carried
+as JSON:
+
+```ts
+namespace Ts2xApi {
+  /** @singleton */
+  export interface CommandHandler {
+    execute: (command: Uint8Array) => Uint8Array;   // the entire FFI surface
+  }
+}
+
+namespace Ts2xModel {
+  export namespace Command {          // the name MUST be "Command"
+    /**
+     * @interface                     // marks the polymorphic base
+     * @discriminator kind            // property that tells subtypes apart
+     */
+    export type Base = { kind: string };   // the base type MUST be named "Base"
+
+    export type OpenStore  = { kind: "OpenStore";  src: string };
+    export type CloseStore = { kind: "CloseStore"; id: number };
+  }
+}
+```
+
+Your Go/impl `execute` deserializes the JSON bytes into a `Command`, switches on the
+`kind` discriminator, and serializes a JSON response back out. This variant gets you:
+
+- JSON Schema + Java records + Go structs for every command (the DTOs),
+- a polymorphic base type (Java Jackson `@JsonSubTypes` interface / Go marker
+  interface) when `@interface true` + `@discriminator` are set,
+- a generated **`validateCommand(data: Command.Base)`** dispatcher in the TS
+  validators that `instanceof`-checks each command and validates it.
+
+Use this when you want a minimal, stable ABI (one function that never changes shape)
+and prefer to evolve the protocol as versioned JSON.
+
+> **Required conventions (hard-coded in `src/js/index.ts`):** the namespace must be
+> named `Command` and its base type must be named `Base`, or the `validateCommand`
+> dispatcher is not generated. The TS validators also `instanceof`-check against
+> classes imported from `../index.ts`, so consuming them from TypeScript requires you
+> to provide real `Command.*` classes there. See [`TODO.md`](./TODO.md) for these and
+> other rough edges.
+
+See [`examples/command-model.ts`](./examples/command-model.ts).
+
+## Try it
+
+Two complete, runnable examples live in [`examples/`](./examples):
+
+```bash
+npm run example            # full API pattern    → ./examples/gen
+npm run example:command    # command handler     → ./examples/gen-command
+```
+
+Each builds the library, then generates JSON Schema, Java, a Go model, Go API
+interfaces, the Go CGo shared-library wrapper, Go stubs, and TS validators — a good
+way to see exactly what each annotation produces. (`examples/gen*/` are git-ignored;
+regenerate any time.)
+
+## Usage
+
+genffi is a library. Call `generate(cfg)` from a build script (see
+`scripts/example.ts` for the working version):
+
+```ts
+import { generate } from "genffi";
+
+generate({
+  source: "./examples/model.ts",
+  verbose: true,
+
+  schema: { basePath: "./gen/schema" },
+
+  java: {
+    basePath: "./gen/java",
+    pkg: "com.example.model",
+    classSuffixes: [],
+  },
+
+  go: {
+    basePath: "./gen/go",
+    pkg: "example",
+    module: "github.com/example/blobstore",
+    filePrefixes: {},
+    model: { pkg: "model" },
+    api: { pkg: "api" },
+    cgo: { pkg: "internal/clib" }, // generates the C shared-library wrapper
+    impl: { pkg: "impl" },         // generates stubs to implement
+  },
+
+  ts: { basePath: "./gen/ts" },
+});
+```
+
+### Config reference
+
+| Field | Type | Notes |
+|-------|------|-------|
+| `source` | `string` | Path to the `.ts` file containing your `Ts2xApi`/`Ts2xModel` definitions. |
+| `verbose` | `boolean?` | Log per-file `UPDATED` / `NO CHANGES`. |
+| `schema` | `{ basePath, label? }?` | Emit JSON Schema. |
+| `ts` | `{ basePath, label? }?` | Emit Ajv validators. |
+| `java` | `{ basePath, pkg, classSuffixes?, additionalClasses?, hooks? }?` | Emit Java. `hooks` (`onNamespace`/`onClass`) and `additionalClasses` allow project-specific extension. |
+| `go` | `GoCfg?` | Emit Go. Sub-keys `model` / `api` / `cgo` / `impl` are each optional and independently toggle their generator. `cgo` and `impl` require `api`. `module` is your Go module path; `filePrefixes` maps namespace → filename prefix. |
+
+Generated files are only written when their content changes (see `write` in
+`src/common/io.ts`).
+
+---
+
+## Development
+
+Requires Node (see `volta` pin in `package.json`).
+
+```bash
+npm run build        # esbuild ESM bundle + d.ts via tsc
+npm run example      # build, then generate from examples/model.ts into examples/gen
+npm run example:command  # build, then generate the command-handler example
+npm test             # jest (snapshot tests over fixtures)
+npm run snap         # update snapshots
+npm run type:check   # tsc --noEmit
+npm run lint         # biome check --write
+```
+
+Tests live beside sources in `__tests__/` and are snapshot-based, driven by the
+hand-built API fixtures in `src/__tests__/fixtures.ts`.
+
+### Layout
+
+```
+src/
+  index.ts            # generate(cfg) entrypoint + config types
+  common/             # shared: type model (api.ts), lang mapping, schema helpers, io
+  json-schema/        # JSON Schema extraction (Ts2xModel)
+  go/                 # model, api, cgo wrapper, stubs, lang/type mappings
+  java/               # records, interfaces, identifiers
+  js/                 # validators + (experimental) napi wrapper
+examples/
+  model.ts            # full-API pattern definitions
+  command-model.ts    # command-handler pattern definitions
+scripts/
+  example.ts          # generate(cfg) for the full-API example (npm run example)
+  example-command.ts  # generate(cfg) for the command example (npm run example:command)
+```
+
+## Known gaps
+
+The extraction front-end and the JS/N-API target have rough edges — regex-based
+signature parsing, order-dependent enum resolution, C-string leaks, and the
+incomplete napi target among them. See [`TODO.md`](./TODO.md) for the full,
+prioritized list.
+
+## License
+
+MIT © Andreas Zahnen

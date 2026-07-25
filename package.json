@@ -23,6 +23,8 @@
   "scripts": {
     "build2": "tsc -p ./tsconfig.build.json",
     "build": "node --disable-warning=ExperimentalWarning --experimental-strip-types  ./scripts/build.ts",
+    "example": "npm run build && node --disable-warning=ExperimentalWarning --experimental-strip-types ./scripts/example.ts",
+    "example:command": "npm run build && node --disable-warning=ExperimentalWarning --experimental-strip-types ./scripts/example-command.ts",
     "clean": "rimraf build coverage",
     "type:check": "tsc --noEmit",
     "lint": "biome check . --write --unsafe",
