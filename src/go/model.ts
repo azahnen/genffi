@@ -6,6 +6,7 @@ import {
   DataType,
   type Defs,
   defs,
+  enumMembers,
   enumsNs,
   firstLetterUpperCase,
   getDefault,
@@ -150,7 +151,7 @@ func New${name}(`;
     for (const [key, entry] of props) {
       if (Object.hasOwn(entry, "default")) {
         code += `
-  if ${key} == nil { ${key} = ptr(${getDefault(entry)}) }`;
+  if ${key} == nil { ${key} = ptr(${getDefault(entry, key)}) }`;
       }
     }
 
@@ -160,7 +161,7 @@ func New${name}(`;
     for (const [key, entry] of props) {
       if (isConst(entry)) {
         code += `
-    ${firstLetterUpperCase(key)}: ${getValue(entry).replace(".", "")},`;
+    ${firstLetterUpperCase(key)}: ${getValue(entry, "", false, key).replace(".", "")},`;
         continue;
       }
       const pointer = Object.hasOwn(entry, "default") ? "*" : "";
@@ -236,7 +237,7 @@ package ${pkg}
         continue;
       }
       code += `
-const ${key} ${toType(entry)} = ${getValue(entry)}`;
+const ${key} ${toType(entry)} = ${getValue(entry, "", false, key)}`;
     }
 
     code += `
@@ -262,7 +263,9 @@ package ${pkg}
 type ${key} string
   
 const (
-  ${entry.enum?.map((name) => `${key}${name} ${key} = "${name}"`).join("\n  ")}
+  ${enumMembers(entry, key)
+    .map((name) => `${key}${name} ${key} = "${name}"`)
+    .join("\n  ")}
 )
     `;
     }

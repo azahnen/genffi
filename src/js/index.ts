@@ -23,7 +23,7 @@ const generateValidators = (schema: Definition) => {
 
   let code = `
 import { Ajv, ValidateFunction } from "ajv";
-import schema from "./schema.json" assert { type: "json" };
+import schema from "./schema.json" with { type: "json" };
 import { ${Object.keys(definitions).join(", ")} } from "../index.ts";
 
 const ajv = new Ajv();

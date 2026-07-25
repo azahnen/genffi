@@ -286,6 +286,11 @@ describe("returnToC", () => {
     const result = valueToCgoReturn("string", "result");
     expect(result).toEqual("return C.CString(result)");
   });
+
+  it("should generate a valid C return statement for an array", () => {
+    const result = valueToCgoReturn("StoreSource[]", "result");
+    expect(result).toEqual("return CMapSlice(result, CStoreSource)");
+  });
 });
 
 describe("typeToCgo", () => {

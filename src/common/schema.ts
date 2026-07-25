@@ -1,4 +1,8 @@
-import type { Definition, DefinitionOrBoolean } from "typescript-json-schema";
+import type {
+  Definition,
+  DefinitionOrBoolean,
+  PrimitiveType,
+} from "typescript-json-schema";
 
 export type Defs = [string, Definition][];
 
@@ -80,16 +84,54 @@ export const getType = (
   return "";
 };
 
+/**
+ * Narrow a schema value to a JSON scalar. `const` and `default` are typed
+ * `JSONSchema7Type`, which admits objects and arrays — and those have no representation in
+ * the emitted literal syntax, so they used to stringify to `[object Object]` straight into
+ * the generated source. `getValue` / `getDefault` are language-neutral string emitters
+ * shared by every target, so there is no hook here for a Go composite literal or a Java
+ * `List.of(...)`; reject rather than emit code that cannot compile.
+ */
+export const scalarValue = (
+  value: Definition["const"],
+  keyword: string,
+  key?: string,
+): PrimitiveType => {
+  if (typeof value === "object" && value !== null) {
+    throw new Error(
+      `Unsupported "${keyword}" value${key ? ` for "${key}"` : ""}: ${JSON.stringify(value)} — only string, number, boolean and null are supported.`,
+    );
+  }
+  return value ?? null;
+};
+
+/**
+ * Enum members become identifiers in the generated code (`const ModeA Mode = "A"` in Go,
+ * `enum Mode { A }` in Java), so only strings can be rendered — a numeric member alone
+ * makes the Java form a syntax error. Yields `[]` for a definition that is an enum by
+ * `$ref` only, rather than interpolating the text `undefined` into the output.
+ */
+export const enumMembers = (schema: Definition, key: string): string[] =>
+  (schema.enum ?? []).map((member) => {
+    if (typeof member !== "string") {
+      throw new Error(
+        `Unsupported "enum" member in "${key}": ${JSON.stringify(member)} — only string members are supported.`,
+      );
+    }
+    return member;
+  });
+
 export const getValue = (
   schema: DefinitionOrBoolean,
   prefix: string = "",
   ignoreQualifier?: boolean,
+  key?: string,
 ): string => {
   if (typeof schema === "boolean") {
     return schema ? "true" : "false";
   }
   if (schema.const) {
-    return `"${schema.const}"`;
+    return `"${scalarValue(schema.const, "const", key)}"`;
   }
   if (Object.hasOwn(schema, "hide")) {
     return `null`;
@@ -107,12 +149,16 @@ export const getValue = (
   return "";
 };
 
-export const getDefault = (schema: DefinitionOrBoolean): string => {
+export const getDefault = (
+  schema: DefinitionOrBoolean,
+  key?: string,
+): string => {
   if (typeof schema === "object" && Object.hasOwn(schema, "default")) {
+    const value = scalarValue(schema.default, "default", key);
     if (schema.type === "string") {
-      return `"${schema.default}"`;
+      return `"${value}"`;
     }
-    return `${schema.default}`;
+    return `${value}`;
   }
   return "";
 };

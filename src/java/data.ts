@@ -4,6 +4,7 @@ import {
   DataType,
   type Defs,
   defs,
+  enumMembers,
   getDefault,
   getType,
   getValue,
@@ -84,9 +85,7 @@ public ${name}(`;
       }
       if (Object.hasOwn(entry, "default")) {
         code += `
-  this.${key} = java.util.Objects.requireNonNullElse(${key},${getDefault(
-    entry,
-  )});`;
+  this.${key} = java.util.Objects.requireNonNullElse(${key},${getDefault(entry, key)});`;
       } else {
         code += `
   this.${key} = ${key};`;
@@ -101,7 +100,7 @@ public ${name}(`;
       if (isConst(entry)) {
         code += `
 public ${toType(entry)} ${key}() {
-  return ${getValue(entry, identifiersPrefix)};
+  return ${getValue(entry, identifiersPrefix, false, key)};
 }
 `;
       }
@@ -152,14 +151,12 @@ public ${name}(`;
     for (const [key, entry] of props) {
       if (isConst(entry)) {
         code += `
-  this.${key} = ${getValue(entry, identifiersPrefix)};`;
+  this.${key} = ${getValue(entry, identifiersPrefix, false, key)};`;
         continue;
       }
       if (Object.hasOwn(entry, "default")) {
         code += `
-  this.${key} = java.util.Objects.requireNonNullElse(${key},${getDefault(
-    entry,
-  )});`;
+  this.${key} = java.util.Objects.requireNonNullElse(${key},${getDefault(entry, key)});`;
       } else {
         code += `
   this.${key} = ${key};`;
@@ -250,7 +247,7 @@ public interface ${name} {
         continue;
       }
       code += `
-  ${toType(entry)} ${key} = ${getValue(entry)};`;
+  ${toType(entry)} ${key} = ${getValue(entry, "", false, key)};`;
     }
 
     code += `
@@ -261,7 +258,7 @@ public interface ${name} {
         continue;
       }
       code += `
-  enum ${key} { ${entry.enum?.join(", ")} };`;
+  enum ${key} { ${enumMembers(entry, key).join(", ")} };`;
     }
 
     code += `

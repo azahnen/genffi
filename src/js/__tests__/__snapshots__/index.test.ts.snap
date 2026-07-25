@@ -1,0 +1,89 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`generateJsValidators > should emit both the per-type validators and the Command dispatcher 1`] = `
+"
+import { Ajv, ValidateFunction } from "ajv";
+import schema from "./schema.json" with { type: "json" };
+import { Enums, Config, Command } from "../index.ts";
+
+const ajv = new Ajv();
+ajv.addSchema(schema);
+  
+ajv.addKeyword({keyword: "hide", type: "boolean"});
+ajv.addKeyword({keyword: "optional", type: "boolean"});
+ajv.addKeyword({keyword: "interface", type: "boolean"});
+ajv.addKeyword({keyword: "javaContextInit", type: "boolean"});
+ajv.addKeyword({keyword: "discriminator", type: "string"});
+
+const validate = (
+  validator: ValidateFunction,
+  data: any,
+  type: string = "object"
+) => {
+  const valid = validator(data);
+
+  if (!valid) {
+    const message = "not a valid " + type;
+    const cause: string[] = [];
+
+    for (const error of validator.errors || []) {
+      if (error.keyword === "additionalProperties") {
+        cause.push(
+          \`unexpected property '\${error.params.additionalProperty}' in \${
+            error.instancePath || "root"
+          }\`
+        );
+      } else {
+        cause.push(JSON.stringify(error, null, 2));
+      }
+    }
+
+    throw new Error(message, { cause });
+  }
+};
+
+const getSchema = (ref: string): ValidateFunction => {
+  const schema = ajv.getSchema(ref);
+
+  if (!schema) {
+    throw new Error(\`schema not found: \${ref}\`);
+  }
+
+  return schema;
+};
+
+const validators: { [key: string]: ValidateFunction } = {
+  
+  'Enums/LogLevel': getSchema("#/definitions/Enums/LogLevel"),
+        
+  'Config/StoreConfig': getSchema("#/definitions/Config/StoreConfig"),
+        
+  'Command/Base': getSchema("#/definitions/Command/Base"),
+        
+  'Command/OpenStore': getSchema("#/definitions/Command/OpenStore"),
+        
+  'Command/CloseStore': getSchema("#/definitions/Command/CloseStore"),
+        
+};
+
+        
+export const validateEnumsLogLevel = (data: any) => validate(validators['Enums/LogLevel'], data, 'Enums.LogLevel');
+              
+export const validateConfigStoreConfig = (data: any) => validate(validators['Config/StoreConfig'], data, 'Config.StoreConfig');
+              
+export const validateCommandBase = (data: any) => validate(validators['Command/Base'], data, 'Command.Base');
+              
+export const validateCommandOpenStore = (data: any) => validate(validators['Command/OpenStore'], data, 'Command.OpenStore');
+              
+export const validateCommandCloseStore = (data: any) => validate(validators['Command/CloseStore'], data, 'Command.CloseStore');
+              
+export const validateCommand = (data: Command.Base) => {
+            
+  if (data instanceof Command.OpenStore) {validateCommandOpenStore(data); return;}
+              
+  if (data instanceof Command.CloseStore) {validateCommandCloseStore(data); return;}
+              
+  throw new Error("invalid Command");
+};
+            "
+`;

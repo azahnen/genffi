@@ -86,6 +86,7 @@ export const generateJava = (
             def.properties[nsDiscriminator],
             "",
             true,
+            `${key}.${nsDiscriminator}`,
           ).replace(/^"|"$/g, "");
         }
 

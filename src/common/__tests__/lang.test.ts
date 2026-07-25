@@ -107,8 +107,10 @@ describe("valueToLang", () => {
     expect(valueToLang(valueMapper, "number[]", "42", "prefix_")).toBe(
       "prefix_int(42)",
     );
+    // The prefix must survive the array path too — it carries `return ` for
+    // array-typed return values (#11).
     expect(valueToLang(valueMapper, "CustomType[]", "Custom", "prefix_")).toBe(
-      "CustomType[](Custom)",
+      "prefix_CustomType[](Custom)",
     );
   });
 

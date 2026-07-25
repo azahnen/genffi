@@ -161,13 +161,11 @@ export const valueToLang = (
 
   const mappedType = Object.hasOwn(mapping, typ)
     ? mapping[typ as BasicType](value)
-    : toCustom(typ, value);
+    : isArray
+      ? toArray(typ, value)
+      : toCustom(typ, value);
 
-  if (Object.hasOwn(mapping, typ)) {
-    return type === "void" ? mappedType : `${prefix}${mappedType}`;
-  }
-
-  return isArray ? toArray(typ, value) : `${prefix}${mappedType}`;
+  return type === "void" ? mappedType : `${prefix}${mappedType}`;
 };
 
 export const bridgeToLang = (

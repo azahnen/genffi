@@ -408,7 +408,7 @@ const cgoToGoBridge: BridgeMapping = {
     return handle ? `${name}_handles[handle]` : fold ? "folded" : name;
   },
   call: (obj: string, func: string, params: string[]) =>
-    `${obj}.${func}(${params})`,
+    `${obj}.${func}(${params.join(", ")})`,
   body1(handleType: string, obj: string, func: string, params: string[]) {
     const handleName = this.typeToName(handleType);
     const handle = this.call(obj, func, params);
