@@ -4,19 +4,11 @@
   "version": "0.9.0",
   "author": "Andreas Zahnen",
   "license": "MIT",
-  "homepage": "https://github.com/azahnen/ts2ffi",
+  "homepage": "https://github.com/azahnen/genffi",
   "type": "module",
   "private": true,
   "exports": "./build/index.js",
   "types": "./build/index.d.ts",
-  "engines": {
-    "node": "^23.4.0",
-    "npm": "^10.9.2"
-  },
-  "volta": {
-    "node": "23.4.0",
-    "npm": "10.9.2"
-  },
   "publishConfig": {
     "access": "public"
   },
@@ -42,7 +34,7 @@
     "@biomejs/biome": "^1.9.4",
     "@jest/globals": "^29.7.0",
     "@microsoft/api-extractor": "^7.49.1",
-    "@ryansonshine/commitizen": "^4.2.8",
+    "commitizen": "^4.3.2",
     "@ryansonshine/cz-conventional-changelog": "^3.3.4",
     "@semantic-release/changelog": "^6.0.3",
     "@semantic-release/commit-analyzer": "^13.0.1",
