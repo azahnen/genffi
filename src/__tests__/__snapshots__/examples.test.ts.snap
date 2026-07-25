@@ -1,0 +1,163 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`examples/command-model.ts > should extract the documented shape 1`] = `
+{
+  "enums": [],
+  "interfaces": [
+    {
+      "functions": [
+        "execute",
+      ],
+      "name": "CommandHandler",
+      "tags": [
+        "singleton",
+      ],
+    },
+  ],
+  "namespaces": [
+    "Command",
+  ],
+  "structs": [],
+}
+`;
+
+exports[`examples/fold-model.ts > should extract the documented shape 1`] = `
+{
+  "enums": [
+    "Encoding",
+  ],
+  "interfaces": [
+    {
+      "functions": [
+        "open",
+        "close",
+      ],
+      "name": "Stores",
+      "tags": [
+        "singleton",
+      ],
+    },
+    {
+      "functions": [
+        "blobReader",
+        "blobWriter",
+      ],
+      "name": "Store",
+      "tags": [
+        "handle",
+      ],
+    },
+    {
+      "functions": [
+        "path",
+        "readOnlyBlob",
+        "syncBlobsToFs throws",
+      ],
+      "name": "BlobReader",
+      "tags": [
+        "fold",
+      ],
+    },
+    {
+      "functions": [
+        "path",
+        "writableBlob",
+      ],
+      "name": "BlobWriter",
+      "tags": [
+        "fold",
+      ],
+    },
+    {
+      "functions": [
+        "exists",
+        "size optional",
+        "eTag optional",
+        "get optional",
+      ],
+      "name": "ReadOnlyBlob",
+      "tags": [
+        "fold",
+      ],
+    },
+    {
+      "functions": [
+        "put throws",
+        "exists",
+        "size optional",
+        "eTag optional",
+        "get optional",
+      ],
+      "name": "WritableBlob",
+      "tags": [
+        "fold",
+      ],
+    },
+  ],
+  "namespaces": [],
+  "structs": [
+    "StoreCfg",
+  ],
+}
+`;
+
+exports[`examples/model.ts > should extract the documented shape 1`] = `
+{
+  "enums": [
+    "SourceType",
+    "ContentType",
+  ],
+  "interfaces": [
+    {
+      "functions": [
+        "execute",
+      ],
+      "name": "CommandHandler",
+      "tags": [
+        "singleton",
+      ],
+    },
+    {
+      "functions": [
+        "open",
+        "close",
+      ],
+      "name": "Stores",
+      "tags": [
+        "singleton",
+      ],
+    },
+    {
+      "functions": [
+        "config",
+        "status",
+        "blobReader",
+      ],
+      "name": "Store",
+      "tags": [
+        "handle",
+      ],
+    },
+    {
+      "functions": [
+        "path",
+        "size optional",
+        "syncBlobsToFs throws",
+      ],
+      "name": "BlobReader",
+      "tags": [
+        "fold",
+      ],
+    },
+  ],
+  "namespaces": [
+    "Enums",
+    "Config",
+  ],
+  "structs": [
+    "StoreSource",
+    "StoreCfg",
+    "StoreStatus",
+  ],
+}
+`;

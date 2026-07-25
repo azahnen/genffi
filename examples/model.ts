@@ -75,6 +75,8 @@ namespace Ts2xApi {
    */
   export interface BlobReader {
     path: () => string;
+    /** @optional */
+    size: () => bigint;
     /** @throws */
     syncBlobsToFs: (path: string) => string;
   }

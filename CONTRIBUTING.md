@@ -28,6 +28,23 @@ If you encounter a problem with this library or if you have a new feature you'd 
 
 Please leverage the repository's own tools to make sure the code is aligned with our standards:
 
-1. Run all check commands before submitting the PR (`type:check`, `format:check`, `lint:check`, `test:coverage` and `spell:check`)
+1. Run all check commands before submitting the PR (`type:check`, `lint:check`, `test:coverage` and `spell:check`)
 2. Please commit your changes and run a `setup` command so you can actually check how would the template look like once cleaned up
 3. Always leverage the `cz` command to create a commit. We heavily rely on this for automatic releases.
+
+**Changing what genffi accepts or emits**
+
+[`docs/`](./docs) is the normative contract for the input side, and each rule there ends
+with an `Enforced by:` line naming the source and the test that pin it. If you change
+one of those, update the rule and its test in the same commit.
+
+If you change a code generator, also run `npm run example:fold` — the output of that
+example is committed and a test fails if it drifts. There is no Go toolchain in CI, so
+compiling the result is on you:
+
+```bash
+cd examples/gen-fold && go build ./...   # needs a stub clib.NewInit()
+```
+
+`TODO.md` is a local working backlog and is deliberately not tracked; the
+consumer-facing subset lives in [`docs/known-limitations.md`](./docs/known-limitations.md).

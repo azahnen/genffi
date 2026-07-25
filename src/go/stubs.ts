@@ -44,12 +44,19 @@ export const generateStubs =
     special: Special,
   ): Generator =>
   (_name: string, pkg: string): string => {
-    const code = `package ${pkg}
-		
-//import "fmt"
-import api "${module}/${pkgApi}"
+    const body = api.interfaces.map(intfaceToGo(special)).join("\n");
 
-${api.interfaces.map(intfaceToGo(special)).join("\n")}
+    // Only emitted when a signature actually names a type from the api package. A
+    // surface built entirely from basic types — the command-bus pattern's
+    // `(Uint8Array) => Uint8Array` is exactly that — references nothing from it, and
+    // Go rejects the unused import.
+    const imports = body.includes("api.")
+      ? `\nimport api "${module}/${pkgApi}"\n`
+      : "";
+
+    const code = `package ${pkg}
+		${imports}
+${body}
 
     `;
 

@@ -8,6 +8,7 @@ import { generate } from "../build/index.js";
 generate({
   source: "./examples/model.ts",
   verbose: true,
+  strict: true,
 
   // JSON Schema (from Ts2xModel)
   schema: {

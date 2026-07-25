@@ -9,6 +9,7 @@ import { generate } from "../build/index.js";
 generate({
   source: "./examples/command-model.ts",
   verbose: true,
+  strict: true,
 
   // JSON Schema for the command union
   schema: {

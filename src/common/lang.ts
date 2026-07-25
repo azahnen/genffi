@@ -65,6 +65,8 @@ export type Special = {
   fold: string[];
   folded: {
     [key: string]: {
+      /** The interface whose method produces this fold — see `bridgeToLang`. */
+      producer: string;
       params: string[];
       returnType: string;
     };
@@ -211,11 +213,25 @@ export const bridgeToLang = (
   const newParams = bridge.paramRet(f);
 
   if (special.fold.includes(f.returnType)) {
+    // A folded type is reached by replaying its whole navigation chain inside every
+    // exported function, and the chain is recorded here, under the folded type's name
+    // alone. So a type produced by two different parents can only keep one of them —
+    // most often through `extends`, where the subinterface re-emits the parent's
+    // producer method and would otherwise steal the chain out from under it. Keep the
+    // *first* producer in declaration order, which is the one a reader of the source
+    // would expect, and let validation report the second. Overwriting instead makes
+    // the winner depend on interface order and silently leaves the other parent's path
+    // unreachable from the C ABI.
+    if (Object.hasOwn(special.folded, f.returnType)) {
+      return "";
+    }
+
     const multi = Object.hasOwn(special.folded, i.name);
     const params = multi ? special.folded[i.name].params : paramHandle;
     const ret = multi ? special.folded[i.name].returnType : bridge.folded(obj);
 
     special.folded[f.returnType] = {
+      producer: i.name,
       params: [...params, ...paramsIn],
       returnType: bridge.call(ret, func, paramsOut),
     };

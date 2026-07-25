@@ -60,21 +60,7 @@ export const generateClib =
     special: Special,
   ): Generator =>
   (_name: string, _pkg: string): string => {
-    const code = `package main  
-
-/*
-#include <string.h>
-#include <stdlib.h>
-${api.enums.map(enumToC).join("\n")}
-${api.structs.map(structToC).join("\n")}
-*/
-import "C"
-import "fmt"
-import "unsafe"
-import api "${module}/${pkgApi}"
-import clib "${module}/${pkgClib}"
-
-func main() {}
+    const body = `func main() {}
 
 //=== INIT ===
 
@@ -127,7 +113,31 @@ ${api.structs.map(structFreer(api.enums)).join("\n")}
 ${util}
     `;
 
-    return code;
+    // Go rejects an unused import, so the import list is derived from the body rather
+    // than fixed. `fmt` is only reached from the enum mappers, and `api` only from a
+    // signature naming a custom type — so a definitions file with no enums, or one
+    // whose whole surface is `(Uint8Array) => Uint8Array`, would not compile with an
+    // unconditional list. Deriving it also means a new emitter cannot forget to
+    // declare what it uses.
+    const imports = [
+      `import "C"`,
+      ...(body.includes("fmt.") ? [`import "fmt"`] : []),
+      ...(body.includes("unsafe.") ? [`import "unsafe"`] : []),
+      ...(body.includes("api.") ? [`import api "${module}/${pkgApi}"`] : []),
+      ...(body.includes("clib.") ? [`import clib "${module}/${pkgClib}"`] : []),
+    ];
+
+    return `package main
+
+/*
+#include <string.h>
+#include <stdlib.h>
+${api.enums.map(enumToC).join("\n")}
+${api.structs.map(structToC).join("\n")}
+*/
+${imports.join("\n")}
+
+${body}`;
   };
 
 const util = `

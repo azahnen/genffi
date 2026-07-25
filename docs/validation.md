@@ -1,0 +1,129 @@
+# Validation
+
+genffi checks the input before it generates from it. Every check is an **error** —
+there is no warning level, because a rule only earns a place here once generating
+anyway would be worse than refusing.
+
+## The `strict` flag
+
+```ts
+generate({ source: "./defs.ts", strict: true /* … */ });
+```
+
+| `strict`        | Behavior                                                                                                                                                                          |
+| --------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| unset (default) | The input is still checked and the diagnostics are still returned from `generate()`, but nothing is thrown and nothing is printed. **Byte-for-byte what genffi has always done.** |
+| `true`          | The first stage that reports anything throws all of that stage's diagnostics at once, before writing any files.                                                                   |
+
+The default is off on purpose: adding a rule must never break an existing consumer's
+build. You opt in when you are ready to act on what it finds.
+
+```ts
+const { diagnostics } = generate({ source: "./defs.ts", go: {/* … */} });
+
+if (diagnostics.length > 0) {
+  console.warn(diagnostics.map((d) => `${d.code}: ${d.message}`).join("\n"));
+}
+```
+
+`Diagnostic` is `{ code, message, file?, line? }`. The `code` is stable and never
+reused, so it is safe to match on.
+
+### Migrating
+
+1. Run once without `strict` and look at `diagnostics`.
+2. Fix, or decide each finding is acceptable for now.
+3. Turn `strict` on so it cannot regress.
+
+genffi's own `scripts/example*.ts` all run with `strict: true`.
+
+## Stages
+
+Checks run in stages, and under `strict` the first failing stage stops the run.
+Within a stage everything is collected — a config with four missing `basePath`s reports
+all four at once.
+
+1. **configuration** — the `Cfg` object. Nothing downstream is meaningful if the source
+   path is wrong.
+2. **TypeScript** — the compiler's own diagnostics for the source file.
+3. **input** — the `Ts2xApi` and `Ts2xModel` rules, together.
+
+---
+
+## Configuration
+
+| Code     | Meaning                                                                                                                                          |
+| -------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `CFG001` | `source` is missing or empty.                                                                                                                    |
+| `CFG002` | `source` is not a `.ts` file.                                                                                                                    |
+| `CFG003` | `source` does not exist. Paths resolve against the current working directory, which the message reports.                                         |
+| `CFG004` | No target configured — at least one of `schema`, `ts`, `java`, `go`.                                                                             |
+| `CFG005` | A configured target has no `basePath`.                                                                                                           |
+| `CFG006` | `java` has no `pkg`.                                                                                                                             |
+| `CFG007` | `go` has no `module`.                                                                                                                            |
+| `CFG008` | `go.cgo` or `go.impl` without `go.api`. Both are only read when `api` is set, so today this configuration silently generates nothing for either. |
+
+`go.pkg: ""` is **valid** — it means "no package prefix" and is what the real
+downstream consumer uses. It is never reported.
+
+## TypeScript
+
+| Code    | Meaning                                                                                         |
+| ------- | ----------------------------------------------------------------------------------------------- |
+| `TS001` | A syntactic or semantic diagnostic in the source file, reported verbatim with its `TS…` number. |
+
+Neither extraction pass used to read these, so a definitions file that did not
+typecheck produced silently degraded output — an unresolved type name still prints, and
+still passes the "capitalized, so assume it is declared" test every custom type relies
+on.
+
+## `Ts2xApi`
+
+| Code      | Meaning                                                                                                                                                                 | See                                                                                               |
+| --------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------- |
+| `API001`  | No `Ts2xApi` interfaces, but `go.api` is configured.                                                                                                                    | [contract §1](api-contract.md#1-recognition)                                                      |
+| `API002`  | A type that is a fragment of a signature genffi could not parse, or a parameter with no type at all. Means the _signature_ is unsupported, not the type.                | [§2](api-contract.md#2-method-signatures)                                                         |
+| `API003`  | A generic type.                                                                                                                                                         | [§3](api-contract.md#3-types)                                                                     |
+| `API004`  | A capitalized type that resolves to nothing declared in `Ts2xApi`.                                                                                                      | [§3](api-contract.md#custom-types)                                                                |
+| `API005`  | An interface with no lifecycle tag. The wrapper would call through a variable `InitLibrary` never declares.                                                             | [§4](api-contract.md#4-lifecycle-tags)                                                            |
+| `API006`  | An interface with more than one lifecycle tag.                                                                                                                          | [§4](api-contract.md#4-lifecycle-tags)                                                            |
+| `API007`  | A member absent from the generated FFI because its type is not a signature genffi can read. Usually a data property on a behavioral interface.                          | [§2](api-contract.md#2-method-signatures)                                                         |
+| `API008`  | `void` in parameter position.                                                                                                                                           | [§3](api-contract.md#basic-types)                                                                 |
+| `API009`  | A parameter named after an identifier the wrapper introduces.                                                                                                           | [§7](api-contract.md#7-reserved-names)                                                            |
+| `API010`  | Two methods exporting the same `<Interface>_<Method>` C symbol.                                                                                                         | [§7](api-contract.md#7-reserved-names)                                                            |
+| `HDL001`  | A `@handle` interface no method returns, so no handle can be created.                                                                                                   | [§4](api-contract.md#handle)                                                                      |
+| `FOLD001` | A `@fold` type produced by two methods. Only one chain is recorded; the other path does not exist at the C boundary. Most often caused by `extends` on a fold producer. | [§5 R3/R4](api-contract.md#5-fold-rules)                                                          |
+| `FOLD002` | A `@fold` interface no method returns.                                                                                                                                  | [§5](api-contract.md#5-fold-rules)                                                                |
+| `FOLD003` | A `@fold` interface declared above the interface that produces it.                                                                                                      | [§5 R1](api-contract.md#r1--a-fold-must-be-declared-after-the-interface-that-produces-it-fold003) |
+| `FOLD004` | A parameter name repeated along a fold chain.                                                                                                                           | [§5 R2](api-contract.md#r2--parameter-names-must-be-unique-along-a-chain-fold004)                 |
+
+## `Ts2xModel`
+
+Model rules only run when a model-consuming target (`schema`, `ts`, `java`,
+`go.model`) is configured.
+
+| Code     | Meaning                                                                                                                                         | See                                                |
+| -------- | ----------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------- |
+| `MDL001` | No `Ts2xModel` namespaces, but a model target is configured.                                                                                    | [contract §1](model-contract.md#1-recognition)     |
+| `MDL002` | A type declared directly under `Ts2xModel` rather than one namespace deep. It reaches the schema but generates no Java record and no Go struct. | [§1](model-contract.md#the-depth-rule-must-mdl002) |
+| `MDL003` | A type in a namespace whose `Base` declares `@discriminator`, but which has no such property.                                                   | [§3](model-contract.md#3-polymorphism)             |
+| `MDL004` | A `Command` namespace with no `Base` type, so the `validateCommand` dispatcher is silently omitted.                                             | [§4](model-contract.md#4-the-command-convention)   |
+
+A `ts` target with **no** `Command` namespace is the ordinary case — validators are
+generated per model type and the dispatcher simply does not apply. That is not
+reported.
+
+---
+
+## Adding a rule
+
+- Append the next free code in its family. Codes are **never reused**, so a code cited
+  in a changelog or an issue keeps meaning what it meant.
+- The message is a full sentence: what is wrong, then — after an em dash — what to do
+  about it. Name the identifier the reader has to go and find.
+- Add a fixture to `src/common/__tests__/bad-*.fixtures.ts` and assert the **code**, not
+  the message text, so the wording stays free to improve.
+- Add a row above, and an `Enforced by:` line to the contract rule it enforces.
+- Check the three examples still pass: `npm run example && npm run example:command &&
+npm run example:fold` all run with `strict: true`, so a mis-calibrated rule fails
+  immediately.

@@ -4,7 +4,7 @@ exports[`generateCgoWrapper2 > handle and fold 1`] = `
 {
   "files": [
     {
-      "content": "package main  
+      "content": "package main
 
 /*
 #include <string.h>
@@ -332,7 +332,7 @@ exports[`generateCgoWrapper2 > simple command handler 1`] = `
 {
   "files": [
     {
-      "content": "package main  
+      "content": "package main
 
 /*
 #include <string.h>
@@ -341,7 +341,6 @@ exports[`generateCgoWrapper2 > simple command handler 1`] = `
 
 */
 import "C"
-import "fmt"
 import "unsafe"
 import api "foo/api"
 import clib "foo/test"

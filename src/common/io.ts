@@ -30,7 +30,14 @@ export const write = (
 
     if (verbose) messages.push(`  - ${path}: UPDATED`);
   }
-  messages.forEach((_msg) => {});
+
+  if (messages.length > 0) {
+    // `verbose` is documented as logging per-file UPDATED / NO CHANGES, and a build
+    // script is the only caller, so stdout is the contract rather than a stray debug
+    // print — hence the local exemption instead of widening the rule in .oxlintrc.json.
+    // oxlint-disable-next-line no-console
+    console.log([`${result.name}:`, ...messages].join("\n"));
+  }
 
   return noChanges;
 };

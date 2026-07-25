@@ -1,4 +1,6 @@
 import { describe, expect, it } from "vitest";
+import { generateApi } from "../../common/api.ts";
+import { constsNs, enumsNs } from "../../common/schema.ts";
 import { generateJsonSchema } from "../index.ts";
 
 // resolved against the repo root, which is vitest's root
@@ -100,5 +102,58 @@ describe("generateJsonSchema array-only references", () => {
 
   it("should keep the named definition it now references", () => {
     expect(config.StoreConfig.properties).toEqual({ src: { type: "string" } });
+  });
+});
+
+describe("generateJsonSchema namespace depth", () => {
+  const result = generateJsonSchema("test", fixture("depth"));
+
+  it("should only treat a type nested one namespace deep as a namespace member", () => {
+    expect(result.namespaces).toEqual(["Config"]);
+  });
+
+  // The quiet part: `Flat` is in the schema, so nothing looks wrong, but every target
+  // driven by `dataNs` skips it. Pinned so the docs can state it as a rule.
+  it("should still emit a depth-2 type, outside any namespace", () => {
+    expect(result.obj.definitions.Config.Nested.properties).toEqual({
+      label: { type: "string" },
+    });
+    expect(result.obj.definitions.Flat.properties).toEqual({
+      label: { type: "string" },
+    });
+    expect(result.namespaces).not.toContain("Flat");
+  });
+});
+
+describe("generateJsonSchema reserved namespaces", () => {
+  const result = generateJsonSchema("test", fixture("reserved"));
+
+  it("should collect Consts and Enums like any other namespace", () => {
+    expect(result.namespaces.sort()).toEqual([constsNs, "Data", enumsNs]);
+  });
+
+  // `generate()` filters these two out of `dataNs`, which is what routes them to the
+  // dedicated Identifiers / consts.go / enums.go paths instead of a record per member.
+  it("should leave exactly the data namespaces once the reserved two are removed", () => {
+    const dataNs = result.namespaces.filter(
+      (ns) => ns !== constsNs && ns !== enumsNs,
+    );
+
+    expect(dataNs).toEqual(["Data"]);
+  });
+});
+
+describe("single-sided definitions files", () => {
+  it("should produce an empty schema for an API-only file", () => {
+    const result = generateJsonSchema("test", fixture("api-only"));
+
+    expect(result.namespaces).toEqual([]);
+    expect(result.obj.definitions).toEqual({});
+  });
+
+  it("should produce an empty api for a model-only file", () => {
+    const api = generateApi(fixture("model-only"));
+
+    expect(api).toEqual({ interfaces: [], structs: [], enums: [] });
   });
 });

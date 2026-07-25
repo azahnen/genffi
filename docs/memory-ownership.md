@@ -1,0 +1,154 @@
+# FFI memory ownership
+
+The only document here aimed at the _other_ side of the boundary — whoever writes the
+C, Java or Node binding that calls the generated shared library.
+
+Get this wrong and you leak on every call, or free something Go still owns. Nothing in
+the generated headers says which, so this is the contract.
+
+---
+
+## The rule
+
+**Everything the library hands you across the boundary is yours to free.**
+
+Go's garbage collector cannot see into C memory, so every value returned from an
+`//export`ed function — and every pointer inside a returned struct — is allocated with
+`C.CString`, `C.CBytes` or `C.malloc` and is never released by the library. Nothing
+reclaims it if you do not.
+
+The converse also holds: **everything you pass in stays yours.** The library copies
+what it needs during the call and retains nothing, so you may free your arguments as
+soon as the call returns.
+
+---
+
+## What to call, by shape
+
+| You received                         | Free it with                                                                                                 |
+| ------------------------------------ | ------------------------------------------------------------------------------------------------------------ |
+| `*C.char` from a `string` return     | `FreeString(p)`                                                                                              |
+| `*C.char` from a `Uint8Array` return | `FreeBytes(p)`                                                                                               |
+| a struct — `C.StoreCfg`, …           | the generated `Free<Struct>(&value)`                                                                         |
+| an array of structs                  | the owning struct's `Free<Struct>`, which frees the elements and then the array                              |
+| `bool`, `number`, `bigint`, an enum  | nothing — they are values, not pointers                                                                      |
+| an `int64` handle                    | nothing to free; call the interface's [closer](api-contract.md#the-closer) when you are done with the object |
+
+`Free*(NULL)` is a no-op, per C's `free`.
+
+A `Free<Struct>` is generated per struct and is **recursive** — it walks the fields that
+own memory and leaves the rest alone. A struct with no pointer fields still gets a
+`Free*` function, and it does nothing; call it anyway, so your code keeps working if a
+string field is added later.
+
+```go
+//export FreeStoreCfg
+func FreeStoreCfg(fromC *C.StoreCfg) {
+  for _, e := range unsafe.Slice(fromC.sources, int(fromC.sources_length)) {
+    FreeStoreSource(&e)
+  }
+  C.free(unsafe.Pointer(fromC.sources))
+}
+```
+
+> `Enforced by:` `src/go/cgo.ts` (`freeUtil`, `structFreer`, `freeValue`) ·
+> [`examples/gen-fold/…/clib.go`](../examples/gen-fold/example/internal/clib/main/clib.go)
+
+---
+
+## Out-parameters
+
+Out-parameters are **your** storage, which you allocate (typically on the stack) and
+pass a pointer to. They appear in a fixed order after the declared parameters: `clen`,
+then `cok`, then `cerr`.
+
+| Parameter        | Who owns it                                                       | What you must do                                                                                                                                |
+| ---------------- | ----------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
+| `clen *C.size_t` | you                                                               | Read it to size the returned buffer. **Do not `strlen`** — the payload may contain null bytes; that is the whole point of the length companion. |
+| `cok *C.short`   | you                                                               | **Zero it before the call.** The library writes `1` on success and _never_ writes `0`, so a stale non-zero value reads as "present".            |
+| `cerr **C.char`  | you own the pointer; the **string it points at is yours to free** | After the call, if it is non-NULL the call failed: read the message, then `FreeString` it.                                                      |
+
+An inbound length-carrying parameter takes its own `<name>_length C.size_t` immediately
+after it. That one is a plain value.
+
+---
+
+## Handles
+
+A `@handle` object crosses as an `int64` index into a table the library owns.
+
+- The table entry keeps the Go object alive. Nothing else does.
+- Call the interface's [closer](api-contract.md#the-closer) to release it. The slot is
+  set to `nil`.
+- **Indices are never recycled** and the table never shrinks. An index stays valid for
+  the life of the process, so you cannot be handed a stale index that now means
+  something else.
+- Calling any method with a closed index dereferences `nil` and panics across the
+  boundary. Treat a closed handle as poisoned.
+
+---
+
+## Initialization
+
+Call `InitLibrary()` once, before anything else. It constructs every `@singleton` by
+calling `clib.NewInit()`, which is the one function
+[you have to write yourself](api-contract.md#singleton). Any other export called first
+dereferences a nil interface.
+
+---
+
+## Not safe yet
+
+**Do not put arrays of _basic_ types — `string[]`, `number[]`, … — across the
+boundary.** The declared C signature and the marshaling code disagree with each other:
+the type mapper produces `**C.char` for a `string[]`, but the value mapper routes the
+element type through the scalar path and emits a single `C.CString` for the whole
+slice. The generic `CStringSlice` / `GoStringSlice` helpers exist in every generated
+file and have **no callers**.
+
+Arrays of _custom_ structs work correctly and are what `examples/model.ts` exercises.
+
+See [known-limitations](known-limitations.md).
+
+---
+
+## A worked call
+
+```c
+#include "libblobstore.h"
+
+InitLibrary();
+
+StoreCfg cfg = { /* … */ };
+long long store = Stores_Open(cfg);
+
+// a plain string return: yours to free
+char *path = BlobReader_Path(store, "/data");
+puts(path);
+FreeString(path);
+
+// optional + length-carrying: zero cok, read clen, free the buffer
+size_t len = 0;
+short  ok  = 0;                       // MUST be zeroed
+char  *blob = ReadOnlyBlob_Get(store, "/data", "a.bin", &len, &ok);
+if (ok) {
+    fwrite(blob, 1, len, stdout);     // len, never strlen
+    FreeBytes(blob);
+}
+
+// fallible: a non-NULL cerr is an error, and the message is yours
+char *err = NULL;
+char *synced = BlobReader_SyncBlobsToFs(store, "/data", "/tmp/out", &err);
+if (err) {
+    fprintf(stderr, "%s\n", err);
+    FreeString(err);
+} else {
+    FreeString(synced);
+}
+
+// a struct return: the recursive freer
+StoreCfg current = Store_Config(store);
+FreeStoreCfg(&current);
+
+Stores_Close(store);
+```

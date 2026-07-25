@@ -14,7 +14,18 @@ definition.
 
 > Status: the Go, Java, and JSON-Schema targets are the mature, load-bearing ones.
 > The JS / N-API target is **experimental and incomplete** — see
-> [Targets](#targets) and [`TODO.md`](./TODO.md).
+> [Targets](#targets) and [Known limitations](./docs/known-limitations.md).
+
+## Documentation
+
+This README is the overview. **[`docs/`](./docs) is the contract** — the exact rules a
+definitions file and a config must satisfy, including the conventions that are not
+visible in the syntax:
+[`Ts2xApi`](./docs/api-contract.md) · [`Ts2xModel`](./docs/model-contract.md) ·
+[use cases](./docs/use-cases.md) · [configuration](./docs/configuration.md) ·
+[validation](./docs/validation.md) ·
+[FFI memory ownership](./docs/memory-ownership.md) ·
+[known limitations](./docs/known-limitations.md).
 
 ---
 
@@ -73,18 +84,25 @@ namespace Ts2xApi {
 
 ### Interface annotations
 
+Exactly one per interface — there is no default, and an untagged interface does not
+compile.
+
 | Tag          | Meaning                                                                                                                                                                     |
 | ------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `@singleton` | One global instance, created in the generated `InitLibrary()` via `clib.NewInit()`.                                                                                         |
+| `@singleton` | One global instance, created in the generated `InitLibrary()` via `clib.NewInit()` — which **you** must write.                                                              |
 | `@handle`    | Stateful object passed across the FFI boundary as an `int64` index into a generated handle table (`<type>_handles`). Returned by factory methods, consumed by later calls.  |
 | `@fold`      | A lightweight accessor object whose methods are **inlined** into the parent's call chain instead of getting their own handle — avoids a round-trip for cheap value objects. |
 
+> Summaries. Declaration order, parameter uniqueness along a fold chain, the structural
+> `close` convention and the interaction between `extends` and `@fold` are normative in
+> [`docs/api-contract.md`](./docs/api-contract.md).
+
 ### Method annotations
 
-| Tag         | Effect on the generated C ABI                                                             |
-| ----------- | ----------------------------------------------------------------------------------------- |
-| `@throws`   | Adds a `cerr **C.char` out-parameter; a non-nil Go `error` is written back as a C string. |
-| `@optional` | Adds a `cok *C.short` out-parameter; the "present" flag is written back as `0`/`1`.       |
+| Tag         | Effect on the generated C ABI                                                                                            |
+| ----------- | ------------------------------------------------------------------------------------------------------------------------ |
+| `@throws`   | Adds a `cerr **C.char` out-parameter; a non-nil Go `error` is written back as a C string the caller owns.                |
+| `@optional` | Adds a `cok *C.short` out-parameter, written back as `1` when present — **never** `0`, so the caller must zero it first. |
 
 ### Supported types
 
@@ -126,6 +144,11 @@ schema keywords surfaced as JSDoc/validation annotations:
 
 Constants and enums are collected into dedicated `Consts` / `Enums` namespaces and
 rendered per target (e.g. a Java `Identifiers` interface, Go `const` blocks).
+
+> A model type **must be nested exactly one namespace deep** —
+> `Ts2xModel.<Ns>.<Type>`. A type declared directly under `Ts2xModel` still reaches the
+> JSON Schema, but the Java and Go model targets emit nothing for it. Full rules:
+> [`docs/model-contract.md`](./docs/model-contract.md).
 
 ---
 
@@ -187,39 +210,39 @@ namespace Ts2xModel {
 ```
 
 Your Go/impl `execute` deserializes the JSON bytes into a `Command`, switches on the
-`kind` discriminator, and serializes a JSON response back out. This variant gets you:
+`kind` discriminator, and serializes a JSON response back out. Use this when you want a
+minimal, stable ABI (one function that never changes shape) and prefer to evolve the
+protocol as versioned JSON.
 
-- JSON Schema + Java records + Go structs for every command (the DTOs),
-- a polymorphic base type (Java Jackson `@JsonSubTypes` interface / Go marker
-  interface) when `@interface true` + `@discriminator` are set,
-- a generated **`validateCommand(data: Command.Base)`** dispatcher in the TS
-  validators that `instanceof`-checks each command and validates it.
-
-Use this when you want a minimal, stable ABI (one function that never changes shape)
-and prefer to evolve the protocol as versioned JSON.
-
-> **Required conventions (hard-coded in `src/js/index.ts`):** the namespace must be
-> named `Command` and its base type must be named `Base`, or the `validateCommand`
-> dispatcher is not generated. The TS validators also `instanceof`-check against
-> classes imported from `../index.ts`, so consuming them from TypeScript requires you
-> to provide real `Command.*` classes there. See [`TODO.md`](./TODO.md) for these and
-> other rough edges.
+> The `Command` and `Base` names are **required** — renaming either silently disables
+> the generated `validateCommand` dispatcher. See
+> [`docs/model-contract.md`](./docs/model-contract.md#4-the-command-convention).
 
 See [`examples/command-model.ts`](./examples/command-model.ts).
 
+### Beyond the two patterns
+
+Handles, multi-level folds, interface inheritance, and API-only or model-only inputs
+compose on top of either. The full catalogue, with the generated code each one produces,
+is in [`docs/use-cases.md`](./docs/use-cases.md); the third example
+([`examples/fold-model.ts`](./examples/fold-model.ts)) demonstrates them.
+
 ## Try it
 
-Two complete, runnable examples live in [`examples/`](./examples):
+Three complete, runnable examples live in [`examples/`](./examples):
 
 ```bash
-npm run example            # full API pattern    → ./examples/gen
-npm run example:command    # command handler     → ./examples/gen-command
+npm run example            # full API pattern      → ./examples/gen
+npm run example:command    # command handler       → ./examples/gen-command
+npm run example:fold       # handles + folds       → ./examples/gen-fold
 ```
 
-Each builds the library, then generates JSON Schema, Java, a Go model, Go API
-interfaces, the Go CGo shared-library wrapper, Go stubs, and TS validators — a good
-way to see exactly what each annotation produces. (`examples/gen*/` are git-ignored;
-regenerate any time.)
+Each builds the library, then generates whichever targets it configures — a good way to
+see exactly what each annotation produces. All three run with `strict: true`.
+
+`examples/gen/` and `examples/gen-command/` are git-ignored; regenerate any time.
+**`examples/gen-fold/` is committed**, because the docs link into it — a test fails if
+it drifts from what the generators produce.
 
 ## Usage
 
@@ -229,9 +252,10 @@ genffi is a library. Call `generate(cfg)` from a build script (see
 ```ts
 import { generate } from "genffi";
 
-generate({
+const { diagnostics } = generate({
   source: "./examples/model.ts",
   verbose: true,
+  strict: true, // abort on a problem with the input instead of generating from it
 
   schema: { basePath: "./gen/schema" },
 
@@ -258,17 +282,22 @@ generate({
 
 ### Config reference
 
-| Field     | Type                                                             | Notes                                                                                                                                                                                                                            |
-| --------- | ---------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `source`  | `string`                                                         | Path to the `.ts` file containing your `Ts2xApi`/`Ts2xModel` definitions.                                                                                                                                                        |
-| `verbose` | `boolean?`                                                       | Log per-file `UPDATED` / `NO CHANGES`.                                                                                                                                                                                           |
-| `schema`  | `{ basePath, label? }?`                                          | Emit JSON Schema.                                                                                                                                                                                                                |
-| `ts`      | `{ basePath, label? }?`                                          | Emit Ajv validators.                                                                                                                                                                                                             |
-| `java`    | `{ basePath, pkg, classSuffixes?, additionalClasses?, hooks? }?` | Emit Java. `hooks` (`onNamespace`/`onClass`) and `additionalClasses` allow project-specific extension.                                                                                                                           |
-| `go`      | `GoCfg?`                                                         | Emit Go. Sub-keys `model` / `api` / `cgo` / `impl` are each optional and independently toggle their generator. `cgo` and `impl` require `api`. `module` is your Go module path; `filePrefixes` maps namespace → filename prefix. |
+| Field     | Type                                                             | Notes                                                                                                        |
+| --------- | ---------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
+| `source`  | `string`                                                         | Path to the `.ts` file containing your `Ts2xApi`/`Ts2xModel` definitions.                                    |
+| `strict`  | `boolean?`                                                       | Abort on a problem with the input. Off by default, and off behaves exactly as genffi always has.             |
+| `verbose` | `boolean?`                                                       | Log per-file `UPDATED` / `NO CHANGES`.                                                                       |
+| `schema`  | `{ basePath, label? }?`                                          | Emit JSON Schema.                                                                                            |
+| `ts`      | `{ basePath, label? }?`                                          | Emit Ajv validators.                                                                                         |
+| `java`    | `{ basePath, pkg, classSuffixes?, additionalClasses?, hooks? }?` | Emit Java. `hooks` and `additionalClasses` allow project-specific extension.                                 |
+| `go`      | `GoCfg?`                                                         | Emit Go. Sub-keys `model` / `api` / `cgo` / `impl` each toggle their generator; `cgo` and `impl` need `api`. |
 
-Generated files are only written when their content changes (see `write` in
-`src/common/io.ts`).
+`generate()` returns `{ diagnostics }` — everything wrong with the input, whether or
+not `strict` acted on it. Generated files are written only when their content changes.
+
+Full reference, including path composition and the sub-target defaults:
+[`docs/configuration.md`](./docs/configuration.md). Diagnostic codes:
+[`docs/validation.md`](./docs/validation.md).
 
 ---
 
@@ -293,9 +322,8 @@ Linting and formatting are handled by [oxc](https://oxc.rs): `oxlint`
 (`.oxlintrc.json`) and `oxfmt` (`.oxfmtrc.json`). `lint:check` additionally runs
 oxlint's **type-aware** rules via `oxlint-tsgolint`, which need real type
 information and so catch things a syntax-only linter cannot — currently 12
-warnings about values that may stringify to `[object Object]` in generated output
-(tracked in [`TODO.md`](./TODO.md)). Type-aware findings are warnings and do not
-fail the build.
+warnings about values that may stringify to `[object Object]` in generated output.
+Type-aware findings are warnings and do not fail the build.
 
 `npm run build` also flags dependencies that are declared but never imported. In CI it
 additionally packs the tarball and validates it with
@@ -336,25 +364,30 @@ hand-built API fixtures in `src/__tests__/fixtures.ts`.
 ```
 src/
   index.ts            # generate(cfg) entrypoint + config types
-  common/             # shared: type model (api.ts), lang mapping, schema helpers, io
+  common/             # shared: type model (api.ts), lang mapping, schema helpers,
+                      #   io, input validation (validate.ts)
   json-schema/        # JSON Schema extraction (Ts2xModel)
   go/                 # model, api, cgo wrapper, stubs, lang/type mappings
   java/               # records, interfaces, identifiers
   js/                 # validators + (experimental) napi wrapper
+docs/                 # the normative input contract — see Documentation, above
 examples/
   model.ts            # full-API pattern definitions
   command-model.ts    # command-handler pattern definitions
+  fold-model.ts       # handles + multi-level folds, API-only
+  gen-fold/           # its generated output — committed, unlike the other two
 scripts/
   example.ts          # generate(cfg) for the full-API example (npm run example)
   example-command.ts  # generate(cfg) for the command example (npm run example:command)
+  example-fold.ts     # generate(cfg) for the fold example (npm run example:fold)
 ```
 
 ## Known gaps
 
 The extraction front-end and the JS/N-API target have rough edges — regex-based
-signature parsing, order-dependent enum resolution, C-string leaks, and the
-incomplete napi target among them. See [`TODO.md`](./TODO.md) for the full,
-prioritized list.
+signature parsing, arrays of basic types, and the incomplete napi target among them.
+See [Known limitations](./docs/known-limitations.md) for the consumer-facing list, with
+symptoms and workarounds.
 
 ## License
 

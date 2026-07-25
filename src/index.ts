@@ -1,6 +1,14 @@
-import { type ApiType, generateApi } from "./common/api.js";
+import { analyzeSource } from "./common/api.js";
 import { type Result, write } from "./common/io.js";
 import { constsNs, enumsNs } from "./common/schema.js";
+import {
+  type Diagnostic,
+  formatDiagnostics,
+  validateApi,
+  validateCfg,
+  validateModel,
+  validateTsDiagnostics,
+} from "./common/validate.js";
 import {
   generateCgoWrapper,
   generateGoApi,
@@ -18,6 +26,7 @@ import { generateJsonSchema, type SchemaResult } from "./json-schema/index.js";
 export type { Definition, DefinitionOrBoolean } from "typescript-json-schema";
 export type { Generator } from "./common/index.js";
 export { type File, type Result, write } from "./common/io.js";
+export type { Diagnostic } from "./common/validate.js";
 export type {
   ClassGenerator,
   ClassGenerators,
@@ -66,17 +75,59 @@ export type Cfg = {
   ts?: GenCfg;
   schema?: GenCfg;
   verbose?: boolean;
+  /**
+   * Abort on the first stage that reports a problem with the input, instead of
+   * generating from it anyway.
+   *
+   * Off by default, and off means exactly what genffi has always done: the input is
+   * still checked and the diagnostics are still returned, but nothing is thrown and
+   * nothing is printed. That way a new rule can never break an existing build — you
+   * opt in when you are ready to act on what it finds. See docs/validation.md.
+   */
+  strict?: boolean;
 };
 
-export const generate = (cfg: Cfg) => {
-  const { source, verbose, schema: schemaCfg, java, go, ts } = cfg;
+export type GenerateResult = {
+  /** Everything wrong with the input, whether or not `strict` acted on it. */
+  diagnostics: Diagnostic[];
+};
+
+export const generate = (cfg: Cfg): GenerateResult => {
+  const { source, verbose, schema: schemaCfg, java, go, ts, strict } = cfg;
+  const diagnostics: Diagnostic[] = [];
+
+  // Staged, because each stage's rules assume the previous one held: there is no point
+  // reporting an empty `Ts2xApi` when the path does not exist, or an unknown type when
+  // the file does not typecheck. Within a stage everything is collected, so a config
+  // with four missing `basePath`s reports all four.
+  const stage = (found: Diagnostic[], what: string) => {
+    diagnostics.push(...found);
+
+    if (strict && found.length > 0) {
+      throw new Error(
+        `genffi: ${found.length} problem${found.length === 1 ? "" : "s"} with the ${what}\n\n${formatDiagnostics(found)}\n`,
+      );
+    }
+
+    return found.length > 0;
+  };
+
+  if (stage(validateCfg(cfg), "configuration")) {
+    return { diagnostics };
+  }
 
   const schema: SchemaResult = generateJsonSchema(
     schemaCfg?.label || "JSON Schema",
     source,
   );
 
-  const api: ApiType = generateApi(source);
+  const { api, diagnostics: tsDiagnostics } = analyzeSource(source);
+
+  if (stage(validateTsDiagnostics(tsDiagnostics), source)) {
+    return { diagnostics };
+  }
+
+  stage([...validateApi(api, cfg), ...validateModel(schema, cfg)], source);
 
   if (schemaCfg) {
     write(schema, schemaCfg.basePath, verbose);
@@ -166,4 +217,6 @@ export const generate = (cfg: Cfg) => {
       }
     }
   }
+
+  return { diagnostics };
 };

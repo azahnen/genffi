@@ -37,6 +37,7 @@ const special: Special = {
   fold: ["FoldType"],
   folded: {
     FoldType: {
+      producer: "ProducerType",
       params: ["param1", "param2"],
       returnType: "FoldedReturnType",
     },

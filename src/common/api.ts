@@ -9,6 +9,34 @@ export type BasicType =
   | "Uint8Array"
   | "void";
 
+export const basicTypes: BasicType[] = [
+  "boolean",
+  "number",
+  "bigint",
+  "string",
+  "Uint8Array",
+  "void",
+];
+
+// `tc.typeToString` prints a type's arguments, and since the TypeScript 5.7 libs
+// `Uint8Array` is generic — it prints as `Uint8Array<ArrayBufferLike>`. That name is
+// capitalized, so it sails past the "assume any capitalized name is a declared custom
+// type" fall-through in `typeToLang` and reaches the emitters verbatim as
+// `C.Uint8Array<ArrayBufferLike>`, a C type nothing declares; it also misses the exact
+// string comparisons in `needsLength` and in every language mapper, so the length
+// companion that makes byte payloads null-safe is silently dropped too.
+//
+// Strip the argument list from the *basic* types only. A genuine generic keeps its
+// `<…>` so that validation can report it as unsupported rather than let it be mangled
+// into a plausible-looking struct name — which is the very bug being fixed here.
+const basicTypeArguments = new RegExp(
+  `\\b(${basicTypes.join("|")})<[^<>]*>`,
+  "g",
+);
+
+export const normalizeTypeName = (type: string): string =>
+  type.replaceAll(basicTypeArguments, "$1");
+
 export type BasicArrayType = "boolean[]" | "number[]" | "bigint[]" | "string[]";
 
 export type CustomType = Capitalize<string>;
@@ -17,12 +45,16 @@ export type Type = BasicType | BasicArrayType | CustomType;
 
 export type VarType = { name: string; type: Type; enum?: boolean };
 
+/** Where a declaration sits in the source, so a diagnostic can point at it. */
+export type Loc = { file: string; line: number };
+
 export type FunctionType = {
   name: string;
   params: VarType[];
   returnType: Type;
   returnOptional: boolean;
   throws: boolean;
+  loc?: Loc;
 };
 
 export type InterfaceType = {
@@ -31,11 +63,19 @@ export type InterfaceType = {
   handle: boolean;
   fold: boolean;
   functions: FunctionType[];
+  /**
+   * Members whose printed signature `parseFunction` could not read at all, and which
+   * are therefore absent from `functions`. Recorded rather than discarded so that the
+   * omission can be reported instead of silently shrinking the generated FFI.
+   */
+  dropped?: VarType[];
+  loc?: Loc;
 };
 
 export type StructType = {
   name: string;
   properties: VarType[];
+  loc?: Loc;
 };
 
 export type ApiType = {
@@ -44,15 +84,41 @@ export type ApiType = {
   enums: StructType[];
 };
 
-export const generateApi = (source: string): ApiType => {
+export const generateApi = (source: string): ApiType =>
+  analyzeSource(source).api;
+
+/**
+ * The extraction plus the TypeScript diagnostics for the same program. Neither pass
+ * used to look at them, so a definitions file that does not typecheck produced
+ * silently degraded output — an unresolved type prints as `any` or as the bare
+ * identifier and sails through as a custom type. Exposed separately from
+ * `generateApi` so that reading them costs no second `ts.Program`.
+ */
+export const analyzeSource = (
+  source: string,
+): { api: ApiType; diagnostics: ts.Diagnostic[] } => {
   // optionally pass ts compiler options
   const compilerOptions = {
     strictNullChecks: true,
   };
 
-  const program = TJS.getProgramFromFiles([source], compilerOptions, "./");
+  const program = TJS.getProgramFromFiles(
+    [source],
+    compilerOptions,
+    "./",
+  ) as unknown as ts.Program;
 
-  return analyze(program as unknown as ts.Program);
+  const sourceFile = program
+    .getSourceFiles()
+    .find((f) => f.fileName.endsWith(source.replace(/^\.\//, "")));
+
+  return {
+    api: analyze(program),
+    diagnostics: [
+      ...program.getSyntacticDiagnostics(sourceFile),
+      ...program.getSemanticDiagnostics(sourceFile),
+    ],
+  };
 };
 
 const analyze = (program: ts.Program): ApiType => {
@@ -60,6 +126,15 @@ const analyze = (program: ts.Program): ApiType => {
   const interfaces: InterfaceType[] = [];
   const structs: StructType[] = [];
   const enums: StructType[] = [];
+
+  const locOf = (node: ts.Node): Loc => {
+    const file = node.getSourceFile();
+
+    return {
+      file: file.fileName,
+      line: file.getLineAndCharacterOfPosition(node.getStart()).line + 1,
+    };
+  };
 
   function inspect(node: ts.Node, tc: ts.TypeChecker) {
     if (node.kind === ts.SyntaxKind.InterfaceDeclaration) {
@@ -69,25 +144,27 @@ const analyze = (program: ts.Program): ApiType => {
       const typeName = fullyQualifiedName.replace(/".*"\./, "");
       const name = typeName;
       if (name.startsWith("Ts2xApi.")) {
-        const functions = nodeType
-          .getProperties()
-          .map((prop) => {
-            const propType = tc.getTypeOfSymbolAtLocation(prop, node);
-            const propDocTags = prop.getJsDocTags(tc);
-            const propTypeName = tc.typeToString(propType);
-            //console.log(name, prop.getName(), propTypeName);
+        const functions: FunctionType[] = [];
+        const dropped: VarType[] = [];
 
-            const parsed = parseFunction(
-              prop.getName(),
-              propTypeName,
-              propDocTags,
-            );
-            //console.log(parsed);
-            //console.log(toC(parsed!));
+        for (const prop of nodeType.getProperties()) {
+          const propType = tc.getTypeOfSymbolAtLocation(prop, node);
+          const propDocTags = prop.getJsDocTags(tc);
+          const propTypeName = normalizeTypeName(tc.typeToString(propType));
 
-            return parsed;
-          })
-          .filter((f) => f !== null);
+          const parsed = parseFunction(
+            prop.getName(),
+            propTypeName,
+            propDocTags,
+          );
+
+          if (parsed) {
+            const decl = prop.declarations?.[0];
+            functions.push(decl ? { ...parsed, loc: locOf(decl) } : parsed);
+          } else {
+            dropped.push({ name: prop.getName(), type: propTypeName as Type });
+          }
+        }
 
         const docTags = symbol.getJsDocTags(tc);
 
@@ -96,7 +173,9 @@ const analyze = (program: ts.Program): ApiType => {
           singleton: docTags.some((tag) => tag.name === "singleton"),
           handle: docTags.some((tag) => tag.name === "handle"),
           fold: docTags.some((tag) => tag.name === "fold"),
-          functions: functions as FunctionType[],
+          functions,
+          ...(dropped.length > 0 ? { dropped } : {}),
+          loc: locOf(node),
         });
       }
     } else if (node.kind === ts.SyntaxKind.TypeAliasDeclaration) {
@@ -110,7 +189,7 @@ const analyze = (program: ts.Program): ApiType => {
           .getProperties()
           .map((prop) => {
             const propType = tc.getTypeOfSymbolAtLocation(prop, node);
-            const propTypeName = tc.typeToString(propType);
+            const propTypeName = normalizeTypeName(tc.typeToString(propType));
 
             return {
               name: prop.getName(),
@@ -122,6 +201,7 @@ const analyze = (program: ts.Program): ApiType => {
         structs.push({
           name: name.replace("Ts2xApi.", ""),
           properties: props,
+          loc: locOf(node),
         });
       }
     } else if (node.kind === ts.SyntaxKind.EnumDeclaration) {
@@ -144,6 +224,7 @@ const analyze = (program: ts.Program): ApiType => {
         enums.push({
           name: name.replace("Ts2xApi.", ""),
           properties: props,
+          loc: locOf(node),
         });
       }
     } else {

@@ -1,0 +1,559 @@
+import { existsSync } from "node:fs";
+import * as ts from "typescript";
+
+import type { Cfg } from "../index.ts";
+import type { ApiType, InterfaceType, Loc, VarType } from "./api.ts";
+import { basicTypes } from "./api.ts";
+import { constsNs, enumsNs } from "./schema.ts";
+
+/**
+ * One thing wrong with the input. Everything genffi reports is an error — there is no
+ * warning level, because a rule only earns a place here once producing output anyway
+ * would be worse than refusing.
+ *
+ * Reporting is opt-in via `Cfg.strict`: with it unset, `generate()` collects
+ * diagnostics, returns them, and carries on exactly as it always has, so adding a rule
+ * cannot break an existing consumer's build. With it set, the first stage that
+ * produces any diagnostic throws them all at once.
+ */
+export type Diagnostic = {
+  /** Stable identifier, e.g. `API002`. Never reused, so it can be cited in docs. */
+  code: string;
+  /** A full sentence. What is wrong, then — after an em dash — what to do about it. */
+  message: string;
+  file?: string;
+  line?: number;
+};
+
+const at = (loc: Loc | undefined) =>
+  loc ? { file: loc.file, line: loc.line } : {};
+
+/** Renders diagnostics the way `tsc` does, sorted so the output is diffable. */
+export const formatDiagnostics = (diagnostics: Diagnostic[]): string =>
+  [...diagnostics]
+    .sort(
+      (a, b) =>
+        (a.file ?? "").localeCompare(b.file ?? "") ||
+        (a.line ?? 0) - (b.line ?? 0) ||
+        a.code.localeCompare(b.code),
+    )
+    .map(
+      (d) =>
+        `${d.file ? `${d.file}:${d.line ?? 0} - ` : ""}${d.code} - ${d.message}`,
+    )
+    .join("\n");
+
+// ---------------------------------------------------------------------------
+// Configuration
+// ---------------------------------------------------------------------------
+
+export const validateCfg = (cfg: Cfg): Diagnostic[] => {
+  const diagnostics: Diagnostic[] = [];
+  const { source, schema, ts: tsCfg, java, go } = cfg;
+
+  if (typeof source !== "string" || source.length === 0) {
+    diagnostics.push({
+      code: "CFG001",
+      message:
+        "`source` is required — the path to the .ts file declaring `Ts2xApi` / `Ts2xModel`.",
+    });
+  } else {
+    if (!source.endsWith(".ts")) {
+      diagnostics.push({
+        code: "CFG002",
+        message: `\`source\` must be a TypeScript file — got \`${source}\`.`,
+      });
+    }
+    if (!existsSync(source)) {
+      diagnostics.push({
+        code: "CFG003",
+        message: `\`source\` not found: \`${source}\` — the path is resolved against the current working directory, \`${process.cwd()}\`.`,
+      });
+    }
+  }
+
+  const targets: [string, { basePath?: string } | undefined][] = [
+    ["schema", schema],
+    ["ts", tsCfg],
+    ["java", java],
+    ["go", go],
+  ];
+
+  if (targets.every(([, target]) => !target)) {
+    diagnostics.push({
+      code: "CFG004",
+      message:
+        "nothing to generate — configure at least one of `schema`, `ts`, `java`, `go`.",
+    });
+  }
+
+  for (const [name, target] of targets) {
+    if (target && !target.basePath) {
+      diagnostics.push({
+        code: "CFG005",
+        message: `\`${name}.basePath\` is required — it is the directory the generated files are written to.`,
+      });
+    }
+  }
+
+  if (java && !java.pkg) {
+    diagnostics.push({
+      code: "CFG006",
+      message:
+        "`java.pkg` is required — it is the package the records declare.",
+    });
+  }
+
+  if (go && !go.module) {
+    diagnostics.push({
+      code: "CFG007",
+      message:
+        "`go.module` is required — it is interpolated into the generated imports.",
+    });
+  }
+
+  // Both sub-targets are only read inside `if (go.api)`, so today this configuration
+  // generates nothing at all and says nothing about it.
+  for (const sub of ["cgo", "impl"] as const) {
+    if (go?.[sub] && !go.api) {
+      diagnostics.push({
+        code: "CFG008",
+        message: `\`go.${sub}\` requires \`go.api\` — the ${sub === "cgo" ? "CGo wrapper" : "stubs"} import the generated API package, and without it nothing is emitted for either.`,
+      });
+    }
+  }
+
+  return diagnostics;
+};
+
+// ---------------------------------------------------------------------------
+// TypeScript diagnostics
+// ---------------------------------------------------------------------------
+
+/**
+ * Neither extraction pass used to look at the compiler's own diagnostics, so a
+ * definitions file that does not typecheck produced silently degraded output: an
+ * unresolved type name still prints, and still passes the "capitalized, so assume it
+ * is declared" test that every custom type relies on.
+ */
+export const validateTsDiagnostics = (
+  diagnostics: ts.Diagnostic[],
+): Diagnostic[] =>
+  diagnostics.map((d) => {
+    const loc =
+      d.file && d.start !== undefined
+        ? d.file.getLineAndCharacterOfPosition(d.start)
+        : undefined;
+
+    return {
+      code: "TS001",
+      message: `${ts.flattenDiagnosticMessageText(d.messageText, " ")} (TS${d.code})`,
+      ...(d.file ? { file: d.file.fileName } : {}),
+      ...(loc ? { line: loc.line + 1 } : {}),
+    };
+  });
+
+// ---------------------------------------------------------------------------
+// Ts2xApi
+// ---------------------------------------------------------------------------
+
+const elementOf = (type: string) =>
+  type.endsWith("[]") ? type.slice(0, -2) : type;
+
+/**
+ * Identifiers the CGo wrapper introduces into the scope of an exported function. A
+ * parameter sharing one of these names shadows it and the emitted Go stops compiling —
+ * or worse, compiles against the wrong thing.
+ */
+const reservedNames = new Set([
+  "handle",
+  "folded",
+  "result",
+  "ok",
+  "err",
+  "cerr",
+  "cok",
+  "clen",
+  "init",
+  "api",
+  "clib",
+  "C",
+]);
+
+const upperFirst = (value: string) =>
+  value.charAt(0).toUpperCase() + value.slice(1);
+
+const basic = new Set<string>(basicTypes);
+
+export const validateApi = (api: ApiType, cfg: Cfg): Diagnostic[] => {
+  const diagnostics: Diagnostic[] = [];
+  const { interfaces, structs, enums } = api;
+
+  if (interfaces.length === 0) {
+    if (cfg.go?.api) {
+      diagnostics.push({
+        code: "API001",
+        message:
+          "no `Ts2xApi` interfaces found — declare `namespace Ts2xApi { … }` containing the interfaces whose methods become FFI functions, or drop `go.api`.",
+      });
+    }
+
+    return diagnostics;
+  }
+
+  const declared = new Set([
+    ...structs.map((s) => s.name),
+    ...enums.map((e) => e.name),
+    ...interfaces.map((i) => i.name),
+  ]);
+
+  const checkType = (type: string | undefined, where: string, loc?: Loc) => {
+    // `parseFunction` splits the parameter list on `,` and each parameter on `:`, so a
+    // type containing either — `Map<string, string>` is the everyday case — is torn
+    // into fragments, and a fragment with no colon yields a parameter with no type at
+    // all. Downstream that is a `Cannot read properties of undefined` from inside the
+    // emitters, so catch it here where the method can still be named.
+    if (!type) {
+      diagnostics.push({
+        code: "API002",
+        message: `${where} has no readable type — genffi could not parse the signature it belongs to. Only \`(a: T, b: U) => R\` signatures are supported: no function-typed parameters, no unions, and no generics (a type argument list containing a comma is torn apart by the parameter split).`,
+        ...at(loc),
+      });
+      return;
+    }
+
+    const element = elementOf(type);
+
+    // A parse artifact rather than a type the user wrote: `parseFunction` splits the
+    // printed signature on `(`, `)`, `,` and `:`, so a shape it cannot read leaves
+    // punctuation behind. Reported before the unknown-type rule, because "unknown
+    // type `void)`" would send the reader looking for a declaration.
+    if (/[()|\s]/.test(element)) {
+      diagnostics.push({
+        code: "API002",
+        message: `${where} has the unreadable type \`${type}\` — this is a fragment of a signature genffi could not parse, not a type you declared. Only \`(a: T, b: U) => R\` signatures are supported: no function-typed parameters, no unions, no generics.`,
+        ...at(loc),
+      });
+      return;
+    }
+
+    if (element.includes("<")) {
+      diagnostics.push({
+        code: "API003",
+        message: `${where} has the generic type \`${type}\` — generics are not supported; declare a concrete \`export type\` inside \`Ts2xApi\` instead.`,
+        ...at(loc),
+      });
+      return;
+    }
+
+    if (!basic.has(element) && !declared.has(element)) {
+      diagnostics.push({
+        code: "API004",
+        message: `${where} has the unknown type \`${type}\` — declare it as an \`export type\` or \`export enum\` inside \`Ts2xApi\`, or use one of ${basicTypes.join(", ")}.`,
+        ...at(loc),
+      });
+    }
+  };
+
+  for (const struct of structs) {
+    for (const prop of struct.properties) {
+      checkType(
+        prop.type,
+        `property \`${struct.name}.${prop.name}\``,
+        struct.loc,
+      );
+    }
+  }
+
+  const exported = new Map<string, string>();
+
+  for (const iface of interfaces) {
+    const tags = [
+      iface.singleton && "@singleton",
+      iface.handle && "@handle",
+      iface.fold && "@fold",
+    ].filter(Boolean) as string[];
+
+    if (tags.length === 0) {
+      diagnostics.push({
+        code: "API005",
+        message: `interface \`${iface.name}\` has no lifecycle tag — the wrapper would call methods on a package-level variable that \`InitLibrary\` never creates, so the generated package does not compile. Add \`@singleton\`, \`@handle\` or \`@fold\`.`,
+        ...at(iface.loc),
+      });
+    } else if (tags.length > 1) {
+      diagnostics.push({
+        code: "API006",
+        message: `interface \`${iface.name}\` is tagged ${tags.join(" and ")} — the lifecycle tags are mutually exclusive.`,
+        ...at(iface.loc),
+      });
+    }
+
+    for (const prop of iface.dropped ?? []) {
+      diagnostics.push({
+        code: "API007",
+        message: `member \`${iface.name}.${prop.name}\` is not in the generated FFI — its type \`${prop.type}\` is not a signature genffi can read, and members it cannot read are dropped without a trace. Declare it as \`${prop.name}: (…) => T\`, or move it to an \`export type\` if it is data rather than behavior.`,
+        ...at(iface.loc),
+      });
+    }
+
+    for (const fn of iface.functions) {
+      const where = `\`${iface.name}.${fn.name}\``;
+
+      for (const param of fn.params) {
+        checkType(
+          param.type,
+          `parameter \`${param.name}\` of ${where}`,
+          fn.loc,
+        );
+
+        if (param.type === "void") {
+          diagnostics.push({
+            code: "API008",
+            message: `parameter \`${param.name}\` of ${where} is \`void\` — \`void\` is a return type only.`,
+            ...at(fn.loc),
+          });
+        }
+
+        if (reservedNames.has(param.name)) {
+          diagnostics.push({
+            code: "API009",
+            message: `parameter \`${param.name}\` of ${where} collides with an identifier the generated wrapper introduces (${[...reservedNames].join(", ")}) — rename it.`,
+            ...at(fn.loc),
+          });
+        }
+      }
+
+      checkType(fn.returnType, `the return type of ${where}`, fn.loc);
+
+      const symbol = `${iface.name}_${upperFirst(fn.name)}`;
+      const previous = exported.get(symbol);
+      if (previous) {
+        diagnostics.push({
+          code: "API010",
+          message: `${where} and \`${previous}\` both export the C symbol \`${symbol}\` — the C symbol namespace is flat, so method names must stay distinct once capitalized.`,
+          ...at(fn.loc),
+        });
+      } else {
+        exported.set(symbol, `${iface.name}.${fn.name}`);
+      }
+    }
+  }
+
+  diagnostics.push(...validateFolds(interfaces));
+
+  return diagnostics;
+};
+
+type Producer = {
+  iface: InterfaceType;
+  method: string;
+  params: VarType[];
+  index: number;
+};
+
+const validateFolds = (interfaces: InterfaceType[]): Diagnostic[] => {
+  const diagnostics: Diagnostic[] = [];
+  const byName = new Map(interfaces.map((i, index) => [i.name, { i, index }]));
+
+  // The first producer of each folded type, in declaration order — the one whose chain
+  // the generator records.
+  const producers = new Map<string, Producer>();
+
+  interfaces.forEach((iface, index) => {
+    for (const fn of iface.functions) {
+      const target = byName.get(fn.returnType);
+      if (!target?.i.fold) {
+        continue;
+      }
+
+      const existing = producers.get(fn.returnType);
+      if (existing) {
+        diagnostics.push({
+          code: "FOLD001",
+          message: `\`@fold\` interface \`${fn.returnType}\` is produced by both \`${existing.iface.name}.${existing.method}\` and \`${iface.name}.${fn.name}\` — only one navigation chain can be recorded per folded type, so every \`${fn.returnType}_*\` export reaches it through \`${existing.iface.name}\` and the other path does not exist at the C boundary at all. Give each parent its own folded type. (An inherited method counts: \`extends\` re-emits the parent's producer under the child's name.)`,
+          ...at(fn.loc),
+        });
+        continue;
+      }
+
+      producers.set(fn.returnType, {
+        iface,
+        method: fn.name,
+        params: fn.params,
+        index,
+      });
+    }
+  });
+
+  for (const iface of interfaces) {
+    if (iface.handle && !producers.has(iface.name)) {
+      const returned = interfaces.some((other) =>
+        other.functions.some((fn) => fn.returnType === iface.name),
+      );
+
+      if (!returned) {
+        diagnostics.push({
+          code: "HDL001",
+          message: `\`@handle\` interface \`${iface.name}\` is not returned by any method — no handle can ever be created, so none of its exports is reachable. Add a factory on a \`@singleton\`.`,
+          ...at(iface.loc),
+        });
+      }
+    }
+
+    if (!iface.fold) {
+      continue;
+    }
+
+    const producer = producers.get(iface.name);
+
+    if (!producer) {
+      diagnostics.push({
+        code: "FOLD002",
+        message: `\`@fold\` interface \`${iface.name}\` is not returned by any method — a folded interface is reached only through the method that produces it, so its exports would reference an unassigned \`folded\`.`,
+        ...at(iface.loc),
+      });
+      continue;
+    }
+
+    // The chain is recorded when the producing method is visited and read back when
+    // this interface's own methods are emitted, and interfaces are walked in
+    // declaration order — so a fold above its producer reads nothing.
+    const ownIndex = interfaces.indexOf(iface);
+    if (ownIndex < producer.index) {
+      diagnostics.push({
+        code: "FOLD003",
+        message: `\`@fold\` interface \`${iface.name}\` is declared before \`${producer.iface.name}\`, which produces it — the navigation chain is recorded when the producer is visited, so declaring the fold first emits a body referencing an unassigned \`folded\`. Move \`${iface.name}\` below \`${producer.iface.name}\`.`,
+        ...at(iface.loc),
+      });
+    }
+
+    // A folded method's signature is the whole chain's parameters followed by its own,
+    // so a name repeated anywhere down the chain emits duplicate Go parameters.
+    const chain: VarType[] = [];
+    for (
+      let current: Producer | undefined = producer;
+      current;
+      current = producers.get(current.iface.name)
+    ) {
+      chain.unshift(...current.params);
+      if (!current.iface.fold) {
+        break;
+      }
+    }
+
+    for (const fn of iface.functions) {
+      const seen = new Map<string, number>();
+      for (const param of [...chain, ...fn.params]) {
+        seen.set(param.name, (seen.get(param.name) ?? 0) + 1);
+      }
+
+      const duplicates = [...seen.entries()]
+        .filter(([, count]) => count > 1)
+        .map(([paramName]) => paramName);
+
+      if (duplicates.length > 0) {
+        diagnostics.push({
+          code: "FOLD004",
+          message: `the call chain for \`${iface.name}.${fn.name}\` repeats the parameter ${duplicates.map((d) => `\`${d}\``).join(", ")} — a folded method takes the chain's parameters followed by its own, so the generated Go would declare the same name twice. Rename one of them.`,
+          ...at(fn.loc),
+        });
+      }
+    }
+  }
+
+  return diagnostics;
+};
+
+// ---------------------------------------------------------------------------
+// Ts2xModel
+// ---------------------------------------------------------------------------
+
+export const validateModel = (
+  schema: { obj: any; namespaces: string[] },
+  cfg: Cfg,
+): Diagnostic[] => {
+  const diagnostics: Diagnostic[] = [];
+  const definitions: Record<string, any> = schema.obj?.definitions ?? {};
+  const modelTargets = [
+    cfg.schema && "schema",
+    cfg.ts && "ts",
+    cfg.java && "java",
+    cfg.go?.model && "go.model",
+  ].filter(Boolean) as string[];
+
+  if (modelTargets.length === 0) {
+    return diagnostics;
+  }
+
+  if (schema.namespaces.length === 0) {
+    diagnostics.push({
+      code: "MDL001",
+      message: `no \`Ts2xModel\` namespaces found, but ${modelTargets.map((t) => `\`${t}\``).join(", ")} ${modelTargets.length === 1 ? "is" : "are"} configured — declare \`namespace Ts2xModel { export namespace <Ns> { … } }\`, or drop the target.`,
+    });
+
+    return diagnostics;
+  }
+
+  // A type declared directly under `Ts2xModel` reaches `schema.json` but is not a
+  // namespace member, and the Java and Go model generators only walk namespaces — so
+  // it silently produces no record and no struct.
+  for (const [key, value] of Object.entries(definitions)) {
+    if (
+      schema.namespaces.includes(key) ||
+      !value ||
+      typeof value !== "object"
+    ) {
+      continue;
+    }
+
+    diagnostics.push({
+      code: "MDL002",
+      message: `\`Ts2xModel.${key}\` is not inside a namespace — it appears in the JSON Schema but the Java and Go model targets only emit namespace members, so nothing is generated for it. Wrap it: \`namespace Ts2xModel { export namespace <Ns> { export type ${key} = … } }\`.`,
+    });
+  }
+
+  for (const ns of schema.namespaces) {
+    if (ns === constsNs || ns === enumsNs) {
+      continue;
+    }
+
+    const members: Record<string, any> = definitions[ns] ?? {};
+    const base = members.Base;
+
+    if (!base?.discriminator) {
+      continue;
+    }
+
+    const discriminator = base.discriminator as string;
+
+    for (const [name, member] of Object.entries(members)) {
+      if (name === "Base" || !member?.properties) {
+        continue;
+      }
+
+      if (!Object.hasOwn(member.properties, discriminator)) {
+        diagnostics.push({
+          code: "MDL003",
+          message: `\`Ts2xModel.${ns}.${name}\` has no \`${discriminator}\` property, but \`${ns}.Base\` is annotated \`@discriminator ${discriminator}\` — polymorphic dispatch cannot tell it apart from its siblings.`,
+        });
+      }
+    }
+  }
+
+  // The TS validator target hard-codes both names. Only worth reporting when a
+  // `Command` namespace exists but `Base` does not: a `ts` target with no `Command` at
+  // all is the ordinary case — validators are generated per model type and the
+  // dispatcher simply does not apply.
+  if (cfg.ts && definitions.Command && !definitions.Command.Base) {
+    diagnostics.push({
+      code: "MDL004",
+      message: `\`Ts2xModel.Command\` has no \`Base\` type — the \`validateCommand\` dispatcher is only generated for a namespace named exactly \`Command\` holding a type named exactly \`Base\`, so it will be silently omitted. Found: ${
+        Object.keys(definitions.Command)
+          .map((k) => `\`${k}\``)
+          .join(", ") || "nothing"
+      }.`,
+    });
+  }
+
+  return diagnostics;
+};
