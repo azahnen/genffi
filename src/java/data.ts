@@ -21,6 +21,8 @@ const getLanguageTypeJava = (type: DataType, innerType?: string): string => {
       return "Double";
     case DataType.INTEGER:
       return "Integer";
+    case DataType.INTEGER64:
+      return "Long";
     case DataType.BOOLEAN:
       return "Boolean";
     case DataType.OBJECT:

@@ -91,6 +91,8 @@ const getLanguageType = (type: DataType, innerType?: string): string => {
       return "float64";
     case DataType.INTEGER:
       return "int";
+    case DataType.INTEGER64:
+      return "int64";
     case DataType.BOOLEAN:
       return "bool";
     case DataType.OBJECT:

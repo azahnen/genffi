@@ -32,6 +32,13 @@ export type LangMapper = {
   bridge: (i: InterfaceType, f: FunctionType, special: Special) => string;
 };
 
+/**
+ * Types that cannot describe their own extent in C and therefore need a
+ * `<name>_length` companion carried alongside them across the boundary.
+ */
+export const needsLength = (type: string): boolean =>
+  type.endsWith("[]") || type === "Uint8Array";
+
 export const langMapper = (
   typeMapper: TypeMapper,
   valueMapper: ValueMapper,

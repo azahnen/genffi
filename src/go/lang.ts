@@ -16,7 +16,7 @@ const valueMapperGo: ValueMapper = {
   bigint: (value) => `int64(${value})`,
   string: (value) => `C.GoString(${value})`,
   Uint8Array: (value) =>
-    `C.GoBytes(unsafe.Pointer(${value}), C.int(C.strlen(${value})))`,
+    `C.GoBytes(unsafe.Pointer(${value}), C.int(${value}_length))`,
   void: (value) => value,
   toArray: (type: string, value: string) =>
     `GoMapSlice(${value}, int(${value}_length), Go${type})`,

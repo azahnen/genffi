@@ -109,6 +109,9 @@ namespace Ts2xModel {
       /** @default 8080 */
       port?: number;
       level: Enums.LogLevel;
+      /** Referencing another model type, both directly and through an array. */
+      primary: StoreConfig;
+      stores: StoreConfig[];
     };
   }
 }

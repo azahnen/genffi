@@ -80,8 +80,7 @@ const analyze = (program: ts.Program): ApiType => {
             const parsed = parseFunction(
               prop.getName(),
               propTypeName,
-              propDocTags,
-              enums
+              propDocTags
             );
             //console.log(parsed);
             //console.log(toC(parsed!));
@@ -116,8 +115,6 @@ const analyze = (program: ts.Program): ApiType => {
             return {
               name: prop.getName(),
               type: propTypeName as Type,
-              //TODO: multiple inspect runs, enums first
-              enum: enums.find((e) => e.name === propTypeName) !== undefined,
             };
           })
           .filter((f) => f !== null);
@@ -158,7 +155,30 @@ const analyze = (program: ts.Program): ApiType => {
     inspect(sourceFile, typeChecker);
   });
 
-  return { interfaces, structs, enums };
+  // `enum` flags are resolved here rather than during the walk: `inspect` visits
+  // declarations in source order, so a struct or interface that names an enum may
+  // well be reached before the enum itself. Resolving against the finished
+  // registry is what makes the result independent of declaration order.
+  const enumNames = new Set(enums.map((e) => e.name));
+  const resolve = (v: VarType): VarType => ({
+    ...v,
+    enum: enumNames.has(v.type),
+  });
+
+  return {
+    interfaces: interfaces.map((i) => ({
+      ...i,
+      functions: i.functions.map((f) => ({
+        ...f,
+        params: f.params.map(resolve),
+      })),
+    })),
+    structs: structs.map((s) => ({
+      ...s,
+      properties: s.properties.map(resolve),
+    })),
+    enums,
+  };
 };
 
 const toC = (f: FunctionType): string => {
@@ -204,8 +224,7 @@ const toJavaType = (type: string): string => {
 const parseFunction = (
   name: string,
   body: string,
-  docTags: ts.JSDocTagInfo[],
-  enums: StructType[]
+  docTags: ts.JSDocTagInfo[]
 ): FunctionType | null => {
   const functionRegex = /\(([^)]*)\)\s*=>\s*([^\s]+)/;
   const match = body.match(functionRegex);
@@ -221,8 +240,6 @@ const parseFunction = (
             return {
               name,
               type: type as Type,
-              //TODO: multiple inspect runs, enums first
-              enum: enums.find((e) => e.name === name) !== undefined,
             };
           });
     const returnType = match[2] as Type;

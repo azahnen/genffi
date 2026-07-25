@@ -8,6 +8,7 @@ exports[`generateCgoWrapper2 handle and fold 1`] = `
 
 /*
 #include <string.h>
+#include <stdlib.h>
 	  
 typedef enum SourceType {
   FS,
@@ -189,6 +190,7 @@ func GoStoreCfg(fromC *C.StoreCfg) api.StoreCfg {
 func CStoreCfg(fromGo api.StoreCfg) C.StoreCfg {
 	return C.StoreCfg{
 		sources: CMapSlice(fromGo.Sources, CStoreSource),
+  sources_length: C.size_t(len(fromGo.Sources)),
 	}
 }
 	
@@ -225,6 +227,42 @@ func CStoreStatus(fromGo api.StoreStatus) C.StoreStatus {
 }
 	
 
+//=== FREE ===
+
+
+//export FreeString
+func FreeString(str *C.char) {
+	C.free(unsafe.Pointer(str))
+}
+
+//export FreeBytes
+func FreeBytes(bytes *C.char) {
+	C.free(unsafe.Pointer(bytes))
+}
+
+
+
+//export FreeStoreCfg
+func FreeStoreCfg(fromC *C.StoreCfg) {
+  for _, e := range unsafe.Slice(fromC.sources, int(fromC.sources_length)) {
+    FreeStoreSource(&e)
+  }
+  C.free(unsafe.Pointer(fromC.sources))
+}
+	
+
+//export FreeStoreSource
+func FreeStoreSource(fromC *C.StoreSource) {
+  C.free(unsafe.Pointer(fromC.src))
+}
+	
+
+//export FreeStoreStatus
+func FreeStoreStatus(fromC *C.StoreStatus) {
+  
+}
+	
+
 //=== UTIL ===
 
 
@@ -237,14 +275,19 @@ func GoStringSlice(array **C.char, length int) []string {
 	return slice
 }
 
-//TODO: free in c
 //TODO: replace with CMapSlice
+// The result is C-allocated and owned by the caller, who must release it with
+// the generated Free* functions.
 func CStringSlice(array []string) **C.char {
-	slice := make([]*C.char, 0, len(array))
-	for _, v := range array {
-		slice = append(slice, C.CString(v))
+	if len(array) == 0 {
+		return nil
 	}
-	return &slice[0]
+	target := (**C.char)(C.malloc(C.size_t(len(array)) * C.size_t(unsafe.Sizeof((*C.char)(nil)))))
+	slice := unsafe.Slice(target, len(array))
+	for i, v := range array {
+		slice[i] = C.CString(v)
+	}
+	return target
 }
       
 func CBool(flag bool) C.short {
@@ -262,12 +305,19 @@ func GoMapSlice[T, U any](source *T, length int, f func(*T) U) []U {
 	return target
 }
 
+// The result is C-allocated and owned by the caller, who must release it with
+// the generated Free* functions.
 func CMapSlice[T, U any](source []T, f func(T) U) *U {
-	target := make([]U, 0, len(source))
-	for _, t := range source {
-		target = append(target, f(t))
+	if len(source) == 0 {
+		return nil
 	}
-	return &target[0]
+	var zero U
+	target := (*U)(C.malloc(C.size_t(len(source)) * C.size_t(unsafe.Sizeof(zero))))
+	slice := unsafe.Slice(target, len(source))
+	for i, t := range source {
+		slice[i] = f(t)
+	}
+	return target
 }
 
     ",
@@ -286,6 +336,7 @@ exports[`generateCgoWrapper2 simple command handler 1`] = `
 
 /*
 #include <string.h>
+#include <stdlib.h>
 
 
 */
@@ -319,8 +370,10 @@ func InitLibrary() {
 //=== CommandHandler ===
 
 //export CommandHandler_Execute
-	func CommandHandler_Execute(command *C.char) *C.char {
-		return (*C.char)(C.CBytes(commandHandler.Execute(C.GoBytes(unsafe.Pointer(command), C.int(C.strlen(command))))))
+	func CommandHandler_Execute(command *C.char, command_length C.size_t, clen *C.size_t) *C.char {
+		result := commandHandler.Execute(C.GoBytes(unsafe.Pointer(command), C.int(command_length)))
+  *clen = C.size_t(len(result))
+  return (*C.char)(C.CBytes(result))
 	}
 
 
@@ -329,6 +382,22 @@ func InitLibrary() {
 
 
 //=== STRUCTS ===
+
+
+
+//=== FREE ===
+
+
+//export FreeString
+func FreeString(str *C.char) {
+	C.free(unsafe.Pointer(str))
+}
+
+//export FreeBytes
+func FreeBytes(bytes *C.char) {
+	C.free(unsafe.Pointer(bytes))
+}
+
 
 
 
@@ -344,14 +413,19 @@ func GoStringSlice(array **C.char, length int) []string {
 	return slice
 }
 
-//TODO: free in c
 //TODO: replace with CMapSlice
+// The result is C-allocated and owned by the caller, who must release it with
+// the generated Free* functions.
 func CStringSlice(array []string) **C.char {
-	slice := make([]*C.char, 0, len(array))
-	for _, v := range array {
-		slice = append(slice, C.CString(v))
+	if len(array) == 0 {
+		return nil
 	}
-	return &slice[0]
+	target := (**C.char)(C.malloc(C.size_t(len(array)) * C.size_t(unsafe.Sizeof((*C.char)(nil)))))
+	slice := unsafe.Slice(target, len(array))
+	for i, v := range array {
+		slice[i] = C.CString(v)
+	}
+	return target
 }
       
 func CBool(flag bool) C.short {
@@ -369,12 +443,19 @@ func GoMapSlice[T, U any](source *T, length int, f func(*T) U) []U {
 	return target
 }
 
+// The result is C-allocated and owned by the caller, who must release it with
+// the generated Free* functions.
 func CMapSlice[T, U any](source []T, f func(T) U) *U {
-	target := make([]U, 0, len(source))
-	for _, t := range source {
-		target = append(target, f(t))
+	if len(source) == 0 {
+		return nil
 	}
-	return &target[0]
+	var zero U
+	target := (*U)(C.malloc(C.size_t(len(source)) * C.size_t(unsafe.Sizeof(zero))))
+	slice := unsafe.Slice(target, len(source))
+	for i, t := range source {
+		slice[i] = f(t)
+	}
+	return target
 }
 
     ",

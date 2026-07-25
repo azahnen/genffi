@@ -13,6 +13,7 @@ import {
   typeToLang,
   valueToLang,
   bridgeToLang,
+  needsLength,
   Special,
   TypeMapper,
   ValueMapper,
@@ -68,6 +69,7 @@ export const generateClib =
 
 /*
 #include <string.h>
+#include <stdlib.h>
 ${api.enums.map(enumToC).join("\n")}
 ${api.structs.map(structToC).join("\n")}
 */
@@ -119,6 +121,12 @@ ${api.enums.map(enumMapper).join("\n")}
 
 ${api.structs.map(structMapper).join("\n")}
 
+//=== FREE ===
+
+${freeUtil}
+
+${api.structs.map(structFreer(api.enums)).join("\n")}
+
 //=== UTIL ===
 
 ${util}
@@ -137,14 +145,19 @@ func GoStringSlice(array **C.char, length int) []string {
 	return slice
 }
 
-//TODO: free in c
 //TODO: replace with CMapSlice
+// The result is C-allocated and owned by the caller, who must release it with
+// the generated Free* functions.
 func CStringSlice(array []string) **C.char {
-	slice := make([]*C.char, 0, len(array))
-	for _, v := range array {
-		slice = append(slice, C.CString(v))
+	if len(array) == 0 {
+		return nil
 	}
-	return &slice[0]
+	target := (**C.char)(C.malloc(C.size_t(len(array)) * C.size_t(unsafe.Sizeof((*C.char)(nil)))))
+	slice := unsafe.Slice(target, len(array))
+	for i, v := range array {
+		slice[i] = C.CString(v)
+	}
+	return target
 }
       
 func CBool(flag bool) C.short {
@@ -162,12 +175,31 @@ func GoMapSlice[T, U any](source *T, length int, f func(*T) U) []U {
 	return target
 }
 
+// The result is C-allocated and owned by the caller, who must release it with
+// the generated Free* functions.
 func CMapSlice[T, U any](source []T, f func(T) U) *U {
-	target := make([]U, 0, len(source))
-	for _, t := range source {
-		target = append(target, f(t))
+	if len(source) == 0 {
+		return nil
 	}
-	return &target[0]
+	var zero U
+	target := (*U)(C.malloc(C.size_t(len(source)) * C.size_t(unsafe.Sizeof(zero))))
+	slice := unsafe.Slice(target, len(source))
+	for i, t := range source {
+		slice[i] = f(t)
+	}
+	return target
+}
+`;
+
+const freeUtil = `
+//export FreeString
+func FreeString(str *C.char) {
+	C.free(unsafe.Pointer(str))
+}
+
+//export FreeBytes
+func FreeBytes(bytes *C.char) {
+	C.free(unsafe.Pointer(bytes))
 }
 `;
 
@@ -206,7 +238,10 @@ export const intfaceToHandles = (i: InterfaceType): string => {
 export const structMapper = (i: StructType): string => {
   const propsGo = i.properties.map(propFromC).join(",\n  ");
   const propsC = i.properties
-    .map((p) => (p.enum ? propFromGo(p) : propFromGoPointer(p)))
+    .flatMap((p) => {
+      const prop = p.enum ? propFromGo(p) : propFromGoPointer(p);
+      return needsLength(p.type) ? [prop, propLengthFromGo(p)] : [prop];
+    })
     .join(",\n  ");
 
   return `
@@ -223,6 +258,61 @@ func C${i.name}(fromGo api.${i.name}) C.${i.name} {
 }
 	`;
 };
+
+/**
+ * Statements releasing the C memory reachable from `expr`, a C value of `type`.
+ * Scalars and enums own nothing; strings and byte arrays are freed directly;
+ * arrays release their elements before their own backing storage.
+ */
+const freeValue = (
+  type: string,
+  expr: string,
+  enums: StructType[]
+): string[] => {
+  if (type.endsWith("[]")) {
+    const element = freeValue(
+      type.substring(0, type.length - 2),
+      "e",
+      enums
+    );
+    const loop =
+      element.length === 0
+        ? []
+        : [
+            `for _, e := range unsafe.Slice(${expr}, int(${expr}_length)) {`,
+            ...element.map((s) => `  ${s}`),
+            `}`,
+          ];
+
+    return [...loop, `C.free(unsafe.Pointer(${expr}))`];
+  }
+
+  if (type === "string" || type === "Uint8Array") {
+    return [`C.free(unsafe.Pointer(${expr}))`];
+  }
+
+  // enums cross as plain C enum values, scalars as plain C scalars
+  if (!cgo.isCustom(type) || enums.some((e) => e.name === type)) {
+    return [];
+  }
+
+  return [`Free${type}(&${expr})`];
+};
+
+export const structFreer =
+  (enums: StructType[]) =>
+  (s: StructType): string => {
+    const body = s.properties
+      .flatMap((p) => freeValue(p.type, `fromC.${p.name}`, enums))
+      .join("\n  ");
+
+    return `
+//export Free${s.name}
+func Free${s.name}(fromC *C.${s.name}) {
+  ${body}
+}
+	`;
+  };
 
 export const enumMapper = (s: StructType): string => {
   const propsGo = s.properties
@@ -262,6 +352,12 @@ export const propFromGo = (v: VarType): string => {
   )}`;
 };
 
+export const propLengthFromGo = (v: VarType): string => {
+  return `${v.name}_length: C.size_t(len(fromGo.${firstLetterUpperCase(
+    v.name
+  )}))`;
+};
+
 export const propFromGoPointer = (v: VarType): string => {
   return `${v.name}: ${valueToCgoParam(
     v.type,
@@ -293,7 +389,7 @@ typedef enum ${s.name} {
 export const propToC = (v: VarType): string => {
   const result = `${typeToC(v.type)} ${v.name}`;
 
-  if (v.type.endsWith("[]")) {
+  if (needsLength(v.type)) {
     return `${result}; size_t ${v.name}_length`;
   }
 
@@ -303,7 +399,10 @@ export const propToC = (v: VarType): string => {
 const cgoToGoBridge: BridgeMapping = {
   handle: "handle int64",
   closer: "void",
-  paramIn: (p: VarType) => `${p.name} ${typeToCgo(p.type)}`,
+  paramIn: (p: VarType) =>
+    needsLength(p.type)
+      ? `${p.name} ${typeToCgo(p.type)}, ${p.name}_length C.size_t`
+      : `${p.name} ${typeToCgo(p.type)}`,
   paramOut: (p: VarType) => valueToGo(p.type, p.name),
   handles: (type: string) => `${type}_handles`,
   handleValue: (type: string) => `${type}_handles[handle]`,
@@ -350,15 +449,31 @@ const cgoToGoBridge: BridgeMapping = {
       returnsNew.push(`if err != nil { *cerr = C.CString(err.Error()) }`);
     }
     if (f.returnType !== "void") {
+      if (needsLength(f.returnType)) {
+        returnsNew.push(`*clen = C.size_t(len(result))`);
+      }
       returnsNew.push(valueToCgoReturn(f.returnType, "result"));
     }
     return returnsNew;
   },
-  body3(handleType: string, obj: string, func: string, params: string[]) {
-    return [valueToCgoReturn(handleType, this.call(obj, func, params))];
+  body3(returnType: string, obj: string, func: string, params: string[]) {
+    const call = this.call(obj, func, params);
+
+    if (!needsLength(returnType)) {
+      return [valueToCgoReturn(returnType, call)];
+    }
+
+    return [
+      `result := ${call}`,
+      `*clen = C.size_t(len(result))`,
+      valueToCgoReturn(returnType, "result"),
+    ];
   },
   paramRet: (f: FunctionType) => {
     const newParams = [];
+    if (needsLength(f.returnType)) {
+      newParams.push("clen *C.size_t");
+    }
     if (f.returnOptional) {
       newParams.push("cok *C.short");
     }

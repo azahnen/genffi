@@ -11,6 +11,8 @@ export enum DataType {
   STRING = "string",
   NUMBER = "number",
   INTEGER = "integer",
+  /** `type: "integer"` carrying `format: "int64"`, e.g. from a TS `bigint`. */
+  INTEGER64 = "integer64",
   BOOLEAN = "boolean",
   OBJECT = "object",
   ARRAY = "array",
@@ -42,7 +44,9 @@ export const getType = (
     }
     const type =
       schema.type === "integer"
-        ? DataType.INTEGER
+        ? schema.format === "int64"
+          ? DataType.INTEGER64
+          : DataType.INTEGER
         : schema.type === "number"
         ? DataType.NUMBER
         : schema.type === "boolean"
