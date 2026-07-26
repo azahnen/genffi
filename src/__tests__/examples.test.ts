@@ -39,7 +39,12 @@ describe.each(examples)("examples/%s.ts", (name) => {
           i.fold && "fold",
         ].filter(Boolean),
         functions: i.functions.map((f) =>
-          [f.name, f.throws && "throws", f.returnOptional && "optional"]
+          [
+            f.name,
+            f.async && "async",
+            f.throws && "throws",
+            f.returnOptional && "optional",
+          ]
             .filter(Boolean)
             .join(" "),
         ),

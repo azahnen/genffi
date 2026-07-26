@@ -11,6 +11,7 @@ const execute: FunctionType = {
   returnType: "Uint8Array",
   returnOptional: false,
   throws: false,
+  async: false,
 };
 
 const commandHandler: InterfaceType = {
@@ -65,6 +66,7 @@ const open: FunctionType = {
   returnType: "Store",
   returnOptional: false,
   throws: false,
+  async: false,
 };
 
 const close: FunctionType = {
@@ -73,6 +75,7 @@ const close: FunctionType = {
   returnType: "void",
   returnOptional: false,
   throws: false,
+  async: false,
 };
 
 const stores: InterfaceType = {
@@ -97,6 +100,7 @@ const config: FunctionType = {
   returnType: "StoreCfg",
   returnOptional: false,
   throws: false,
+  async: false,
 };
 
 const status: FunctionType = {
@@ -105,6 +109,7 @@ const status: FunctionType = {
   returnType: "StoreStatus",
   returnOptional: false,
   throws: false,
+  async: false,
 };
 
 const getBlobReader: FunctionType = {
@@ -113,6 +118,7 @@ const getBlobReader: FunctionType = {
   returnType: "BlobReader",
   returnOptional: false,
   throws: false,
+  async: false,
 };
 
 const store: InterfaceType = {
@@ -129,6 +135,7 @@ const path: FunctionType = {
   returnType: "string",
   returnOptional: false,
   throws: false,
+  async: false,
 };
 
 const getReadOnlyBlob: FunctionType = {
@@ -137,6 +144,7 @@ const getReadOnlyBlob: FunctionType = {
   returnType: "ReadOnlyBlob",
   returnOptional: false,
   throws: false,
+  async: false,
 };
 
 const syncBlobsToFs: FunctionType = {
@@ -145,6 +153,7 @@ const syncBlobsToFs: FunctionType = {
   returnType: "string",
   returnOptional: false,
   throws: true,
+  async: false,
 };
 
 const blobReader: InterfaceType = {
@@ -161,6 +170,7 @@ const path2: FunctionType = {
   returnType: "string",
   returnOptional: false,
   throws: false,
+  async: false,
 };
 
 const exists: FunctionType = {
@@ -169,6 +179,7 @@ const exists: FunctionType = {
   returnType: "boolean",
   returnOptional: false,
   throws: false,
+  async: false,
 };
 
 const size: FunctionType = {
@@ -177,6 +188,7 @@ const size: FunctionType = {
   returnType: "bigint",
   returnOptional: true,
   throws: false,
+  async: false,
 };
 
 const readOnlyBlob: InterfaceType = {

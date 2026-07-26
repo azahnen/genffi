@@ -181,6 +181,46 @@ describe("validateApi", () => {
     });
   });
 
+  describe("async rules", () => {
+    const codes = codesFor("bad-async");
+
+    it.each([
+      ["ASY001", "a promised parameter"],
+      ["ASY002", "a promise nested one level too deep"],
+      ["ASY003", "an async fold producer"],
+      ["ASY004", "an async closer"],
+      ["ASY005", "a promise in a data field"],
+      ["API009", "a parameter shadowing an async closure parameter"],
+      ["API010", "a sync method colliding with an async method's `_Await`"],
+    ])("should report %s for %s", (code) => {
+      expect(codes).toContain(code);
+    });
+
+    // `Promise<T>` *is* a generic, so the generic rule would claim every async signature
+    // if it ran first. Reporting "generics are not supported" for an ordinary async
+    // method would send the reader looking for a concrete type to declare instead.
+    it("should not report a malformed promise as an unsupported generic", () => {
+      const source = fixture("bad-async");
+      const promised = validateApi(generateApi(source), {
+        source,
+        schema: { basePath: "o" },
+      }).filter((d) => d.message.includes("Promise"));
+
+      expect(promised.length).toBeGreaterThan(0);
+      expect(promised.map((d) => d.code)).not.toContain("API003");
+    });
+
+    // The whole async fixture has to be clean, or the feature reports problems on the
+    // very shapes it is meant to support.
+    it("should report nothing for the supported async shapes", () => {
+      const source = fixture("async");
+
+      expect(
+        validateApi(generateApi(source), { source, schema: { basePath: "o" } }),
+      ).toEqual([]);
+    });
+  });
+
   describe("fold graph rules", () => {
     const codes = codesFor("bad-fold");
 
@@ -208,6 +248,7 @@ describe("validateApi", () => {
           returnType: "string",
           returnOptional: false,
           throws: false,
+          async: false,
         },
         {
           name: "Read",
@@ -215,6 +256,7 @@ describe("validateApi", () => {
           returnType: "string",
           returnOptional: false,
           throws: false,
+          async: false,
         },
       ],
     });

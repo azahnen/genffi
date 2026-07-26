@@ -92,6 +92,17 @@ namespace GenApi {
     size: () => bigint;
     /** @throws */
     syncBlobsToFs: (path: string) => string;
+
+    /**
+     * Async: `Promise<T>` and nothing else. This becomes a non-blocking
+     * `BlobReader_Prefetch_Start` returning a future id, plus a
+     * `BlobReader_Prefetch_Await` that produces the bytes — and a
+     * `CompletableFuture<byte[]>` in Java. The Go implementation stays an ordinary
+     * blocking method; the wrapper supplies the goroutine.
+     *
+     * @throws
+     */
+    prefetch: (path: string) => Promise<Uint8Array>;
   }
 }
 

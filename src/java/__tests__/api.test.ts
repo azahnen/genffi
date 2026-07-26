@@ -160,3 +160,116 @@ describe("the generated package", () => {
     ).toMatchSnapshot();
   });
 });
+
+describe("async methods", () => {
+  const files = generateJavaApi(
+    "async",
+    generateApi("src/common/__tests__/async.fixtures.ts"),
+    pkg,
+    "demo",
+  ).files;
+
+  const file = (name: string) =>
+    files.find((f) => f.path.endsWith(`/${name}.java`))?.content ?? "";
+
+  it("should return a CompletableFuture from an async method", () => {
+    expect(file("Store")).toContain(
+      "public java.util.concurrent.CompletableFuture<String> resolve(String path) {",
+    );
+  });
+
+  // The single property worth protecting: `_Start` runs inline, under a confined arena
+  // that closes when it returns. That stays correct only because the library copies its
+  // arguments during the call — the same contract as a synchronous export, which is why
+  // async needed no new memory rules and no shared arena.
+  it("should call _Start inline, under the same confined arena as a sync call", () => {
+    const start = file("Store").split("resolve(String path) {")[1];
+
+    expect(start).toContain("try (Arena arena = Arena.ofConfined()) {");
+    expect(start).toContain("Ffi.Store_Resolve_Start$MH.invokeExact");
+    // and the blocking half is what gets handed to the pool
+    expect(start).toContain(
+      "java.util.concurrent.CompletableFuture.supplyAsync(() -> await$resolve(future$), Ffi.ASYNC)",
+    );
+  });
+
+  it("should give the awaiter its own arena, on the awaiting thread", () => {
+    const awaiter = file("BlobReader").split("await$get(long future$) {")[1];
+
+    expect(awaiter).toContain("try (Arena arena = Arena.ofConfined()) {");
+    expect(awaiter).toContain(
+      "MemorySegment cerr$ = arena.allocate(Ffi.C_POINTER);",
+    );
+    expect(awaiter).toContain(
+      "Ffi.BlobReader_Get_Await$MH.invokeExact(future$, clen$, cerr$)",
+    );
+    // released on the awaiting side, exactly as a sync call releases before returning
+    expect(awaiter).toContain("Ffi.freeBytes(ret$);");
+  });
+
+  it("should box a primitive result, since a generic argument cannot be one", () => {
+    expect(file("ReadOnlyBlob")).toContain(
+      "public java.util.concurrent.CompletableFuture<Long> size() {",
+    );
+    expect(file("Store")).toContain(
+      "public java.util.concurrent.CompletableFuture<Integer> count() {",
+    );
+  });
+
+  it("should use runAsync for an async void method", () => {
+    expect(file("Store")).toContain(
+      "public java.util.concurrent.CompletableFuture<Void> flush() {",
+    );
+    expect(file("Store")).toContain("runAsync(() -> await$flush(future$)");
+    expect(file("Store")).toContain(
+      "private static void await$flush(long future$)",
+    );
+  });
+
+  it("should carry @optional and @throws through to the future's value", () => {
+    expect(file("BlobReader")).toContain(
+      "public java.util.concurrent.CompletableFuture<java.util.Optional<String>> etag(String name) {",
+    );
+    expect(file("BlobReader")).toContain("throw new FfiException(message$);");
+  });
+
+  it("should return the handle wrapper from an async factory", () => {
+    expect(file("Stores")).toContain(
+      "public static java.util.concurrent.CompletableFuture<Store> open(StoreCfg cfg) {",
+    );
+    expect(file("Stores")).toContain("return new Store(ret$);");
+  });
+
+  it("should not leak either half of the pair as a public method", () => {
+    for (const name of ["Store", "Stores", "BlobReader", "ReadOnlyBlob"]) {
+      expect(file(name)).not.toContain(
+        "public java.util.concurrent.CompletableFuture<Long> resolve_Start",
+      );
+      expect(file(name)).not.toMatch(/public \S+ \w+_Await\(/);
+      expect(file(name)).not.toMatch(/public \S+ \w+_Start\(/);
+    }
+  });
+
+  // Daemon, so an operation nobody awaits cannot keep the JVM alive. Not virtual threads:
+  // a blocking downcall pins its carrier, so they would cost a thread anyway.
+  it("should declare the await pool once, as daemon threads", () => {
+    expect(file("Ffi")).toContain(
+      "static final java.util.concurrent.ExecutorService ASYNC =",
+    );
+    expect(file("Ffi")).toContain("t.setDaemon(true);");
+    expect(file("Ffi")).not.toContain("newVirtualThreadPerTaskExecutor");
+  });
+
+  it("should not declare the pool for a synchronous binding", () => {
+    expect(file("Ffi")).toContain("ASYNC");
+    expect(
+      files.length > 0 &&
+        generateJavaApi(
+          "sync",
+          generateApi("examples/fold-model.ts"),
+          pkg,
+          "demo",
+        ).files.find((f) => f.path.endsWith("/Ffi.java"))?.content,
+    ).not.toContain("ExecutorService ASYNC");
+  });
+});

@@ -117,10 +117,10 @@ ${api.interfaces
   .join("\n")}
 	
 
-${api.interfaces
-  .filter((i) => i.handle)
-  .map(intfaceToHandles)
-  .join("\n")}
+${[
+  ...(api.interfaces.some((i) => i.handle) ? [handlesMutex] : []),
+  ...api.interfaces.filter((i) => i.handle).map(intfaceToHandles),
+].join("\n\n")}
 
 type cInit interface {
 	${api.interfaces
@@ -137,6 +137,13 @@ func InitLibrary() {
     .filter((i) => i.singleton)
     .map(intfaceToInit)
     .join("\n    ")}
+}
+
+${
+  api.interfaces.some((i) => i.functions.some((f) => f.async))
+    ? `//=== FUTURES ===
+${futuresUtil}`
+    : ""
 }
 
 ${api.interfaces.map(intfaceToGo(special)).join("\n")}
@@ -170,6 +177,7 @@ ${util}
       `import "C"`,
       ...(body.includes("fmt.") ? [`import "fmt"`] : []),
       ...(body.includes("unsafe.") ? [`import "unsafe"`] : []),
+      ...(body.includes("sync.") ? [`import "sync"`] : []),
       ...(body.includes("api.") ? [`import api "${module}/${pkgApi}"`] : []),
       ...(body.includes("clib.") ? [`import clib "${module}/${pkgClib}"`] : []),
     ];
@@ -186,6 +194,115 @@ ${imports.join("\n")}
 
 ${body}`;
   };
+
+/**
+ * The registry every async method's `_Start` and `_Await` go through. Emitted once, when
+ * the api declares at least one async method.
+ *
+ * The C ABI is synchronous and the operation is not, so the call has to be split in two and
+ * something has to hold the result in between. That is all a future is here: a slot, a
+ * readiness signal, and an id small enough to cross as an `int64`.
+ */
+const futuresUtil = `
+// A pending asynchronous operation.
+//
+// \`done\` is both the readiness signal and the only synchronization the payload needs: the
+// goroutine writes result/ok/err *before* closing it, and an awaiting thread reads them
+// *after* receiving from it, so the close is the happens-before edge. Adding a lock around
+// the fields would be redundant, not safer.
+type futureSlot struct {
+	done   chan struct{}
+	result any
+	ok     bool
+	err    error
+}
+
+// A map with a monotonic counter, unlike the handle tables, which are slices that only
+// grow. The difference is lifetime: a handle index stays valid for the life of the process,
+// while a future is consumed by the Await that collects it and its slot has to go back, or
+// every call leaks one.
+var (
+	futures_mu   sync.Mutex
+	futures      = map[int64]*futureSlot{}
+	futures_next int64
+)
+
+func newFuture() (*futureSlot, int64) {
+	futures_mu.Lock()
+	defer futures_mu.Unlock()
+	futures_next++
+	slot := &futureSlot{done: make(chan struct{})}
+	futures[futures_next] = slot
+	return slot, futures_next
+}
+
+func lookupFuture(id int64) *futureSlot {
+	futures_mu.Lock()
+	defer futures_mu.Unlock()
+	return futures[id]
+}
+
+// takeFuture blocks until the operation completes, then releases the slot. An id is good
+// for exactly one await.
+//
+// An unknown id panics rather than blocking, which is the same policy the handle tables
+// apply to a closed slot: the consumer-side wrapper is what guarantees each id is awaited
+// once, and a panic crossing the FFI boundary takes the process — far easier to place than
+// a thread parked forever on a channel nothing will ever close.
+func takeFuture(id int64) *futureSlot {
+	slot := lookupFuture(id)
+	if slot == nil {
+		panic(fmt.Sprintf("no pending operation with id %d: it was already awaited, or freed", id))
+	}
+
+	<-slot.done
+
+	futures_mu.Lock()
+	defer futures_mu.Unlock()
+	delete(futures, id)
+	return slot
+}
+
+// Future_Poll reports whether an operation has finished, without waiting for it. 1 when the
+// result is ready to be awaited, 0 while it is still running.
+//
+// This is what a caller on an event loop uses instead of blocking a thread in the Await.
+//export Future_Poll
+func Future_Poll(future int64) C.short {
+	slot := lookupFuture(future)
+	if slot == nil {
+		panic(fmt.Sprintf("no pending operation with id %d: it was already awaited, or freed", future))
+	}
+
+	select {
+	case <-slot.done:
+		return C.short(1)
+	default:
+		return C.short(0)
+	}
+}
+
+// Future_Free detaches the caller from an operation and discards its result. Safe before or
+// after completion, and safe to call on an id that no longer exists.
+//
+// It does not *cancel* anything: the goroutine runs to completion and its result is dropped
+// on the floor. Any side effect the operation has still happens.
+//export Future_Free
+func Future_Free(future int64) {
+	futures_mu.Lock()
+	defer futures_mu.Unlock()
+	delete(futures, future)
+}
+
+// Future_Count is how many operations have been started and neither awaited nor freed. For
+// tests and diagnostics: a count that does not come back to zero is a leak.
+//export Future_Count
+func Future_Count() int64 {
+	futures_mu.Lock()
+	defer futures_mu.Unlock()
+	return int64(len(futures))
+}
+`;
 
 const util = `
 func CBool(flag bool) C.short {
@@ -297,8 +414,53 @@ export const intfaceToInit = (i: InterfaceType): string => {
   )}()`;
 };
 
+/**
+ * The one mutex guarding every handle table. Emitted once, when the api has at least one
+ * `@handle` interface.
+ *
+ * One lock for all the tables rather than one each: a handle operation is a slice index
+ * or an append, so the critical section is a few instructions, and contention between two
+ * different handle types is not worth three more package-level variables to reason about.
+ */
+export const handlesMutex = "var handles_mu sync.RWMutex";
+
+/**
+ * A `@handle` table and the three accessors every reference to it goes through.
+ *
+ * The table is shared mutable state, and the *slice header* is the part that matters: an
+ * append that outgrows the backing array rewrites the header, and reading it unsynchronized
+ * while that happens is a data race — not a stale read that resolves itself, but undefined
+ * behavior. That was already reachable by a consumer calling from two threads; an async
+ * `_Await` registering a handle from a goroutine makes concurrent access the normal case
+ * rather than the unlucky one.
+ *
+ * Slots are still never reused and the table still only grows, so an index stays valid for
+ * the life of the process. The lock is about the header, not the lifetime.
+ */
 export const intfaceToHandles = (i: InterfaceType): string => {
-  return `var ${firstLetterToLowerCase(i.name)}_handles []api.${i.name}`;
+  const name = firstLetterToLowerCase(i.name);
+  const upper = firstLetterUpperCase(i.name);
+
+  return `var ${name}_handles []api.${i.name}
+
+func get${upper}Handle(handle int64) api.${i.name} {
+	handles_mu.RLock()
+	defer handles_mu.RUnlock()
+	return ${name}_handles[handle]
+}
+
+func add${upper}Handle(value api.${i.name}) int64 {
+	handles_mu.Lock()
+	defer handles_mu.Unlock()
+	${name}_handles = append(${name}_handles, value)
+	return int64(len(${name}_handles) - 1)
+}
+
+func clear${upper}Handle(handle int64) {
+	handles_mu.Lock()
+	defer handles_mu.Unlock()
+	${name}_handles[handle] = nil
+}`;
 };
 
 export const structMapper = (i: StructType): string => {
@@ -465,6 +627,8 @@ export const propToC = (v: VarType): string => {
 
 const cgoToGoBridge: BridgeMapping = {
   handle: "handle int64",
+  future: "future int64",
+  futureReturn: "int64",
   closer: "void",
   paramIn: (p: VarType) =>
     needsLength(p.type)
@@ -472,25 +636,27 @@ const cgoToGoBridge: BridgeMapping = {
       : `${p.name} ${typeToCgo(p.type)}`,
   paramOut: (p: VarType) => valueToGo(p.type, p.name),
   handles: (type: string) => `${type}_handles`,
-  handleValue: (type: string) => `${type}_handles[handle]`,
+  handleValue: (type: string) =>
+    `get${firstLetterUpperCase(type)}Handle(handle)`,
   typeToName: (type: string) => firstLetterToLowerCase(type),
-  cleanup: (handle: string) => `\n  ${handle} = nil`,
+  cleanup: (type: string) =>
+    `\n  clear${firstLetterUpperCase(type)}Handle(handle)`,
   wrapper: (iname: string, fname: string) =>
     `${firstLetterUpperCase(iname)}_${firstLetterUpperCase(fname)}`,
   wrapped: (_iname: string, fname: string) => `${firstLetterUpperCase(fname)}`,
   folded: (obj: string) => `folded := ${obj}`,
   obj(type: string, handle: boolean, fold: boolean) {
-    const name = this.typeToName(type);
-    return handle ? `${name}_handles[handle]` : fold ? "folded" : name;
+    return handle
+      ? `get${firstLetterUpperCase(type)}Handle(handle)`
+      : fold
+        ? "folded"
+        : this.typeToName(type);
   },
   call: (obj: string, func: string, params: string[]) =>
     `${obj}.${func}(${params.join(", ")})`,
   body1(handleType: string, obj: string, func: string, params: string[]) {
-    const handleName = this.typeToName(handleType);
-    const handle = this.call(obj, func, params);
     return [
-      `${handleName}_handles = append(${handleName}_handles, ${handle})`,
-      `return int64(len(${handleName}_handles) - 1)`,
+      `return add${firstLetterUpperCase(handleType)}Handle(${this.call(obj, func, params)})`,
     ];
   },
   body2(f: FunctionType, obj: string, func: string, params: string[]) {
@@ -539,6 +705,94 @@ const cgoToGoBridge: BridgeMapping = {
       valueToCgoReturn(returnType, "result"),
     ];
   },
+  asyncStart(
+    i: InterfaceType,
+    f: FunctionType,
+    recv: string,
+    paramsIn: string[],
+  ) {
+    // Closure *parameters*, not captured variables. The Go spec evaluates a `go`
+    // statement's function value and its arguments in the calling goroutine, so every
+    // C→Go conversion below happens while `_Start` is still on the stack — which is the
+    // whole reason the caller's existing memory contract survives async unchanged: it
+    // still only has to keep its arguments alive for the duration of the call.
+    //
+    // Capturing them instead would defer the conversions into the goroutine, where they
+    // would read pointers the caller has by then been told it may release.
+    const params = [
+      `recv api.${firstLetterUpperCase(i.name)}`,
+      ...f.params.map((p) => `${p.name} ${typeToGo(p.type)}`),
+    ];
+
+    const vars = [
+      ...(f.returnType === "void" ? [] : ["result"]),
+      ...(f.returnOptional ? ["ok"] : []),
+      ...(f.throws ? ["err"] : []),
+    ];
+
+    const call = this.call(
+      "recv",
+      this.wrapped(i.name, f.name),
+      f.params.map((p) => p.name),
+    );
+
+    return [
+      `fut, future := newFuture()`,
+      `go func(${params.join(", ")}) {`,
+      ...(vars.length === 0
+        ? [`  ${call}`]
+        : [
+            `  ${vars.join(", ")} := ${call}`,
+            ...vars.map((v) => `  fut.${v} = ${v}`),
+          ]),
+      `  close(fut.done)`,
+      `}(${[recv, ...paramsIn].join(", ")})`,
+      `return future`,
+    ];
+  },
+  asyncAwait(f: FunctionType, returnsHandle: boolean) {
+    // `Promise<void>` with neither tag has nothing to read off the slot — it only has to
+    // *wait* — and Go rejects a local that is declared and never used. So the wait is a
+    // bare statement in that one case, and a binding in every other.
+    const reads = f.returnType !== "void" || f.returnOptional || f.throws;
+    const lines = [reads ? `fut := takeFuture(future)` : `takeFuture(future)`];
+
+    // `result` comes back out of an `any`, so its static type has to be restated. The
+    // two-value form rather than the panicking one: the value was put in by generated
+    // code one function away, so a failed assertion is not a condition a caller can
+    // provoke, and the zero value is what the non-returning branches want anyway.
+    if (f.returnType !== "void") {
+      lines.push(`result, _ := fut.result.(${typeToGo(f.returnType)})`);
+    }
+
+    // Same order and the same both-branch write as the synchronous path in `body2`.
+    if (f.returnOptional) {
+      lines.push(`if fut.ok { *cok = 1 } else { *cok = 0 }`);
+    }
+    if (f.throws) {
+      lines.push(`if fut.err != nil { *cerr = C.CString(fut.err.Error()) }`);
+    }
+
+    if (f.returnType === "void") {
+      return lines;
+    }
+
+    if (returnsHandle) {
+      // Registration happens here rather than in the goroutine, so that it runs on the
+      // awaiting thread and an operation nobody ever awaits never claims a slot at all.
+      lines.push(
+        `return add${firstLetterUpperCase(f.returnType)}Handle(result)`,
+      );
+      return lines;
+    }
+
+    if (needsLength(f.returnType)) {
+      lines.push(`*clen = C.size_t(len(result))`);
+    }
+    lines.push(valueToCgoReturn(f.returnType, "result"));
+
+    return lines;
+  },
   paramRet: (f: FunctionType) => {
     const newParams = [];
     if (needsLength(f.returnType)) {
@@ -568,6 +822,13 @@ const cgoToGoBridge: BridgeMapping = {
 export const valueToGo = (type: string, value: string): string => {
   return go.value(type, value);
 };
+
+/**
+ * The Go spelling of a type, as the `api` package declares it. Qualified, because the
+ * wrapper is `package main` and everything custom lives next door — the same reason the
+ * implementation stubs pass an `apiPkg`.
+ */
+export const typeToGo = (type: string): string => go.type(type, "api");
 
 export const funcToGo = (
   i: InterfaceType,

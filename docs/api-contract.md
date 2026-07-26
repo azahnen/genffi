@@ -69,6 +69,12 @@ So: parameters **MUST NOT** be function-typed, return types **MUST NOT** be unio
 no type **MAY** be generic. Run with [`strict`](validation.md) and these are reported
 instead of silently applied.
 
+The one generic the parser does read is `Promise<T>`, in a return position, which is how
+[async](#7-async-methods) is spelled. It survives because it contains no comma and no
+space, so neither the parameter split nor the return truncation touches it. A union inside
+the promise does not — `() => Promise<string | undefined>` is truncated at the space, and
+reported as **ASY002** rather than silently applied.
+
 > `Enforced by:` `src/common/api.ts` (`parseFunction`) ·
 > `src/common/__tests__/signatures.fixtures.ts` — which pins all four modes
 
@@ -90,6 +96,7 @@ instead of silently applied.
 | `T[]`        | `[]T`       | `*T` + length      |
 
 `void` is a **return type only**; as a parameter it is an error **(API008)**.
+`Promise<void>` is a valid async return, and produces an `_Await` with no return value.
 
 The choice between the three numeric types is a **width contract, not a style choice**:
 a file size or timestamp declared `number` silently becomes a `double`.
@@ -332,19 +339,148 @@ Two things the caller has to know:
 
 ---
 
-## 7. Reserved names
+## 7. Async methods
+
+A method returning `Promise<T>` is asynchronous. Nothing else marks it — there is no tag,
+because the source type is the source of truth and a definitions file should typecheck
+against an implementation that really is async.
+
+```ts
+/** @fold */
+export interface BlobReader {
+  path: () => string; // synchronous
+  list: () => Promise<string[]>;
+  /** @throws */
+  get: (name: string) => Promise<Uint8Array>;
+}
+```
+
+The extractor unwraps the promise, so the rest of the pipeline sees `returnType: T` plus
+`async: true`. `@throws` and `@optional` are **orthogonal** and compose with it: an async
+method still reports its error through `cerr` and its presence through `cok`, only later.
+
+### The Go implementation does not change
+
+Go has no async/await — its answer is a goroutine — so all of the asynchrony lives in the
+generated wrapper. The `api` interface and the implementation stubs are exactly what they
+would be for a synchronous method:
+
+```go
+SyncBlobsToFs(target string) (string, error)   // async or not, this is the signature
+```
+
+You write ordinary blocking Go. Making an existing method async is a change to the
+definitions file and to nothing you have written.
+
+### One method, two C exports
+
+The C ABI is synchronous, so the call is split. `_Start` takes the declared parameters and
+returns an `int64` id without waiting; `_Await` takes that id and produces the value. Every
+out-parameter belongs to `_Await` — none of `clen`, `cok` or `cerr` has an answer yet when
+`_Start` returns.
+
+```go
+//export BlobReader_Get_Start
+func BlobReader_Get_Start(handle int64, basePath *C.char, name *C.char) int64 {
+    folded := getStoreHandle(handle).BlobReader(C.GoString(basePath))
+    fut, future := newFuture()
+    go func(recv api.BlobReader, name string) {
+        result, err := recv.Get(name)
+        fut.result = result
+        fut.err = err
+        close(fut.done)
+    }(folded, C.GoString(name))
+    return future
+}
+
+//export BlobReader_Get_Await
+func BlobReader_Get_Await(future int64, clen *C.size_t, cerr **C.char) *C.char {
+    fut := takeFuture(future)
+    result, _ := fut.result.([]byte)
+    if fut.err != nil { *cerr = C.CString(err.Error()) }
+    *clen = C.size_t(len(result))
+    return (*C.char)(C.CBytes(result))
+}
+```
+
+Two things in that shape are load-bearing:
+
+- **Every argument is marshaled before the goroutine starts.** The conversions are
+  _arguments_ to the `go` statement, which Go evaluates in the calling goroutine. So the
+  library still copies what it needs during the call and retains nothing — the existing
+  [memory contract](memory-ownership.md) applies to an async call unchanged, and a caller
+  still only has to keep its arguments alive for the duration of `_Start`.
+- **The receiver is resolved synchronously**, and only the method call moves off the
+  calling thread. That is sound because resolving a receiver is cheap by construction: a
+  `@handle` is a lock and a slice index, and a `@fold` is by definition an accessor cheap
+  enough to re-derive on every call.
+
+An async method returning a `@handle` registers it in `_Await`, on the awaiting side, so an
+operation nobody ever awaits never claims a slot.
+
+### The future registry
+
+Emitted once when any method is async, alongside three generic exports:
+
+| Export                  | Meaning                                                          |
+| ----------------------- | ---------------------------------------------------------------- |
+| `Future_Poll(id) short` | `1` when the result is ready, `0` while it is still running      |
+| `Future_Free(id)`       | Detach and discard the result. Safe at any time, including twice |
+| `Future_Count() int64`  | Operations started and neither awaited nor freed                 |
+
+An id is good for **exactly one** await. An unknown or twice-awaited id **panics**, which
+is the same policy a closed handle gets: the consumer-side wrapper is what guarantees one
+await per id, and a panic crossing the boundary is far easier to place than a thread parked
+forever on a channel nothing will close.
+
+`Future_Free` does **not** cancel. The goroutine runs to completion and its result is
+dropped; any side effect it has still happens. There is no cancellation in this version.
+
+### Handle tables are locked
+
+Async makes concurrent access to a handle table the normal case, so every table access goes
+through a generated accessor holding one `sync.RWMutex`. This applies whether or not you use
+async — the unsynchronized version was already a data race for a consumer calling from two
+threads, because an append that outgrows the backing array rewrites the slice header.
+
+### What is not allowed
+
+| Code     | Rejected                                                                        |
+| -------- | ------------------------------------------------------------------------------- |
+| `ASY001` | `Promise` as a **parameter** type                                               |
+| `ASY002` | a `Promise` genffi cannot read — bare, nested, or with a union inside it        |
+| `ASY003` | an async method returning a `@fold` type — a fold producer has no export at all |
+| `ASY004` | an async [closer](#the-closer) — the slot must be released by the call          |
+| `ASY005` | `Promise` as a field of an `export type` — data has no behavior to defer        |
+
+> `Enforced by:` `src/common/api.ts` (`unwrapPromise`), `src/common/validate.ts`,
+> `src/common/exports.ts` (`exportsOf`), `src/common/lang.ts` (`bridgeToLang`),
+> `src/go/cgo.ts` (`futuresUtil`, `asyncStart`, `asyncAwait`) ·
+> `src/common/__tests__/async.fixtures.ts`, `src/go/__tests__/bridge.test.ts`,
+> `src/__tests__/go-build.test.ts`, `src/__tests__/ffm-build.test.ts` — which runs two
+> overlapping calls and fails if they serialize
+
+---
+
+## 8. Reserved names
 
 The generated wrapper introduces identifiers into the scope of every exported function.
 A parameter **MUST NOT** use one of them **(API009)**:
 
 `handle`, `folded`, `result`, `ok`, `err`, `cerr`, `cok`, `clen`, `init`, `api`,
-`clib`, `C`
+`clib`, `C`, `future`, `fut`, `recv`
+
+The last three belong to async. `future` is the `_Await` parameter; `fut` and `recv` are
+_closure_ parameters of the goroutine `_Start` spawns, so a declared parameter of the same
+name would be **shadowed** rather than duplicated — the goroutine would quietly read the
+wrong value instead of failing to compile.
 
 Two further name rules:
 
 - The C symbol namespace is **flat**. Each method exports `<Interface>_<Method>` with
   the method name capitalized, so `read` and `Read` on the same interface collide, and
-  so do two interfaces of the same name **(API010)**.
+  so do two interfaces of the same name **(API010)**. An async method claims **two**
+  symbols, `_Start` and `_Await`, and both are checked.
 - A parameter that is length-carrying claims `<name>_length` as well, so two parameters
   named `x` and `x_length` collide.
 

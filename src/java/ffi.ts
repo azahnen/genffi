@@ -46,7 +46,7 @@ import java.lang.invoke.MethodHandle;`;
  * `OfInt` and this throws `ClassCastException` during class initialization — a loud
  * failure for a configuration genffi does not support, which is the right one.
  */
-const preamble = (lib: string): string => `  private Ffi() {}
+const preamble = (lib: string, async: boolean): string => `  private Ffi() {}
 
   private static final String LIB = "${lib}";
 
@@ -61,7 +61,7 @@ const preamble = (lib: string): string => `  private Ffi() {}
   static final ValueLayout.OfDouble C_DOUBLE = (ValueLayout.OfDouble) CANONICAL.get("double");
   static final ValueLayout.OfByte C_CHAR = (ValueLayout.OfByte) CANONICAL.get("char");
   static final AddressLayout C_POINTER = (AddressLayout) CANONICAL.get("void*");
-  static final ValueLayout.OfLong C_SIZE_T = (ValueLayout.OfLong) CANONICAL.get("size_t");
+  static final ValueLayout.OfLong C_SIZE_T = (ValueLayout.OfLong) CANONICAL.get("size_t");${async ? asyncExecutor : ""}
 
   /**
    * Set {@code -Dgenffi.library.${lib}=/path/to/lib${lib}.so} to load one explicit file;
@@ -363,6 +363,11 @@ const paramLayouts =
     switch (p.kind) {
       case "handle":
         return ["C_LONG_LONG"];
+      // A future id is an `int64` by value, exactly as a handle index is — spelled out
+      // rather than left to the `default` below, which would make it a pointer and
+      // misread the whole rest of the argument list at the linker level.
+      case "future":
+        return ["C_LONG_LONG"];
       case "value":
         return needsLength(p.v.type)
           ? [lang.layout(p.v.type), "C_SIZE_T"]
@@ -381,7 +386,9 @@ const descriptorOf = (e: CExport, lang: JavaLang): string => {
   }
 
   const ret =
-    e.returns.kind === "handle" ? "C_LONG_LONG" : lang.layout(e.returns.type);
+    e.returns.kind === "handle" || e.returns.kind === "future"
+      ? "C_LONG_LONG"
+      : lang.layout(e.returns.type);
 
   return `FunctionDescriptor.of(${[ret, ...params].join(", ")})`;
 };
@@ -420,6 +427,33 @@ const elementTypes = (
   return Array.from(found);
 };
 
+/**
+ * The pool an async method's `_Await` blocks in. Emitted only when the api has an async
+ * method, so a synchronous binding starts no threads it will never use.
+ *
+ * Deliberately *not* virtual threads. A blocking downcall pins its carrier for the whole
+ * call, so a virtual thread buys nothing here and only obscures how many real threads are
+ * committed. Which is one per in-flight call: cached, so idle ones retire, and daemon, so
+ * they never hold the JVM open.
+ *
+ * A caller with many concurrent operations should be aware of that cost; the alternative
+ * is `Future_Poll` on their own scheduler.
+ */
+const asyncExecutor = `
+  /**
+   * Runs the blocking half of every async call. One thread per operation in flight.
+   *
+   * <p>Daemon threads: an unawaited operation must never keep the JVM alive.
+   */
+  static final java.util.concurrent.ExecutorService ASYNC =
+      java.util.concurrent.Executors.newCachedThreadPool(
+          r -> {
+            Thread t = new Thread(r, "genffi-await");
+            t.setDaemon(true);
+            return t;
+          });
+`;
+
 export const generateFfi = (
   api: ApiType,
   exports: Exports,
@@ -428,6 +462,7 @@ export const generateFfi = (
   lib: string,
   pkg: string,
 ): string => {
+  const async = api.interfaces.some((i) => i.functions.some((f) => f.async));
   const ordered = containmentOrder(api.structs);
   const elements = elementTypes(api, exports, lang);
 
@@ -475,7 +510,7 @@ ${IMPORTS}
 // Suppressed here and nowhere else, so the warning still means something everywhere else.
 @SuppressWarnings("restricted")
 final class Ffi {
-${preamble(lib)}
+${preamble(lib, async)}
 ${helpers}
   //=== FIXED FREE FUNCTIONS ===
 

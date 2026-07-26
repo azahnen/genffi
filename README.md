@@ -104,6 +104,19 @@ compile.
 | `@throws`   | Adds a `cerr **C.char` out-parameter; a non-nil Go `error` is written back as a C string the caller owns.     |
 | `@optional` | Adds a `cok *C.short` out-parameter, written back as `1` when the value is present and `0` when it is absent. |
 
+Asynchrony is not a tag — it is the return type. A method declared `=> Promise<T>` is split
+into a non-blocking `_Start` that returns a future id and an `_Await` that produces the
+value, and the Java binding gives it back to you as a `CompletableFuture<T>`:
+
+```ts
+/** @throws */
+syncBlobsToFs: (path: string) => Promise<string>;
+```
+
+Your Go implementation is unchanged — it stays an ordinary blocking method, and the wrapper
+supplies the goroutine. `@throws` and `@optional` compose with it.
+See [`docs/api-contract.md` §7](./docs/api-contract.md#7-async-methods).
+
 ### Supported types
 
 Basic: `boolean`, `number`, `int`, `bigint`, `string`, `Uint8Array`, `void`.
@@ -122,6 +135,7 @@ Type mapping (API path):
 | `string`     | `string`  | `*C.char`                        |
 | `Uint8Array` | `[]byte`  | `*C.char`                        |
 | `T[]`        | `[]T`     | `*T` (+ a `<name>_length` field) |
+| `Promise<T>` | `T`       | a `_Start`/`_Await` pair (async) |
 
 > `int` has no TypeScript spelling of its own — declare the branded marker alias
 > `export type int = number & { readonly __int: unique symbol };` inside `GenApi` once

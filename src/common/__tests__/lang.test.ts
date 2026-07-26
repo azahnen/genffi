@@ -48,6 +48,12 @@ const special: Special = {
 
 const bridge: BridgeMapping = {
   handle: "handle",
+  future: "future",
+  futureReturn: "futureReturn",
+  asyncStart: (i, f, recv, paramsIn) => [
+    `start_${i.name}_${f.name}_${recv}_${paramsIn.join("_")}`,
+  ],
+  asyncAwait: (f, returnsHandle) => [`await_${f.name}_${returnsHandle}`],
   closer: "closer",
   paramIn: (param) => `in_${param.type}`,
   paramOut: (param) => `out_${param.type}`,
@@ -143,6 +149,7 @@ describe("funcToLang", () => {
     returnType: "boolean",
     returnOptional: false,
     throws: false,
+    async: false,
   };
 
   it("should generate function definition correctly", () => {
@@ -157,6 +164,7 @@ describe("funcToLang", () => {
       returnType: "Closer",
       returnOptional: false,
       throws: false,
+      async: false,
     };
     const result = bridgeToLang(
       interfaceType,

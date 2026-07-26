@@ -97,6 +97,41 @@ _internal #18_
 
 ---
 
+## Async
+
+### It cannot be cancelled
+
+`Future_Free`, and `CompletableFuture.cancel` above it, detach you from a pending operation
+and discard its result. The Go work runs to completion and any side effect it has still
+happens. Threading a `context.Context` through would change the Go interface of every async
+method, so it was left out deliberately.
+
+_internal #68_
+
+### One blocked thread per operation in flight
+
+Each `_Await` parks a thread until its result is ready, and `Ffi.ASYNC` grows to match.
+Virtual threads do not help: a blocking downcall pins its carrier. Fine for a handful of
+concurrent operations, wrong for hundreds — drive `Future_Poll` from your own scheduler if
+you need that shape.
+
+_internal #67_
+
+### A closer cannot be async
+
+`(store: Store) => Promise<void>` is reported as **ASY004**. The handle slot is released by
+the call that runs the closer, and an awaited release would leave it live for an unbounded
+time. Do the asynchronous teardown behind a synchronous closer.
+
+_internal #69_
+
+### An async factory does not compose with try-with-resources
+
+The handle arrives inside the future, not in the `try` header, so it has to be closed in a
+`whenComplete` instead.
+
+---
+
 ## The Java binding
 
 ### It needs Java 22, and native access

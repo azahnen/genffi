@@ -24,14 +24,34 @@ describe("@handle lifecycle", () => {
     expect(code).toContain("var store_handles []api.Store");
   });
 
-  // A `@singleton` method returning a `@handle` type is the factory: it appends to the
-  // table and hands back the index, not the object.
+  // A `@singleton` method returning a `@handle` type is the factory: it registers the
+  // object and hands back the index, not the object.
   it("should return an int64 index from the factory", () => {
     expect(code).toContain("func Stores_Open(cfg C.StoreCfg) int64");
     expect(code).toContain(
-      "store_handles = append(store_handles, stores.Open(GoStoreCfg(&cfg)))",
+      "return addStoreHandle(stores.Open(GoStoreCfg(&cfg)))",
     );
-    expect(code).toContain("return int64(len(store_handles) - 1)");
+  });
+
+  // Every table access goes through an accessor holding `handles_mu`, because the slice
+  // header is rewritten by an append that outgrows the backing array — a data race for
+  // any concurrent reader, and concurrent readers are the normal case once an async
+  // `_Await` can register a handle from a goroutine.
+  it("should guard every handle table access with the shared lock", () => {
+    expect(code).toContain("var handles_mu sync.RWMutex");
+    expect(code).toContain('import "sync"');
+
+    for (const accessor of [
+      "func getStoreHandle(handle int64) api.Store {",
+      "func addStoreHandle(value api.Store) int64 {",
+      "func clearStoreHandle(handle int64) {",
+    ]) {
+      expect(code).toContain(accessor);
+    }
+
+    // Nothing outside the accessors touches the table directly.
+    const direct = code.matchAll(/store_handles\[/g);
+    expect([...direct]).toHaveLength(2); // the read in `get`, the nil in `clear`
   });
 
   it("should take the handle as the first parameter of every method on it", () => {
@@ -44,8 +64,8 @@ describe("@handle lifecycle", () => {
   // object and nils the slot.
   it("should recognize a structural closer and free the slot", () => {
     expect(signatureOf("Stores_Close")).toBe("handle int64");
-    expect(code).toContain("stores.Close(store_handles[handle])");
-    expect(code).toContain("store_handles[handle] = nil");
+    expect(code).toContain("stores.Close(getStoreHandle(handle))");
+    expect(code).toContain("clearStoreHandle(handle)");
   });
 
   it("should initialize every singleton in InitLibrary from clib.NewInit()", () => {
@@ -99,10 +119,10 @@ describe("multi-level @fold", () => {
 
   it("should replay the whole navigation chain from the handle", () => {
     expect(chainOf("BlobReader_Path")).toBe(
-      "folded := store_handles[handle].BlobReader(C.GoString(basePath))",
+      "folded := getStoreHandle(handle).BlobReader(C.GoString(basePath))",
     );
     expect(chainOf("ReadOnlyBlob_Exists")).toBe(
-      "folded := store_handles[handle].BlobReader(C.GoString(basePath)).ReadOnlyBlob(C.GoString(path))",
+      "folded := getStoreHandle(handle).BlobReader(C.GoString(basePath)).ReadOnlyBlob(C.GoString(path))",
     );
   });
 
@@ -131,7 +151,7 @@ describe("multi-level @fold", () => {
 
   it("should still reach a single-producer fold through its own producer", () => {
     expect(chainOf("WritableBlob_Put")).toBe(
-      "folded := store_handles[handle].BlobWriter(C.GoString(basePath)).WritableBlob(C.GoString(path))",
+      "folded := getStoreHandle(handle).BlobWriter(C.GoString(basePath)).WritableBlob(C.GoString(path))",
     );
   });
 
@@ -168,5 +188,132 @@ describe("@fold declared before its producer", () => {
     expect(code).toContain("func Peek_Value() *C.char");
     expect(code).toContain("return C.CString(folded.Value())");
     expect(code).not.toContain("folded :=");
+  });
+});
+
+describe("async methods", () => {
+  const code = generateCgoWrapper(
+    "async",
+    generateApi("src/common/__tests__/async.fixtures.ts"),
+    "test",
+    "api",
+    "example.com/mod",
+    [],
+  ).files[0].content;
+
+  const bodyOf = (fn: string) =>
+    code.split(`func ${fn}(`)[1]?.split("\n\t}")[0];
+
+  it("should split one method into a _Start and an _Await", () => {
+    expect(code).toContain("//export Store_Resolve_Start");
+    expect(code).toContain("//export Store_Resolve_Await");
+    expect(code).not.toContain("//export Store_Resolve\n");
+  });
+
+  it("should return the id from _Start without waiting", () => {
+    expect(code).toContain(
+      "func Store_Resolve_Start(handle int64, path *C.char) int64",
+    );
+    expect(bodyOf("Store_Resolve_Start")).toContain(
+      "fut, future := newFuture()",
+    );
+    expect(bodyOf("Store_Resolve_Start")).toContain("return future");
+  });
+
+  // The single most important property of the whole design: every C→Go conversion is an
+  // *argument* to the `go` statement, which the Go spec evaluates in the calling
+  // goroutine. So the library still copies what it needs during the call and retains
+  // nothing, and the caller's memory contract survives async completely unchanged.
+  // Capture them instead and the goroutine reads pointers the caller has already freed.
+  it("should marshal every argument before the goroutine starts", () => {
+    const body = bodyOf("BlobReader_Get_Start");
+
+    expect(body).toContain("go func(recv api.BlobReader, name string) {");
+    expect(body).toContain("}(folded, C.GoString(name))");
+
+    // The conversion appears in the argument list and nowhere inside the goroutine.
+    const goroutine = body?.split("go func(")[1]?.split("\n  }(")[0];
+    expect(goroutine).toContain("recv.Get(name)");
+    expect(goroutine).not.toContain("C.GoString");
+  });
+
+  // A `@fold` is documented as cheap to re-derive, and a `@handle` is a lock plus a slice
+  // index, so resolving the receiver stays on the calling thread and only the method call
+  // moves off it. That is also what lets the async path reuse the sync chain expression.
+  it("should resolve the receiver chain synchronously in _Start", () => {
+    expect(bodyOf("ReadOnlyBlob_Size_Start")).toContain(
+      "folded := getStoreHandle(handle).BlobReader(C.GoString(basePath)).Blob(C.GoString(name))",
+    );
+    expect(bodyOf("ReadOnlyBlob_Size_Await")).not.toContain("getStoreHandle");
+  });
+
+  it("should close the done channel after writing the payload", () => {
+    const body = bodyOf("Store_Resolve_Start");
+    const write = body?.indexOf("fut.result = result") ?? -1;
+    const close = body?.indexOf("close(fut.done)") ?? -1;
+
+    expect(write).toBeGreaterThan(-1);
+    expect(close).toBeGreaterThan(write);
+  });
+
+  it("should put every out-parameter on _Await, and none on _Start", () => {
+    expect(code).toContain(
+      "func BlobReader_Get_Start(handle int64, basePath *C.char, name *C.char) int64",
+    );
+    expect(code).toContain(
+      "func BlobReader_Get_Await(future int64, clen *C.size_t, cerr **C.char) *C.char",
+    );
+    expect(code).toContain(
+      "func ReadOnlyBlob_Checksum_Await(future int64, cok *C.short, cerr **C.char) *C.char",
+    );
+  });
+
+  it("should restate the result type when taking it back out of the any", () => {
+    expect(bodyOf("BlobReader_Get_Await")).toContain(
+      "result, _ := fut.result.([]byte)",
+    );
+    expect(bodyOf("Store_Count_Await")).toContain(
+      "result, _ := fut.result.(int32)",
+    );
+    expect(bodyOf("Store_Config_Await")).toContain(
+      "result, _ := fut.result.(api.StoreCfg)",
+    );
+  });
+
+  it("should write cok and cerr from the slot, on the same branches as the sync path", () => {
+    expect(bodyOf("BlobReader_Etag_Await")).toContain(
+      "if fut.ok { *cok = 1 } else { *cok = 0 }",
+    );
+    expect(bodyOf("BlobReader_Get_Await")).toContain(
+      "if fut.err != nil { *cerr = C.CString(fut.err.Error()) }",
+    );
+  });
+
+  it("should register an async factory's handle on the awaiting side", () => {
+    expect(bodyOf("Stores_Open_Await")).toContain(
+      "return addStoreHandle(result)",
+    );
+    expect(bodyOf("Stores_Open_Start")).not.toContain("addStoreHandle");
+  });
+
+  it("should give an async void method an _Await that returns nothing", () => {
+    expect(code).toContain("func Store_Flush_Await(future int64)  {");
+    expect(bodyOf("Store_Flush_Await")).not.toContain("fut.result");
+  });
+
+  it("should emit the future registry once, with its generic surface", () => {
+    expect(code).toContain("type futureSlot struct {");
+    expect(code).toContain("//export Future_Poll");
+    expect(code).toContain("//export Future_Free");
+    expect(code).toContain("//export Future_Count");
+    expect(code.match(/type futureSlot struct/g)).toHaveLength(1);
+  });
+
+  it("should not emit the future registry for a synchronous api", () => {
+    expect(wrap("fold")).not.toContain("type futureSlot struct");
+  });
+
+  it("should match the snapshot", () => {
+    expect(code).toMatchSnapshot();
   });
 });

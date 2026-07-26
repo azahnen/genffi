@@ -76,9 +76,20 @@ export type Loc = { file: string; line: number };
 export type FunctionType = {
   name: string;
   params: VarType[];
+  /**
+   * The type that crosses the boundary. For an `async` function this is the type the
+   * declared `Promise` resolves to, not the `Promise` itself — see `unwrapPromise`.
+   */
   returnType: Type;
   returnOptional: boolean;
   throws: boolean;
+  /**
+   * Declared as returning a `Promise`. Orthogonal to `throws` and `returnOptional`: an
+   * async function still reports its error through `cerr` and its presence through
+   * `cok`, only later. The C ABI splits it into a `_Start` that returns a future id and
+   * an `_Await` that produces the value — see `exportsOf`.
+   */
+  async: boolean;
   loc?: Loc;
 };
 
@@ -347,6 +358,39 @@ const _toJavaType = (type: string): string => {
   throw new Error(`Unknown type: ${type}`);
 };
 
+/**
+ * A `Promise<T>` return, which is how asynchrony is spelled in a definitions file.
+ *
+ * Applied *after* `normalizeTypeName`, which is what makes the single-argument
+ * assumption hold: since the TypeScript 5.7 libs `Uint8Array` is itself generic, so
+ * `Promise<Uint8Array>` prints as `Promise<Uint8Array<ArrayBufferLike>>` and only
+ * becomes a one-argument generic once the inner argument list has been stripped.
+ */
+const promiseReturn = /^Promise<(.*)>$/;
+
+/**
+ * Split a printed return type into the type that actually crosses the boundary and
+ * whether it was wrapped in a `Promise`.
+ *
+ * The unwrap is deliberately *one* level deep. A `Promise<Promise<T>>` therefore comes
+ * back still naming `Promise`, and anything still naming `Promise` after extraction is
+ * malformed by construction — which is exactly the test `validateApi` applies to report
+ * **ASY002**, rather than each caller re-deriving what a well-formed promise looks like.
+ */
+export const unwrapPromise = (
+  returnType: string,
+): { returnType: string; async: boolean } => {
+  const match = returnType.match(promiseReturn);
+
+  return match
+    ? { returnType: match[1], async: true }
+    : { returnType, async: false };
+};
+
+/** Whether a printed type still names `Promise`, i.e. one `unwrapPromise` cannot read. */
+export const isUnreadablePromise = (type: string): boolean =>
+  type === "Promise" || type.startsWith("Promise<");
+
 const parseFunction = (
   name: string,
   body: string,
@@ -368,12 +412,19 @@ const parseFunction = (
               type: type as Type,
             };
           });
-    const returnType = match[2] as Type;
+    const { returnType, async } = unwrapPromise(match[2]);
 
     const throws = docTags.some((tag) => tag.name === "throws");
     const returnOptional = docTags.some((tag) => tag.name === "optional");
 
-    return { name, params, returnType, returnOptional, throws };
+    return {
+      name,
+      params,
+      returnType: returnType as Type,
+      returnOptional,
+      throws,
+      async,
+    };
   }
   return null;
 };

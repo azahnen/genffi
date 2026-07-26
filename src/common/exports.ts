@@ -29,16 +29,31 @@ export type ExportParam =
   /** `cok *C.short` — `@optional` presence, written on both branches. */
   | { kind: "cok" }
   /** `cerr **C.char` — `@throws`, a caller-owned string when non-NULL. */
-  | { kind: "cerr" };
+  | { kind: "cerr" }
+  /** The `int64` id of a pending operation, taken by an async method's `_Await`. */
+  | { kind: "future" };
 
 export type ExportReturn =
   | { kind: "void" }
   /** A factory: returns the `int64` index of a newly registered `@handle`. */
   | { kind: "handle"; of: string }
-  | { kind: "value"; type: Type };
+  | { kind: "value"; type: Type }
+  /** The `int64` id an async method's `_Start` hands back before the work is done. */
+  | { kind: "future" };
+
+/**
+ * Which half of an async method's pair an export is. Absent on a synchronous export,
+ * which is the whole call.
+ *
+ * The split exists because the C ABI is synchronous and the operation is not: `_Start`
+ * takes the declared parameters and returns a future id without blocking, and `_Await`
+ * takes that id and produces the value. The out-parameters belong to `_Await` — the
+ * error, the presence flag and the length are not known when `_Start` returns.
+ */
+export type Phase = "start" | "await";
 
 export type CExport = {
-  /** The flat C symbol, `<Interface>_<Method>`. */
+  /** The flat C symbol — `<Interface>_<Method>`, plus `_Start`/`_Await` when async. */
   symbol: string;
   /** The interface that declared the method. */
   iface: string;
@@ -51,6 +66,8 @@ export type CExport = {
    * named `@handle` type's slot.
    */
   closes?: string;
+  /** Set on both halves of an async method's pair, absent on a synchronous export. */
+  phase?: Phase;
 };
 
 /** How a `@fold` type is reached from the root handle. */
@@ -134,16 +151,51 @@ export const exportsOf = (api: ApiType): Exports => {
         out.push({ kind: "cerr" });
       }
 
+      const symbol = `${firstLetterUpperCase(i.name)}_${firstLetterUpperCase(f.name)}`;
+
+      const returns: ExportReturn = handles.has(f.returnType)
+        ? { kind: "handle", of: f.returnType }
+        : f.returnType === "void"
+          ? { kind: "void" }
+          : { kind: "value", type: f.returnType };
+
+      // An async method is two exports rather than one. `_Start` carries the declared
+      // parameters and hands back a future id; `_Await` carries the id and produces the
+      // value, so every out-parameter moves onto it — none of `clen`, `cok` or `cerr` has
+      // an answer yet when `_Start` returns.
+      //
+      // `closes` rides on `_Await`, keeping the invariant that the export carrying it is
+      // the one that releases the slot. An async closer is reported as ASY004; this is
+      // only what falls out when that diagnostic is not acted on.
+      if (f.async) {
+        exports.push({
+          symbol: `${symbol}_Start`,
+          iface: i.name,
+          func: f,
+          params: [...chain, ...own, ...declared],
+          returns: { kind: "future" },
+          phase: "start",
+        });
+
+        exports.push({
+          symbol: `${symbol}_Await`,
+          iface: i.name,
+          func: f,
+          params: [{ kind: "future" }, ...out],
+          returns,
+          ...(closes ? { closes } : {}),
+          phase: "await",
+        });
+
+        continue;
+      }
+
       exports.push({
-        symbol: `${firstLetterUpperCase(i.name)}_${firstLetterUpperCase(f.name)}`,
+        symbol,
         iface: i.name,
         func: f,
         params: [...chain, ...own, ...declared, ...out],
-        returns: handles.has(f.returnType)
-          ? { kind: "handle", of: f.returnType }
-          : f.returnType === "void"
-            ? { kind: "void" }
-            : { kind: "value", type: f.returnType },
+        returns,
         ...(closes ? { closes } : {}),
       });
     }

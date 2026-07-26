@@ -138,18 +138,19 @@ traversal from the root. That is the trade-off `@fold` exists to make.
 
 ## Types
 
-| `GenApi`      | Java                 | C                  |
-| ------------- | -------------------- | ------------------ |
-| `boolean`     | `boolean`            | `short`            |
-| `number`      | `double`             | `double`           |
-| `int`         | `int`                | `int`              |
-| `bigint`      | `long`               | `long long`        |
-| `string`      | `String`             | `char*`            |
-| `Uint8Array`  | `byte[]`             | `char*` + `size_t` |
-| `T[]`         | `T[]`                | `T*` + `size_t`    |
-| `export type` | a `record`, by value | `struct`, by value |
-| `export enum` | an `enum`            | `enum`, ordinals   |
-| `@handle`     | its wrapper class    | `long long`        |
+| `GenApi`      | Java                   | C                        |
+| ------------- | ---------------------- | ------------------------ |
+| `boolean`     | `boolean`              | `short`                  |
+| `number`      | `double`               | `double`                 |
+| `int`         | `int`                  | `int`                    |
+| `bigint`      | `long`                 | `long long`              |
+| `string`      | `String`               | `char*`                  |
+| `Uint8Array`  | `byte[]`               | `char*` + `size_t`       |
+| `T[]`         | `T[]`                  | `T*` + `size_t`          |
+| `export type` | a `record`, by value   | `struct`, by value       |
+| `export enum` | an `enum`              | `enum`, ordinals         |
+| `@handle`     | its wrapper class      | `long long`              |
+| `Promise<T>`  | `CompletableFuture<T>` | a `_Start`/`_Await` pair |
 
 Note the API half uses **primitives** where the model half uses boxed types. The model
 records need nullability for `@default`; these are FFI values and have nowhere for a null
@@ -157,6 +158,44 @@ to mean anything.
 
 `@optional` returns `OptionalLong`, `OptionalDouble`, `OptionalInt` or `Optional<T>` as
 the type allows. `@throws` throws `FfiException`, unchecked.
+
+### Async → `CompletableFuture<T>`
+
+A method returning `Promise<T>` in the definitions file becomes one returning
+`CompletableFuture<T>`, boxed as a generic argument requires — `CompletableFuture<Long>`,
+never `<long>`. `Promise<void>` becomes `CompletableFuture<Void>`, and `@optional`
+composes, giving `CompletableFuture<Optional<String>>`.
+
+```java
+CompletableFuture<byte[]> pending = reader.get("blob");   // returns at once
+byte[] blob = pending.join();                             // blocks here, not above
+```
+
+What the generated method does:
+
+- **`_Start` runs inline**, on the calling thread, under the same `Arena.ofConfined()` a
+  synchronous call uses. That arena still closes when the method returns, and that is still
+  correct — the library copies its arguments during the call, so
+  [the contract](memory-ownership.md#the-rule) is unchanged and no shared arena is needed.
+  Running it inline also means an argument that fails to marshal throws where the call was
+  written, rather than inside a future.
+- **`_Await` runs on `Ffi.ASYNC`**, with its own confined arena for the out-parameters —
+  allocated on the awaiting thread, which is where they are read.
+
+`Ffi.ASYNC` is a cached pool of **daemon** threads named `genffi-await`, so an operation
+nobody awaits can never hold the JVM open. Deliberately not virtual threads: a blocking
+downcall pins its carrier for the whole call, so a virtual thread would commit a real one
+anyway and only obscure how many are in flight. Which is one per in-flight operation — if
+you need many, drive `Future_Poll` from your own scheduler instead.
+
+A `@throws` method completes the future **exceptionally**. The retrieval point wraps it, so
+`join()` throws `CompletionException` and `get()` throws `ExecutionException`, with
+`getCause()` being the `FfiException`.
+
+> Two things worth knowing. An async factory does not compose with try-with-resources: the
+> handle arrives inside the future, so close it in a `whenComplete` rather than a `try`
+> header. And there is **no cancellation** — `cancel()` on the returned future detaches your
+> continuation, but the Go work runs to completion and any side effect it has still happens.
 
 ### Two things to know
 

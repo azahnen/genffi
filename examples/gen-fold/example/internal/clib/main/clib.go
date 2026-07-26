@@ -19,6 +19,7 @@ typedef struct StoreCfg {
 import "C"
 import "fmt"
 import "unsafe"
+import "sync"
 import api "github.com/example/blobstore/example/api"
 import clib "github.com/example/blobstore/example/internal/clib"
 
@@ -29,7 +30,28 @@ func main() {}
 var stores api.Stores
 	
 
+var handles_mu sync.RWMutex
+
 var store_handles []api.Store
+
+func getStoreHandle(handle int64) api.Store {
+	handles_mu.RLock()
+	defer handles_mu.RUnlock()
+	return store_handles[handle]
+}
+
+func addStoreHandle(value api.Store) int64 {
+	handles_mu.Lock()
+	defer handles_mu.Unlock()
+	store_handles = append(store_handles, value)
+	return int64(len(store_handles) - 1)
+}
+
+func clearStoreHandle(handle int64) {
+	handles_mu.Lock()
+	defer handles_mu.Unlock()
+	store_handles[handle] = nil
+}
 
 type cInit interface {
 	Stores() api.Stores
@@ -43,18 +65,19 @@ func InitLibrary() {
 }
 
 
+
+
 //=== Stores ===
 
 //export Stores_Open
 	func Stores_Open(cfg C.StoreCfg) int64 {
-		store_handles = append(store_handles, stores.Open(GoStoreCfg(&cfg)))
-  return int64(len(store_handles) - 1)
+		return addStoreHandle(stores.Open(GoStoreCfg(&cfg)))
 	}
 
 //export Stores_Close
 	func Stores_Close(handle int64)  {
-		stores.Close(store_handles[handle])
-  store_handles[handle] = nil
+		stores.Close(getStoreHandle(handle))
+  clearStoreHandle(handle)
 	}
 
 
@@ -69,7 +92,7 @@ func InitLibrary() {
 
 //export BlobReader_Path
 	func BlobReader_Path(handle int64, basePath *C.char) *C.char {
-		folded := store_handles[handle].BlobReader(C.GoString(basePath))
+		folded := getStoreHandle(handle).BlobReader(C.GoString(basePath))
 return C.CString(folded.Path())
 	}
 
@@ -77,7 +100,7 @@ return C.CString(folded.Path())
 
 //export BlobReader_SyncBlobsToFs
 	func BlobReader_SyncBlobsToFs(handle int64, basePath *C.char, target *C.char, cerr **C.char) *C.char {
-		folded := store_handles[handle].BlobReader(C.GoString(basePath))
+		folded := getStoreHandle(handle).BlobReader(C.GoString(basePath))
 result, err := folded.SyncBlobsToFs(C.GoString(target))
   if err != nil { *cerr = C.CString(err.Error()) }
   return C.CString(result)
@@ -88,7 +111,7 @@ result, err := folded.SyncBlobsToFs(C.GoString(target))
 
 //export BlobWriter_Path
 	func BlobWriter_Path(handle int64, basePath *C.char) *C.char {
-		folded := store_handles[handle].BlobWriter(C.GoString(basePath))
+		folded := getStoreHandle(handle).BlobWriter(C.GoString(basePath))
 return C.CString(folded.Path())
 	}
 
@@ -99,13 +122,13 @@ return C.CString(folded.Path())
 
 //export ReadOnlyBlob_Exists
 	func ReadOnlyBlob_Exists(handle int64, basePath *C.char, path *C.char) C.short {
-		folded := store_handles[handle].BlobReader(C.GoString(basePath)).ReadOnlyBlob(C.GoString(path))
+		folded := getStoreHandle(handle).BlobReader(C.GoString(basePath)).ReadOnlyBlob(C.GoString(path))
 return CBool(folded.Exists())
 	}
 
 //export ReadOnlyBlob_Size
 	func ReadOnlyBlob_Size(handle int64, basePath *C.char, path *C.char, cok *C.short) C.longlong {
-		folded := store_handles[handle].BlobReader(C.GoString(basePath)).ReadOnlyBlob(C.GoString(path))
+		folded := getStoreHandle(handle).BlobReader(C.GoString(basePath)).ReadOnlyBlob(C.GoString(path))
 result, ok := folded.Size()
   if ok { *cok = 1 } else { *cok = 0 }
   return C.longlong(result)
@@ -113,7 +136,7 @@ result, ok := folded.Size()
 
 //export ReadOnlyBlob_ETag
 	func ReadOnlyBlob_ETag(handle int64, basePath *C.char, path *C.char, cok *C.short) *C.char {
-		folded := store_handles[handle].BlobReader(C.GoString(basePath)).ReadOnlyBlob(C.GoString(path))
+		folded := getStoreHandle(handle).BlobReader(C.GoString(basePath)).ReadOnlyBlob(C.GoString(path))
 result, ok := folded.ETag()
   if ok { *cok = 1 } else { *cok = 0 }
   return C.CString(result)
@@ -121,7 +144,7 @@ result, ok := folded.ETag()
 
 //export ReadOnlyBlob_Get
 	func ReadOnlyBlob_Get(handle int64, basePath *C.char, path *C.char, clen *C.size_t, cok *C.short) *C.char {
-		folded := store_handles[handle].BlobReader(C.GoString(basePath)).ReadOnlyBlob(C.GoString(path))
+		folded := getStoreHandle(handle).BlobReader(C.GoString(basePath)).ReadOnlyBlob(C.GoString(path))
 result, ok := folded.Get()
   if ok { *cok = 1 } else { *cok = 0 }
   *clen = C.size_t(len(result))
@@ -133,20 +156,20 @@ result, ok := folded.Get()
 
 //export WritableBlob_Put
 	func WritableBlob_Put(handle int64, basePath *C.char, path *C.char, content *C.char, content_length C.size_t, cerr **C.char)  {
-		folded := store_handles[handle].BlobWriter(C.GoString(basePath)).WritableBlob(C.GoString(path))
+		folded := getStoreHandle(handle).BlobWriter(C.GoString(basePath)).WritableBlob(C.GoString(path))
 err := folded.Put(C.GoBytes(unsafe.Pointer(content), C.int(content_length)))
   if err != nil { *cerr = C.CString(err.Error()) }
 	}
 
 //export WritableBlob_Exists
 	func WritableBlob_Exists(handle int64, basePath *C.char, path *C.char) C.short {
-		folded := store_handles[handle].BlobWriter(C.GoString(basePath)).WritableBlob(C.GoString(path))
+		folded := getStoreHandle(handle).BlobWriter(C.GoString(basePath)).WritableBlob(C.GoString(path))
 return CBool(folded.Exists())
 	}
 
 //export WritableBlob_Size
 	func WritableBlob_Size(handle int64, basePath *C.char, path *C.char, cok *C.short) C.longlong {
-		folded := store_handles[handle].BlobWriter(C.GoString(basePath)).WritableBlob(C.GoString(path))
+		folded := getStoreHandle(handle).BlobWriter(C.GoString(basePath)).WritableBlob(C.GoString(path))
 result, ok := folded.Size()
   if ok { *cok = 1 } else { *cok = 0 }
   return C.longlong(result)
@@ -154,7 +177,7 @@ result, ok := folded.Size()
 
 //export WritableBlob_ETag
 	func WritableBlob_ETag(handle int64, basePath *C.char, path *C.char, cok *C.short) *C.char {
-		folded := store_handles[handle].BlobWriter(C.GoString(basePath)).WritableBlob(C.GoString(path))
+		folded := getStoreHandle(handle).BlobWriter(C.GoString(basePath)).WritableBlob(C.GoString(path))
 result, ok := folded.ETag()
   if ok { *cok = 1 } else { *cok = 0 }
   return C.CString(result)
@@ -162,7 +185,7 @@ result, ok := folded.ETag()
 
 //export WritableBlob_Get
 	func WritableBlob_Get(handle int64, basePath *C.char, path *C.char, clen *C.size_t, cok *C.short) *C.char {
-		folded := store_handles[handle].BlobWriter(C.GoString(basePath)).WritableBlob(C.GoString(path))
+		folded := getStoreHandle(handle).BlobWriter(C.GoString(basePath)).WritableBlob(C.GoString(path))
 result, ok := folded.Get()
   if ok { *cok = 1 } else { *cok = 0 }
   *clen = C.size_t(len(result))

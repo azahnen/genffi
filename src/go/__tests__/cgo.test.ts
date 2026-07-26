@@ -59,6 +59,7 @@ const mockApi: ApiType = {
           returnType: "void",
           returnOptional: false,
           throws: false,
+          async: false,
         },
       ],
     },
@@ -170,7 +171,19 @@ describe("intfaceToHandles", () => {
       functions: [],
     };
     const result = intfaceToHandles(intface);
-    expect(result).toEqual("var testInterface_handles []api.TestInterface");
+
+    expect(result).toContain("var testInterface_handles []api.TestInterface");
+
+    // The table is never reached directly: an append that outgrows the backing array
+    // rewrites the slice header, so every access holds `handles_mu`.
+    expect(result).toContain(
+      "func getTestInterfaceHandle(handle int64) api.TestInterface {",
+    );
+    expect(result).toContain(
+      "func addTestInterfaceHandle(value api.TestInterface) int64 {",
+    );
+    expect(result).toContain("func clearTestInterfaceHandle(handle int64) {");
+    expect(result).toContain("handles_mu.RLock()");
   });
 });
 
@@ -290,6 +303,7 @@ describe("funcToGo", () => {
           returnType: "void",
           returnOptional: false,
           throws: false,
+          async: false,
         },
       ],
     };
@@ -386,6 +400,18 @@ describe("intfaceToHandles", () => {
       functions: [],
     };
     const result = intfaceToHandles(intface);
-    expect(result).toEqual("var testInterface_handles []api.TestInterface");
+
+    expect(result).toContain("var testInterface_handles []api.TestInterface");
+
+    // The table is never reached directly: an append that outgrows the backing array
+    // rewrites the slice header, so every access holds `handles_mu`.
+    expect(result).toContain(
+      "func getTestInterfaceHandle(handle int64) api.TestInterface {",
+    );
+    expect(result).toContain(
+      "func addTestInterfaceHandle(value api.TestInterface) int64 {",
+    );
+    expect(result).toContain("func clearTestInterfaceHandle(handle int64) {");
+    expect(result).toContain("handles_mu.RLock()");
   });
 });

@@ -94,6 +94,10 @@ const cases: Case[] = [
   { name: "arrays", source: "src/go/__tests__/arrays.fixtures.ts" },
   { name: "nested", source: "src/go/__tests__/nested.fixtures.ts" },
   { name: "int", source: "src/go/__tests__/int.fixtures.ts" },
+  // Async, which brings the future registry, the goroutine dispatch and the mutex-guarded
+  // handle accessors — none of which the emitters can be shown to have got right by any
+  // amount of string matching. Only the compiler settles it.
+  { name: "async", source: "src/common/__tests__/async.fixtures.ts" },
 ];
 
 const build = ({ name, source, model }: Case) => {

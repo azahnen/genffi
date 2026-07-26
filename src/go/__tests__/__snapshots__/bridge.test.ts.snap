@@ -1,5 +1,514 @@
 // Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
 
+exports[`async methods > should match the snapshot 1`] = `
+"package main
+
+/*
+#include <string.h>
+#include <stdlib.h>
+
+
+typedef struct StoreCfg {
+  char* root;
+} StoreCfg;
+	
+*/
+import "C"
+import "fmt"
+import "unsafe"
+import "sync"
+import api "example.com/mod/api"
+import clib "example.com/mod/test"
+
+func main() {}
+
+//=== INIT ===
+
+var stores api.Stores
+	
+
+var handles_mu sync.RWMutex
+
+var store_handles []api.Store
+
+func getStoreHandle(handle int64) api.Store {
+	handles_mu.RLock()
+	defer handles_mu.RUnlock()
+	return store_handles[handle]
+}
+
+func addStoreHandle(value api.Store) int64 {
+	handles_mu.Lock()
+	defer handles_mu.Unlock()
+	store_handles = append(store_handles, value)
+	return int64(len(store_handles) - 1)
+}
+
+func clearStoreHandle(handle int64) {
+	handles_mu.Lock()
+	defer handles_mu.Unlock()
+	store_handles[handle] = nil
+}
+
+type cInit interface {
+	Stores() api.Stores
+}
+
+//export InitLibrary
+func InitLibrary() {
+	var init cInit = clib.NewInit()
+
+	stores = init.Stores()
+}
+
+//=== FUTURES ===
+
+// A pending asynchronous operation.
+//
+// \`done\` is both the readiness signal and the only synchronization the payload needs: the
+// goroutine writes result/ok/err *before* closing it, and an awaiting thread reads them
+// *after* receiving from it, so the close is the happens-before edge. Adding a lock around
+// the fields would be redundant, not safer.
+type futureSlot struct {
+	done   chan struct{}
+	result any
+	ok     bool
+	err    error
+}
+
+// A map with a monotonic counter, unlike the handle tables, which are slices that only
+// grow. The difference is lifetime: a handle index stays valid for the life of the process,
+// while a future is consumed by the Await that collects it and its slot has to go back, or
+// every call leaks one.
+var (
+	futures_mu   sync.Mutex
+	futures      = map[int64]*futureSlot{}
+	futures_next int64
+)
+
+func newFuture() (*futureSlot, int64) {
+	futures_mu.Lock()
+	defer futures_mu.Unlock()
+	futures_next++
+	slot := &futureSlot{done: make(chan struct{})}
+	futures[futures_next] = slot
+	return slot, futures_next
+}
+
+func lookupFuture(id int64) *futureSlot {
+	futures_mu.Lock()
+	defer futures_mu.Unlock()
+	return futures[id]
+}
+
+// takeFuture blocks until the operation completes, then releases the slot. An id is good
+// for exactly one await.
+//
+// An unknown id panics rather than blocking, which is the same policy the handle tables
+// apply to a closed slot: the consumer-side wrapper is what guarantees each id is awaited
+// once, and a panic crossing the FFI boundary takes the process — far easier to place than
+// a thread parked forever on a channel nothing will ever close.
+func takeFuture(id int64) *futureSlot {
+	slot := lookupFuture(id)
+	if slot == nil {
+		panic(fmt.Sprintf("no pending operation with id %d: it was already awaited, or freed", id))
+	}
+
+	<-slot.done
+
+	futures_mu.Lock()
+	defer futures_mu.Unlock()
+	delete(futures, id)
+	return slot
+}
+
+// Future_Poll reports whether an operation has finished, without waiting for it. 1 when the
+// result is ready to be awaited, 0 while it is still running.
+//
+// This is what a caller on an event loop uses instead of blocking a thread in the Await.
+//export Future_Poll
+func Future_Poll(future int64) C.short {
+	slot := lookupFuture(future)
+	if slot == nil {
+		panic(fmt.Sprintf("no pending operation with id %d: it was already awaited, or freed", future))
+	}
+
+	select {
+	case <-slot.done:
+		return C.short(1)
+	default:
+		return C.short(0)
+	}
+}
+
+// Future_Free detaches the caller from an operation and discards its result. Safe before or
+// after completion, and safe to call on an id that no longer exists.
+//
+// It does not *cancel* anything: the goroutine runs to completion and its result is dropped
+// on the floor. Any side effect the operation has still happens.
+//export Future_Free
+func Future_Free(future int64) {
+	futures_mu.Lock()
+	defer futures_mu.Unlock()
+	delete(futures, future)
+}
+
+// Future_Count is how many operations have been started and neither awaited nor freed. For
+// tests and diagnostics: a count that does not come back to zero is a leak.
+//export Future_Count
+func Future_Count() int64 {
+	futures_mu.Lock()
+	defer futures_mu.Unlock()
+	return int64(len(futures))
+}
+
+
+
+//=== Stores ===
+
+//export Stores_Open_Start
+	func Stores_Open_Start(cfg C.StoreCfg) int64 {
+		fut, future := newFuture()
+  go func(recv api.Stores, cfg api.StoreCfg) {
+    result := recv.Open(cfg)
+    fut.result = result
+    close(fut.done)
+  }(stores, GoStoreCfg(&cfg))
+  return future
+	}
+
+//export Stores_Open_Await
+	func Stores_Open_Await(future int64) int64 {
+		fut := takeFuture(future)
+  result, _ := fut.result.(api.Store)
+  return addStoreHandle(result)
+	}
+
+//export Stores_Adopt
+	func Stores_Adopt(root *C.char) int64 {
+		return addStoreHandle(stores.Adopt(C.GoString(root)))
+	}
+
+//export Stores_Close
+	func Stores_Close(handle int64)  {
+		stores.Close(getStoreHandle(handle))
+  clearStoreHandle(handle)
+	}
+
+
+//=== Store ===
+
+//export Store_Root
+	func Store_Root(handle int64) *C.char {
+		return C.CString(getStoreHandle(handle).Root())
+	}
+
+//export Store_Resolve_Start
+	func Store_Resolve_Start(handle int64, path *C.char) int64 {
+		fut, future := newFuture()
+  go func(recv api.Store, path string) {
+    result := recv.Resolve(path)
+    fut.result = result
+    close(fut.done)
+  }(getStoreHandle(handle), C.GoString(path))
+  return future
+	}
+
+//export Store_Resolve_Await
+	func Store_Resolve_Await(future int64) *C.char {
+		fut := takeFuture(future)
+  result, _ := fut.result.(string)
+  return C.CString(result)
+	}
+
+//export Store_Flush_Start
+	func Store_Flush_Start(handle int64) int64 {
+		fut, future := newFuture()
+  go func(recv api.Store) {
+    recv.Flush()
+    close(fut.done)
+  }(getStoreHandle(handle))
+  return future
+	}
+
+//export Store_Flush_Await
+	func Store_Flush_Await(future int64)  {
+		takeFuture(future)
+	}
+
+//export Store_Count_Start
+	func Store_Count_Start(handle int64) int64 {
+		fut, future := newFuture()
+  go func(recv api.Store) {
+    result := recv.Count()
+    fut.result = result
+    close(fut.done)
+  }(getStoreHandle(handle))
+  return future
+	}
+
+//export Store_Count_Await
+	func Store_Count_Await(future int64) C.int {
+		fut := takeFuture(future)
+  result, _ := fut.result.(int32)
+  return C.int(result)
+	}
+
+//export Store_Config_Start
+	func Store_Config_Start(handle int64) int64 {
+		fut, future := newFuture()
+  go func(recv api.Store) {
+    result := recv.Config()
+    fut.result = result
+    close(fut.done)
+  }(getStoreHandle(handle))
+  return future
+	}
+
+//export Store_Config_Await
+	func Store_Config_Await(future int64) C.StoreCfg {
+		fut := takeFuture(future)
+  result, _ := fut.result.(api.StoreCfg)
+  return CStoreCfg(result)
+	}
+
+
+
+
+//=== BlobReader ===
+
+//export BlobReader_Path
+	func BlobReader_Path(handle int64, basePath *C.char) *C.char {
+		folded := getStoreHandle(handle).BlobReader(C.GoString(basePath))
+return C.CString(folded.Path())
+	}
+
+//export BlobReader_List_Start
+	func BlobReader_List_Start(handle int64, basePath *C.char) int64 {
+		folded := getStoreHandle(handle).BlobReader(C.GoString(basePath))
+fut, future := newFuture()
+  go func(recv api.BlobReader) {
+    result := recv.List()
+    fut.result = result
+    close(fut.done)
+  }(folded)
+  return future
+	}
+
+//export BlobReader_List_Await
+	func BlobReader_List_Await(future int64, clen *C.size_t) **C.char {
+		fut := takeFuture(future)
+  result, _ := fut.result.([]string)
+  *clen = C.size_t(len(result))
+  return CMapSlice(result, CElemString)
+	}
+
+//export BlobReader_Get_Start
+	func BlobReader_Get_Start(handle int64, basePath *C.char, name *C.char) int64 {
+		folded := getStoreHandle(handle).BlobReader(C.GoString(basePath))
+fut, future := newFuture()
+  go func(recv api.BlobReader, name string) {
+    result, err := recv.Get(name)
+    fut.result = result
+    fut.err = err
+    close(fut.done)
+  }(folded, C.GoString(name))
+  return future
+	}
+
+//export BlobReader_Get_Await
+	func BlobReader_Get_Await(future int64, clen *C.size_t, cerr **C.char) *C.char {
+		fut := takeFuture(future)
+  result, _ := fut.result.([]byte)
+  if fut.err != nil { *cerr = C.CString(fut.err.Error()) }
+  *clen = C.size_t(len(result))
+  return (*C.char)(C.CBytes(result))
+	}
+
+//export BlobReader_Etag_Start
+	func BlobReader_Etag_Start(handle int64, basePath *C.char, name *C.char) int64 {
+		folded := getStoreHandle(handle).BlobReader(C.GoString(basePath))
+fut, future := newFuture()
+  go func(recv api.BlobReader, name string) {
+    result, ok := recv.Etag(name)
+    fut.result = result
+    fut.ok = ok
+    close(fut.done)
+  }(folded, C.GoString(name))
+  return future
+	}
+
+//export BlobReader_Etag_Await
+	func BlobReader_Etag_Await(future int64, cok *C.short) *C.char {
+		fut := takeFuture(future)
+  result, _ := fut.result.(string)
+  if fut.ok { *cok = 1 } else { *cok = 0 }
+  return C.CString(result)
+	}
+
+
+
+
+//=== ReadOnlyBlob ===
+
+//export ReadOnlyBlob_Size_Start
+	func ReadOnlyBlob_Size_Start(handle int64, basePath *C.char, name *C.char) int64 {
+		folded := getStoreHandle(handle).BlobReader(C.GoString(basePath)).Blob(C.GoString(name))
+fut, future := newFuture()
+  go func(recv api.ReadOnlyBlob) {
+    result := recv.Size()
+    fut.result = result
+    close(fut.done)
+  }(folded)
+  return future
+	}
+
+//export ReadOnlyBlob_Size_Await
+	func ReadOnlyBlob_Size_Await(future int64) C.longlong {
+		fut := takeFuture(future)
+  result, _ := fut.result.(int64)
+  return C.longlong(result)
+	}
+
+//export ReadOnlyBlob_Checksum_Start
+	func ReadOnlyBlob_Checksum_Start(handle int64, basePath *C.char, name *C.char) int64 {
+		folded := getStoreHandle(handle).BlobReader(C.GoString(basePath)).Blob(C.GoString(name))
+fut, future := newFuture()
+  go func(recv api.ReadOnlyBlob) {
+    result, ok, err := recv.Checksum()
+    fut.result = result
+    fut.ok = ok
+    fut.err = err
+    close(fut.done)
+  }(folded)
+  return future
+	}
+
+//export ReadOnlyBlob_Checksum_Await
+	func ReadOnlyBlob_Checksum_Await(future int64, cok *C.short, cerr **C.char) *C.char {
+		fut := takeFuture(future)
+  result, _ := fut.result.(string)
+  if fut.ok { *cok = 1 } else { *cok = 0 }
+  if fut.err != nil { *cerr = C.CString(fut.err.Error()) }
+  return C.CString(result)
+	}
+
+
+//=== ENUMS ===
+
+
+
+//=== STRUCTS ===
+
+
+func GoStoreCfg(fromC *C.StoreCfg) api.StoreCfg {
+	return api.StoreCfg{
+		Root: C.GoString(fromC.root),
+	}
+}
+
+func CStoreCfg(fromGo api.StoreCfg) C.StoreCfg {
+	return C.StoreCfg{
+		root: C.CString(fromGo.Root),
+	}
+}
+	
+
+//=== FREE ===
+
+
+//export FreeString
+func FreeString(str *C.char) {
+	C.free(unsafe.Pointer(str))
+}
+
+//export FreeBytes
+func FreeBytes(bytes *C.char) {
+	C.free(unsafe.Pointer(bytes))
+}
+
+// FreeArray releases the backing storage of a *returned* array — the single C.malloc
+// CMapSlice made for it. The elements are not touched: an element that owns memory has to
+// be released first, one at a time, because only the caller knows how many there are.
+//
+// It is C.free like the two above, and takes *C.char only because every pointer converts
+// to one; the array may just as well be a **C.char or a *C.Source. Named separately all
+// the same, since a returned array has no Free<Struct> of its own to hang this off and a
+// caller reaching for FreeString on a **C.char has to stop and wonder whether that is
+// right.
+//export FreeArray
+func FreeArray(array *C.char) {
+	C.free(unsafe.Pointer(array))
+}
+
+
+
+//export FreeStoreCfg
+func FreeStoreCfg(fromC *C.StoreCfg) {
+  C.free(unsafe.Pointer(fromC.root))
+}
+	
+
+//=== UTIL ===
+
+
+func CBool(flag bool) C.short {
+	if flag {
+		return C.short(1)
+	}
+	return C.short(0)
+}
+
+func GoMapSlice[T, U any](source *T, length int, f func(*T) U) []U {
+	target := make([]U, 0, length)
+	for _, t := range unsafe.Slice(source, length) {
+		target = append(target, f(&t))
+	}
+	return target
+}
+
+// The result is C-allocated and owned by the caller, who must release it with
+// the generated Free* functions.
+func CMapSlice[T, U any](source []T, f func(T) U) *U {
+	if len(source) == 0 {
+		return nil
+	}
+	var zero U
+	target := (*U)(C.malloc(C.size_t(len(source)) * C.size_t(unsafe.Sizeof(zero))))
+	slice := unsafe.Slice(target, len(source))
+	for i, t := range source {
+		slice[i] = f(t)
+	}
+	return target
+}
+
+// Per-element converters for arrays of basic types. GoMapSlice and CMapSlice are handed
+// one converter per element, and only custom types have one generated for them
+// (GoSource / CSource); these serve the basic elements. Each C-allocated string in a
+// returned array is owned by the caller, exactly as a bare string return is.
+func GoElemString(fromC **C.char) string { return C.GoString(*fromC) }
+
+func CElemString(fromGo string) *C.char { return C.CString(fromGo) }
+
+func GoElemFloat64(fromC *C.double) float64 { return float64(*fromC) }
+
+func CElemFloat64(fromGo float64) C.double { return C.double(fromGo) }
+
+func GoElemInt64(fromC *C.longlong) int64 { return int64(*fromC) }
+
+func CElemInt64(fromGo int64) C.longlong { return C.longlong(fromGo) }
+
+func GoElemInt32(fromC *C.int) int32 { return int32(*fromC) }
+
+func CElemInt32(fromGo int32) C.int { return C.int(fromGo) }
+
+func GoElemBool(fromC *C.short) bool { return *fromC == 1 }
+
+func CElemBool(fromGo bool) C.short { return CBool(fromGo) }
+
+    "
+`;
+
 exports[`multi-level @fold > should match the snapshot 1`] = `
 "package main
 
@@ -15,6 +524,7 @@ typedef struct StoreCfg {
 */
 import "C"
 import "unsafe"
+import "sync"
 import api "example.com/mod/api"
 import clib "example.com/mod/test"
 
@@ -25,7 +535,28 @@ func main() {}
 var stores api.Stores
 	
 
+var handles_mu sync.RWMutex
+
 var store_handles []api.Store
+
+func getStoreHandle(handle int64) api.Store {
+	handles_mu.RLock()
+	defer handles_mu.RUnlock()
+	return store_handles[handle]
+}
+
+func addStoreHandle(value api.Store) int64 {
+	handles_mu.Lock()
+	defer handles_mu.Unlock()
+	store_handles = append(store_handles, value)
+	return int64(len(store_handles) - 1)
+}
+
+func clearStoreHandle(handle int64) {
+	handles_mu.Lock()
+	defer handles_mu.Unlock()
+	store_handles[handle] = nil
+}
 
 type cInit interface {
 	Stores() api.Stores
@@ -39,18 +570,19 @@ func InitLibrary() {
 }
 
 
+
+
 //=== Stores ===
 
 //export Stores_Open
 	func Stores_Open(cfg C.StoreCfg) int64 {
-		store_handles = append(store_handles, stores.Open(GoStoreCfg(&cfg)))
-  return int64(len(store_handles) - 1)
+		return addStoreHandle(stores.Open(GoStoreCfg(&cfg)))
 	}
 
 //export Stores_Close
 	func Stores_Close(handle int64)  {
-		stores.Close(store_handles[handle])
-  store_handles[handle] = nil
+		stores.Close(getStoreHandle(handle))
+  clearStoreHandle(handle)
 	}
 
 
@@ -65,7 +597,7 @@ func InitLibrary() {
 
 //export BlobReader_Path
 	func BlobReader_Path(handle int64, basePath *C.char) *C.char {
-		folded := store_handles[handle].BlobReader(C.GoString(basePath))
+		folded := getStoreHandle(handle).BlobReader(C.GoString(basePath))
 return C.CString(folded.Path())
 	}
 
@@ -73,7 +605,7 @@ return C.CString(folded.Path())
 
 //export BlobReader_SyncBlobsToFs
 	func BlobReader_SyncBlobsToFs(handle int64, basePath *C.char, path *C.char, cerr **C.char) *C.char {
-		folded := store_handles[handle].BlobReader(C.GoString(basePath))
+		folded := getStoreHandle(handle).BlobReader(C.GoString(basePath))
 result, err := folded.SyncBlobsToFs(C.GoString(path))
   if err != nil { *cerr = C.CString(err.Error()) }
   return C.CString(result)
@@ -86,7 +618,7 @@ result, err := folded.SyncBlobsToFs(C.GoString(path))
 
 //export BlobWriter_Path
 	func BlobWriter_Path(handle int64, basePath *C.char) *C.char {
-		folded := store_handles[handle].BlobWriter(C.GoString(basePath))
+		folded := getStoreHandle(handle).BlobWriter(C.GoString(basePath))
 return C.CString(folded.Path())
 	}
 
@@ -94,7 +626,7 @@ return C.CString(folded.Path())
 
 //export BlobWriter_SyncBlobsToFs
 	func BlobWriter_SyncBlobsToFs(handle int64, basePath *C.char, path *C.char, cerr **C.char) *C.char {
-		folded := store_handles[handle].BlobWriter(C.GoString(basePath))
+		folded := getStoreHandle(handle).BlobWriter(C.GoString(basePath))
 result, err := folded.SyncBlobsToFs(C.GoString(path))
   if err != nil { *cerr = C.CString(err.Error()) }
   return C.CString(result)
@@ -105,13 +637,13 @@ result, err := folded.SyncBlobsToFs(C.GoString(path))
 
 //export ReadOnlyBlob_Exists
 	func ReadOnlyBlob_Exists(handle int64, basePath *C.char, path *C.char) C.short {
-		folded := store_handles[handle].BlobReader(C.GoString(basePath)).ReadOnlyBlob(C.GoString(path))
+		folded := getStoreHandle(handle).BlobReader(C.GoString(basePath)).ReadOnlyBlob(C.GoString(path))
 return CBool(folded.Exists())
 	}
 
 //export ReadOnlyBlob_Size
 	func ReadOnlyBlob_Size(handle int64, basePath *C.char, path *C.char, cok *C.short) C.longlong {
-		folded := store_handles[handle].BlobReader(C.GoString(basePath)).ReadOnlyBlob(C.GoString(path))
+		folded := getStoreHandle(handle).BlobReader(C.GoString(basePath)).ReadOnlyBlob(C.GoString(path))
 result, ok := folded.Size()
   if ok { *cok = 1 } else { *cok = 0 }
   return C.longlong(result)
@@ -119,7 +651,7 @@ result, ok := folded.Size()
 
 //export ReadOnlyBlob_Get
 	func ReadOnlyBlob_Get(handle int64, basePath *C.char, path *C.char, clen *C.size_t, cok *C.short) *C.char {
-		folded := store_handles[handle].BlobReader(C.GoString(basePath)).ReadOnlyBlob(C.GoString(path))
+		folded := getStoreHandle(handle).BlobReader(C.GoString(basePath)).ReadOnlyBlob(C.GoString(path))
 result, ok := folded.Get()
   if ok { *cok = 1 } else { *cok = 0 }
   *clen = C.size_t(len(result))
@@ -131,20 +663,20 @@ result, ok := folded.Get()
 
 //export WritableBlob_Put
 	func WritableBlob_Put(handle int64, basePath *C.char, path *C.char, content *C.char, content_length C.size_t, cerr **C.char)  {
-		folded := store_handles[handle].BlobWriter(C.GoString(basePath)).WritableBlob(C.GoString(path))
+		folded := getStoreHandle(handle).BlobWriter(C.GoString(basePath)).WritableBlob(C.GoString(path))
 err := folded.Put(C.GoBytes(unsafe.Pointer(content), C.int(content_length)))
   if err != nil { *cerr = C.CString(err.Error()) }
 	}
 
 //export WritableBlob_Exists
 	func WritableBlob_Exists(handle int64, basePath *C.char, path *C.char) C.short {
-		folded := store_handles[handle].BlobWriter(C.GoString(basePath)).WritableBlob(C.GoString(path))
+		folded := getStoreHandle(handle).BlobWriter(C.GoString(basePath)).WritableBlob(C.GoString(path))
 return CBool(folded.Exists())
 	}
 
 //export WritableBlob_Size
 	func WritableBlob_Size(handle int64, basePath *C.char, path *C.char, cok *C.short) C.longlong {
-		folded := store_handles[handle].BlobWriter(C.GoString(basePath)).WritableBlob(C.GoString(path))
+		folded := getStoreHandle(handle).BlobWriter(C.GoString(basePath)).WritableBlob(C.GoString(path))
 result, ok := folded.Size()
   if ok { *cok = 1 } else { *cok = 0 }
   return C.longlong(result)
@@ -152,7 +684,7 @@ result, ok := folded.Size()
 
 //export WritableBlob_Get
 	func WritableBlob_Get(handle int64, basePath *C.char, path *C.char, clen *C.size_t, cok *C.short) *C.char {
-		folded := store_handles[handle].BlobWriter(C.GoString(basePath)).WritableBlob(C.GoString(path))
+		folded := getStoreHandle(handle).BlobWriter(C.GoString(basePath)).WritableBlob(C.GoString(path))
 result, ok := folded.Get()
   if ok { *cok = 1 } else { *cok = 0 }
   *clen = C.size_t(len(result))

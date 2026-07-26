@@ -26,6 +26,14 @@ The converse also holds: **everything you pass in stays yours.** The library cop
 what it needs during the call and retains nothing, so you may free your arguments as
 soon as the call returns.
 
+Both halves of the rule survive [async](api-contract.md#7-async-methods) unchanged, which
+is the reason async needed no new memory rules. An async method's `_Start` marshals every
+argument _before_ handing the work to a goroutine — the conversions are arguments to the
+`go` statement, which Go evaluates in the calling goroutine — so "copies what it needs
+during the call" is still literally true of `_Start`, and you may still free your arguments
+the moment it returns. And the value comes out of `_Await`, which owns it exactly as a
+synchronous return does.
+
 ---
 
 ## What to call, by shape
@@ -102,6 +110,10 @@ then `cok`, then `cerr`.
 
 An inbound length-carrying parameter takes its own `<name>_length C.size_t` immediately
 after it. That one is a plain value.
+
+For an async method the out-parameters sit on `_Await`, not on `_Start` — none of them has
+an answer yet when `_Start` returns — and they are read on whichever thread does the
+awaiting. Allocate them there.
 
 ---
 

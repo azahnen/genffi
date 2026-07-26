@@ -35,6 +35,9 @@ const sources = [
   "src/go/__tests__/fold-order.fixtures.ts",
   "src/common/__tests__/inheritance.fixtures.ts",
   "src/common/__tests__/enum-param.fixtures.ts",
+  // Async, where one method is two exports — the descriptor pair and the emitted pair have
+  // to agree about which half carries the parameters and which carries the out-parameters.
+  "src/common/__tests__/async.fixtures.ts",
 ];
 
 const goParam = (p: ExportParam): string => {
@@ -51,11 +54,17 @@ const goParam = (p: ExportParam): string => {
       return "cok *C.short";
     case "cerr":
       return "cerr **C.char";
+    case "future":
+      return "future int64";
   }
 };
 
 const goReturn = (r: ExportReturn): string =>
-  r.kind === "handle" ? "int64" : r.kind === "void" ? "" : typeToCgo(r.type);
+  r.kind === "handle" || r.kind === "future"
+    ? "int64"
+    : r.kind === "void"
+      ? ""
+      : typeToCgo(r.type);
 
 /** Exactly the shape `cgoToGoBridge.funcDef` writes, down to the double space on void. */
 const goSignature = (e: CExport): string =>
@@ -102,6 +111,11 @@ describe("exportsOf", () => {
       "FreeString",
       "FreeBytes",
       "FreeArray",
+      // The future registry's own surface: generic, emitted once, and not derived from any
+      // one method — so `exportsOf` does not describe them and this test must not ask it to.
+      "Future_Poll",
+      "Future_Free",
+      "Future_Count",
       ...api.structs.map((s) => `Free${s.name}`),
     ]);
 
@@ -172,5 +186,102 @@ describe("out-parameters", () => {
         ["clen", "cok", "cerr"].filter((kind) => out.includes(kind as never)),
       );
     }
+  });
+});
+
+describe("the async pair", () => {
+  const { exports } = exportsOf(
+    generateApi("src/common/__tests__/async.fixtures.ts"),
+  );
+  const exp = (symbol: string) => exports.find((e) => e.symbol === symbol);
+
+  it("should split one async method into a _Start and an _Await", () => {
+    expect(exp("Store_Resolve_Start")).toBeDefined();
+    expect(exp("Store_Resolve_Await")).toBeDefined();
+    // and no undecorated symbol left behind
+    expect(exp("Store_Resolve")).toBeUndefined();
+  });
+
+  it("should give _Start the declared parameters and a future id", () => {
+    expect(exp("Store_Resolve_Start")).toMatchObject({
+      params: [
+        { kind: "handle", of: "Store" },
+        { kind: "value", v: { name: "path", type: "string" } },
+      ],
+      returns: { kind: "future" },
+      phase: "start",
+    });
+  });
+
+  it("should give _Await the future id and the value", () => {
+    expect(exp("Store_Resolve_Await")).toMatchObject({
+      params: [{ kind: "future" }],
+      returns: { kind: "value", type: "string" },
+      phase: "await",
+    });
+  });
+
+  // The error, the presence flag and the length are not known when `_Start` returns, so
+  // every out-parameter has to sit on `_Await`. Leaving one on `_Start` would hand the
+  // caller a pointer to fill in before there was anything to fill it with.
+  it("should move every out-parameter onto _Await", () => {
+    expect(exp("BlobReader_Get_Start")?.params.map((p) => p.kind)).toEqual([
+      "handle",
+      "value",
+      "value",
+    ]);
+    expect(exp("BlobReader_Get_Await")?.params).toEqual([
+      { kind: "future" },
+      { kind: "clen" },
+      { kind: "cerr" },
+    ]);
+  });
+
+  it("should keep the fixed out-parameter order on _Await", () => {
+    expect(exp("ReadOnlyBlob_Checksum_Await")?.params).toEqual([
+      { kind: "future" },
+      { kind: "cok" },
+      { kind: "cerr" },
+    ]);
+  });
+
+  it("should replay the fold chain on _Start, not on _Await", () => {
+    // Two levels down: the root handle and both navigation parameters are what you need
+    // to *begin* the work, and nothing but the id is needed to collect it.
+    expect(exp("ReadOnlyBlob_Size_Start")?.params).toEqual([
+      { kind: "handle", of: "Store" },
+      { kind: "value", v: { name: "basePath", type: "string", enum: false } },
+      { kind: "value", v: { name: "name", type: "string", enum: false } },
+    ]);
+    expect(exp("ReadOnlyBlob_Size_Await")?.params).toEqual([
+      { kind: "future" },
+    ]);
+  });
+
+  it("should register an async factory's handle on _Await", () => {
+    expect(exp("Stores_Open_Start")?.returns).toEqual({ kind: "future" });
+    expect(exp("Stores_Open_Await")?.returns).toEqual({
+      kind: "handle",
+      of: "Store",
+    });
+  });
+
+  it("should leave a synchronous method on the same interface untouched", () => {
+    expect(exp("Store_Root")).toMatchObject({
+      params: [{ kind: "handle", of: "Store" }],
+      returns: { kind: "value", type: "string" },
+    });
+    expect(exp("Store_Root")?.phase).toBeUndefined();
+    expect(exp("Stores_Adopt")?.returns).toEqual({
+      kind: "handle",
+      of: "Store",
+    });
+  });
+
+  it("should give an async void method an _Await that returns nothing", () => {
+    expect(exp("Store_Flush_Await")).toMatchObject({
+      params: [{ kind: "future" }],
+      returns: { kind: "void" },
+    });
   });
 });

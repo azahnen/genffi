@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { generateApi, normalizeTypeName } from "../api.ts";
+import { generateApi, normalizeTypeName, unwrapPromise } from "../api.ts";
 
 // resolved against the repo root, which is vitest's root
 const fixture = (name: string) => `src/common/__tests__/${name}.fixtures.ts`;
@@ -206,5 +206,114 @@ describe("generateApi interface inheritance", () => {
       "read",
       "size",
     ]);
+  });
+});
+
+describe("unwrapPromise", () => {
+  it("should split a promised type from its wrapper", () => {
+    expect(unwrapPromise("Promise<string>")).toEqual({
+      returnType: "string",
+      async: true,
+    });
+  });
+
+  it("should leave a bare type alone", () => {
+    expect(unwrapPromise("string")).toEqual({
+      returnType: "string",
+      async: false,
+    });
+  });
+
+  // The unwrap is one level deep on purpose, so a nested promise comes back still
+  // naming `Promise` — which is the test `validateApi` applies to report ASY002 rather
+  // than re-deriving what a well-formed promise looks like.
+  it("should unwrap only one level", () => {
+    expect(unwrapPromise("Promise<Promise<string>>")).toEqual({
+      returnType: "Promise<string>",
+      async: true,
+    });
+  });
+
+  it("should not read a promise the return regex already truncated", () => {
+    // `() => Promise<string | undefined>` loses everything from the space on, so the
+    // closing `>` never arrives and there is nothing safe to unwrap.
+    expect(unwrapPromise("Promise<string")).toEqual({
+      returnType: "Promise<string",
+      async: false,
+    });
+  });
+});
+
+describe("generateApi async methods", () => {
+  const api = generateApi(fixture("async"));
+  const fn = (iface: string, name: string) =>
+    api.interfaces
+      .find((i) => i.name === iface)
+      ?.functions.find((f) => f.name === name);
+
+  it("should unwrap the promise and flag the method", () => {
+    expect(fn("Store", "resolve")).toMatchObject({
+      params: [{ name: "path", type: "string" }],
+      returnType: "string",
+      async: true,
+    });
+  });
+
+  it("should leave a sync method on the same interface alone", () => {
+    expect(fn("Store", "root")).toMatchObject({
+      returnType: "string",
+      async: false,
+    });
+  });
+
+  it("should read `Promise<void>` as a void return", () => {
+    expect(fn("Store", "flush")).toMatchObject({
+      returnType: "void",
+      async: true,
+    });
+  });
+
+  // `Promise<Uint8Array>` prints as `Promise<Uint8Array<ArrayBufferLike>>`, so it only
+  // unwraps because `normalizeTypeName` strips the inner argument list first. Get the
+  // order wrong and the type reaches the emitters as a struct nothing declares.
+  it("should unwrap a promised type that is itself generic", () => {
+    expect(fn("BlobReader", "get")).toMatchObject({
+      returnType: "Uint8Array",
+      async: true,
+      throws: true,
+    });
+  });
+
+  it("should keep the marker alias through the unwrap", () => {
+    expect(fn("Store", "count")).toMatchObject({
+      returnType: "int",
+      async: true,
+    });
+  });
+
+  it("should compose with @optional and @throws independently", () => {
+    expect(fn("BlobReader", "etag")).toMatchObject({
+      returnType: "string",
+      async: true,
+      returnOptional: true,
+      throws: false,
+    });
+    expect(fn("ReadOnlyBlob", "checksum")).toMatchObject({
+      returnType: "string",
+      async: true,
+      returnOptional: true,
+      throws: true,
+    });
+  });
+
+  it("should carry async on an array return and on a handle factory", () => {
+    expect(fn("BlobReader", "list")).toMatchObject({
+      returnType: "string[]",
+      async: true,
+    });
+    expect(fn("Stores", "open")).toMatchObject({
+      returnType: "Store",
+      async: true,
+    });
   });
 });

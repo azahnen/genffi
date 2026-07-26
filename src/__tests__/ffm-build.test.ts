@@ -117,6 +117,7 @@ const impl = `package impl
 import (
 	"errors"
 	"fmt"
+	"time"
 
 	api "${MODULE}/${PKG}/api"
 )
@@ -161,6 +162,28 @@ func (factory) Names(of api.Bundle) []string {
 }
 
 func (factory) Pick(of api.Bundle) []api.Item { return of.Items }
+
+// The sleep is the assertion: 150ms each, so two calls that overlap finish in well under
+// the 300ms they would take in sequence. Nothing else in this file can tell whether the
+// goroutine dispatch actually happened.
+func (factory) SlowEcho(value string) string {
+	time.Sleep(150 * time.Millisecond)
+	return "slow:" + value
+}
+
+func (factory) SlowRoundTrip(blob []byte) []byte {
+	time.Sleep(50 * time.Millisecond)
+	out := make([]byte, len(blob))
+	for i, b := range blob {
+		out[i] = b ^ 0xff
+	}
+	return out
+}
+
+func (factory) OpenSlowly(bundle api.Bundle) api.Session {
+	time.Sleep(50 * time.Millisecond)
+	return &session{bundle: bundle}
+}
 
 func (factory) Total(values []int32) int64 {
 	var sum int64
@@ -220,6 +243,21 @@ func (e entry) Load() ([]byte, error) {
 		return []byte(v + "\\x00" + v), nil
 	}
 	return nil, fmt.Errorf("nothing at %s%s", e.r.prefix, e.key)
+}
+
+// Async, @optional and @throws at once, two levels down the fold chain.
+func (e entry) SlowLoad() ([]byte, bool, error) {
+	time.Sleep(50 * time.Millisecond)
+
+	if e.key == "boom" {
+		return nil, false, errors.New("exploded on purpose")
+	}
+
+	v, ok := e.r.Lookup(e.key)
+	if !ok {
+		return nil, false, nil
+	}
+	return []byte(v + "\\x00" + v), true, nil
 }
 `;
 
@@ -291,6 +329,74 @@ public final class Main {
       eq(entry.load().length, 11, "folded @throws returns bytes containing NUL");
       eq(entry.load()[5], (byte) 0, "the NUL really is in the middle");
       throwsFfi(() -> reader.entry("so").load(), "nothing at also", "folded @throws, failure");
+    }
+
+    //=== async: it returns a value, and the right one ===
+    eq(Factory.slowEcho("hi").join(), "slow:hi", "async string round trip");
+
+    byte[] slow = Factory.slowRoundTrip(payload).join();
+    eq(slow.length, payload.length, "async byte[] length survives NUL");
+    eq(slow[0], (byte) (payload[0] ^ 0xff), "async byte[] content");
+
+    //=== async: and it is actually concurrent ===
+    // Two 150ms operations. In sequence that is 300ms; overlapping, a shade over 150. The
+    // 260ms bound leaves room for a slow machine while still failing outright if the start
+    // half blocked, which is the whole claim being tested.
+    long began = System.nanoTime();
+    var first = Factory.slowEcho("a");
+    var second = Factory.slowEcho("b");
+    eq(first.join(), "slow:a", "first of two overlapping calls");
+    eq(second.join(), "slow:b", "second of two overlapping calls");
+    long tookMs = (System.nanoTime() - began) / 1_000_000L;
+
+    if (tookMs >= 260L) {
+      throw new AssertionError("two async calls did not overlap: took " + tookMs + "ms");
+    }
+    checks++;
+
+    //=== async: the start half does not block ===
+    // The id comes back before the work is done, so the call itself has to return promptly.
+    long dispatched = System.nanoTime();
+    var pending = Factory.slowEcho("c");
+    long dispatchMs = (System.nanoTime() - dispatched) / 1_000_000L;
+
+    if (dispatchMs >= 100L) {
+      throw new AssertionError("the start half blocked for " + dispatchMs + "ms");
+    }
+    checks++;
+    eq(pending.join(), "slow:c", "the deferred result still arrives");
+
+    //=== async: an async factory hands back a usable handle ===
+    try (Session slowly = Factory.openSlowly(bundle).join()) {
+      eq(slowly.head(), head, "handle registered on the awaiting thread");
+    }
+
+    //=== async: optional and throws, two levels down a fold ===
+    try (Session session = Factory.open(bundle)) {
+      Reader reader = session.reader("al");
+
+      eq(reader.entry("pha").slowLoad().join().get().length, 11,
+          "async folded optional, present");
+      eq(reader.entry("pha").slowLoad().join().get()[5], (byte) 0,
+          "async NUL survives the await");
+      eq(session.reader("no").entry("pe").slowLoad().join(), Optional.empty(),
+          "async folded optional, absent");
+    }
+
+    //=== async: a failure completes the future exceptionally ===
+    try (Session session = Factory.open(bundle)) {
+      Reader boomer = session.reader("");
+
+      try {
+        boomer.entry("boom").slowLoad().join();
+        throw new AssertionError("an async throws did not fail");
+      } catch (java.util.concurrent.CompletionException e) {
+        // The retrieval point wraps it, so FfiException is the cause rather than the throw.
+        if (!(e.getCause() instanceof FfiException)) {
+          throw new AssertionError("wrong cause: " + e.getCause());
+        }
+        checks++;
+      }
     }
 
     //=== handle lifecycle ===
@@ -431,6 +537,13 @@ it.skipIf(!go || !make || !jdk)(
 
     expect(ran.ok, `java:\n${ran.output}`).toBe(true);
     expect(ran.output).toMatch(/\d+ checks passed/);
+
+    // A floor, not just a pattern: `\d+ checks passed` is satisfied just as well by a Main
+    // that lost half its assertions to a bad merge. Raise it when you add checks.
+    expect(
+      Number(ran.output.match(/(\d+) checks passed/)?.[1]),
+      "fewer checks ran than this suite is supposed to contain",
+    ).toBeGreaterThanOrEqual(49);
   },
   300_000,
 );

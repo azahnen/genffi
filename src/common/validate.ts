@@ -4,7 +4,7 @@ import * as ts from "typescript";
 import type { Cfg } from "../index.ts";
 import { javaReserved } from "../java/lang.ts";
 import type { ApiType, InterfaceType, Loc, VarType } from "./api.ts";
-import { basicTypes } from "./api.ts";
+import { basicTypes, isUnreadablePromise } from "./api.ts";
 import { constsNs, enumsNs } from "./schema.ts";
 
 /**
@@ -202,7 +202,27 @@ const reservedNames = new Set([
   "api",
   "clib",
   "C",
+  // An async method's `_Start` hands its marshaled arguments to a goroutine as closure
+  // parameters, so that the conversions happen in the calling goroutine while the C
+  // memory is still alive. `recv` carries the resolved receiver and `fut` the slot; both
+  // are closure parameters, so a declared parameter of the same name would be *shadowed*
+  // rather than duplicated — the goroutine would silently read the wrong value. `future`
+  // is the `_Await` parameter.
+  "future",
+  "fut",
+  "recv",
 ]);
+
+const promiseMessage = (code: "ASY001" | "ASY002" | "ASY005"): string => {
+  if (code === "ASY001") {
+    return "a parameter cannot be a `Promise`. Only a return type makes a method asynchronous, and the value a parameter carries has to exist by the time the call is made.";
+  }
+  if (code === "ASY005") {
+    return "a `Promise` cannot be a field of a data type. Asynchrony belongs to behavior: move it to a method's return type on a `GenApi` interface.";
+  }
+
+  return "genffi could not read the `Promise` it is wrapped in. Write exactly one type argument — `Promise<string>`, not a bare `Promise`, a nested `Promise<Promise<T>>`, or a union inside the promise (a union return is truncated at the first space before the promise is ever unwrapped).";
+};
 
 const upperFirst = (value: string) =>
   value.charAt(0).toUpperCase() + value.slice(1);
@@ -248,7 +268,24 @@ export const validateApi = (api: ApiType, cfg: Cfg): Diagnostic[] => {
     ...interfaces.map((i) => i.name),
   ]);
 
-  const checkType = (type: string | undefined, where: string, loc?: Loc) => {
+  const folds = new Set(interfaces.filter((i) => i.fold).map((i) => i.name));
+  const handles = new Set(
+    interfaces.filter((i) => i.handle).map((i) => i.name),
+  );
+
+  /**
+   * `promiseCode` is the diagnostic to raise when a type still names `Promise` after
+   * extraction. Which one depends on the position, and only the caller knows it: a
+   * `Promise` in a return position means the extractor could not read it (**ASY002**),
+   * while in a parameter (**ASY001**) or a struct field (**ASY005**) it is a shape that
+   * has no asynchronous meaning at all.
+   */
+  const checkType = (
+    type: string | undefined,
+    where: string,
+    loc?: Loc,
+    promiseCode: "ASY001" | "ASY002" | "ASY005" = "ASY002",
+  ) => {
     // `parseFunction` splits the parameter list on `,` and each parameter on `:`, so a
     // type containing either — `Map<string, string>` is the everyday case — is torn
     // into fragments, and a fragment with no colon yields a parameter with no type at
@@ -273,6 +310,20 @@ export const validateApi = (api: ApiType, cfg: Cfg): Diagnostic[] => {
       diagnostics.push({
         code: "API002",
         message: `${where} has the unreadable type \`${type}\` — this is a fragment of a signature genffi could not parse, not a type you declared. Only \`(a: T, b: U) => R\` signatures are supported: no function-typed parameters, no unions, no generics.`,
+        ...at(loc),
+      });
+      return;
+    }
+
+    // Before the generic rule below, which would otherwise claim every one of these:
+    // `Promise<T>` *is* a generic, and reporting "generics are not supported" for a
+    // perfectly ordinary async signature would send the reader in the wrong direction.
+    // Anything still naming `Promise` here is one `unwrapPromise` could not read, since a
+    // well-formed single-argument promise has already been taken apart by the extractor.
+    if (isUnreadablePromise(element)) {
+      diagnostics.push({
+        code: promiseCode,
+        message: `${where} has the type \`${type}\` — ${promiseMessage(promiseCode)}`,
         ...at(loc),
       });
       return;
@@ -316,6 +367,7 @@ export const validateApi = (api: ApiType, cfg: Cfg): Diagnostic[] => {
         prop.type,
         `property \`${struct.name}.${prop.name}\``,
         struct.loc,
+        "ASY005",
       );
     }
   }
@@ -359,6 +411,7 @@ export const validateApi = (api: ApiType, cfg: Cfg): Diagnostic[] => {
           param.type,
           `parameter \`${param.name}\` of ${where}`,
           fn.loc,
+          "ASY001",
         );
 
         if (param.type === "void") {
@@ -380,16 +433,58 @@ export const validateApi = (api: ApiType, cfg: Cfg): Diagnostic[] => {
 
       checkType(fn.returnType, `the return type of ${where}`, fn.loc);
 
-      const symbol = `${iface.name}_${upperFirst(fn.name)}`;
-      const previous = exported.get(symbol);
-      if (previous) {
-        diagnostics.push({
-          code: "API010",
-          message: `${where} and \`${previous}\` both export the C symbol \`${symbol}\` — the C symbol namespace is flat, so method names must stay distinct once capitalized.`,
-          ...at(fn.loc),
-        });
-      } else {
-        exported.set(symbol, `${iface.name}.${fn.name}`);
+      if (fn.async) {
+        // A method producing a `@fold` is not exported at all — it contributes a link in
+        // a navigation chain and has no C-representable return value. There is therefore
+        // nothing for a future id to stand in for, and the `await` would have to hand
+        // back an object that never crosses the boundary.
+        if (folds.has(fn.returnType)) {
+          diagnostics.push({
+            code: "ASY003",
+            message: `${where} returns \`Promise<${fn.returnType}>\`, but \`${fn.returnType}\` is a \`@fold\` — a fold-producing method has no C export of its own, so there is nothing to await. Make the method synchronous; the fold's own methods can each be async instead.`,
+            ...at(fn.loc),
+          });
+        }
+
+        // The closer is recognized structurally — one `@handle` parameter, returning
+        // void — and the handle table slot is released by the export that runs it. Made
+        // async, the slot would stay live until the caller happened to await, and a
+        // caller that never awaited would leak it with no way left to notice.
+        if (
+          fn.params.length === 1 &&
+          handles.has(fn.params[0].type) &&
+          fn.returnType === "void"
+        ) {
+          diagnostics.push({
+            code: "ASY004",
+            message: `${where} is a closer — one \`@handle\` parameter returning void — and closers cannot be async, because the handle slot is released by the call and an awaited release leaves it live for an unbounded time. Return \`void\` rather than \`Promise<void>\`, and do the asynchronous teardown behind it in Go.`,
+            ...at(fn.loc),
+          });
+        }
+      }
+
+      // An async method exports a *pair*, so it claims two symbols rather than one. Both
+      // go in the map: the flat C namespace means an async `resolve` and a sync
+      // `resolveStart` on the same interface would otherwise collide silently in the
+      // emitted wrapper, having each passed this check on its own.
+      const symbols = fn.async
+        ? [
+            `${iface.name}_${upperFirst(fn.name)}_Start`,
+            `${iface.name}_${upperFirst(fn.name)}_Await`,
+          ]
+        : [`${iface.name}_${upperFirst(fn.name)}`];
+
+      for (const symbol of symbols) {
+        const previous = exported.get(symbol);
+        if (previous) {
+          diagnostics.push({
+            code: "API010",
+            message: `${where} and \`${previous}\` both export the C symbol \`${symbol}\` — the C symbol namespace is flat, so method names must stay distinct once capitalized. An async method claims both \`_Start\` and \`_Await\`.`,
+            ...at(fn.loc),
+          });
+        } else {
+          exported.set(symbol, `${iface.name}.${fn.name}`);
+        }
       }
     }
   }

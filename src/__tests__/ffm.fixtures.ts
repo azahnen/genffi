@@ -62,6 +62,18 @@ export namespace GenApi {
     names: (of: Bundle) => string[];
     pick: (of: Bundle) => Item[];
     total: (values: int[]) => bigint;
+
+    /**
+     * Async, and deliberately slow: the implementation sleeps, so that two calls
+     * overlapping is observable in wall-clock time rather than merely plausible.
+     */
+    slowEcho: (value: string) => Promise<string>;
+
+    /** Async carrying a byte payload, so `clen` is exercised on the `_Await` half. */
+    slowRoundTrip: (blob: Uint8Array) => Promise<Uint8Array>;
+
+    /** An async factory: the handle is registered on the awaiting thread. */
+    openSlowly: (bundle: Bundle) => Promise<Session>;
   }
 
   /**
@@ -92,5 +104,13 @@ export namespace GenApi {
     size: () => bigint;
     /** @throws */
     load: () => Uint8Array;
+
+    /**
+     * Async two levels down a `@fold` chain, with both out-parameters — so the chain is
+     * replayed by `_Start` while `cok` and `cerr` are written by `_Await`.
+     * @optional
+     * @throws
+     */
+    slowLoad: () => Promise<Uint8Array>;
   }
 }

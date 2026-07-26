@@ -144,6 +144,7 @@ exports[`examples/model.ts > should extract the documented shape 1`] = `
         "path",
         "size optional",
         "syncBlobsToFs throws",
+        "prefetch async throws",
       ],
       "name": "BlobReader",
       "tags": [

@@ -88,12 +88,18 @@ export type Special = {
 
 export type BridgeMapping = {
   handle: string;
+  /** The `_Await` parameter carrying the id of the operation to collect. */
+  future: string;
+  /** What a `_Start` returns — the id itself, whatever the method's own return type. */
+  futureReturn: string;
   closer: string;
   paramIn: (param: VarType) => string;
   paramOut: (param: VarType) => string;
   handles: (type: string) => string;
+  /** Reads the handle table slot the current export's `handle` parameter names. */
   handleValue: (type: string) => string;
   typeToName: (type: string) => string;
+  /** Releases that slot. Takes the handle type's name, not the reading expression. */
   cleanup: (type: string) => string;
   folded: (obj: string) => string;
   obj: (type: string, handle: boolean, fold: boolean) => string;
@@ -118,6 +124,31 @@ export type BridgeMapping = {
     func: string,
     params: string[],
   ) => string[];
+
+  /**
+   * The body of an async method's `_Start`: register a pending operation, hand the work to
+   * a thread of its own, and return the id without waiting.
+   *
+   * `recv` is the *already resolved* receiver — `bridgeToLang` evaluates the navigation
+   * chain synchronously, before this body runs, and hands the result in. That is what lets
+   * the async path reuse the sync chain expression verbatim instead of needing a second
+   * rendering of it with the marshaling stripped out, and it is sound because resolving a
+   * receiver is cheap by construction: a `@handle` is a lock and a slice index, and a
+   * `@fold` is documented as an accessor cheap enough to re-derive on every call. The
+   * blocking work is the method call, and that is what moves off the calling thread.
+   *
+   * `paramsIn` are the declared parameters converted to native values. They have to be
+   * *passed* to the new thread rather than captured by it: the caller may release the
+   * memory they point into the moment `_Start` returns.
+   */
+  asyncStart: (
+    i: InterfaceType,
+    f: FunctionType,
+    recv: string,
+    paramsIn: string[],
+  ) => string[];
+  /** The body of an async method's `_Await`: collect the result and marshal it out. */
+  asyncAwait: (f: FunctionType, returnsHandle: boolean) => string[];
 
   paramRet: (f: FunctionType) => string[];
   return: (type: string, handle: boolean, fold: boolean) => string;
@@ -201,14 +232,18 @@ export const bridgeToLang = (
     f.params.length === 1 &&
     special.handle.includes(f.params[0].type) &&
     f.returnType === bridge.closer;
+  const closerType = closer ? f.params[0].type : "";
   const closerHandle = closer
-    ? bridge.handleValue(bridge.typeToName(f.params[0].type))
+    ? bridge.handleValue(bridge.typeToName(closerType))
     : "";
   const paramsIn = closer ? [bridge.handle] : f.params.map(bridge.paramIn);
   const paramsOut = closer ? [closerHandle] : f.params.map(bridge.paramOut);
   const obj = bridge.obj(i.name, i.handle, i.fold);
 
-  const cleanup = closer ? bridge.cleanup(closerHandle) : "";
+  // Given the *type* whose slot is released, not the expression that reads it: reading a
+  // handle and clearing it are two different accessor calls now that both go through the
+  // lock, so the emitter cannot derive one from the other.
+  const cleanup = closer ? bridge.cleanup(bridge.typeToName(closerType)) : "";
   const returnsNew = [];
 
   if (special.handle.includes(f.returnType)) {
@@ -254,6 +289,30 @@ export const bridgeToLang = (
       returnType: bridge.call(ret, func, paramsOut),
     };
     return "";
+  }
+
+  // An async method is two exported functions rather than one, and the split is where the
+  // out-parameters go: `_Start` takes the declared parameters and returns an id, and
+  // `_Await` takes that id and writes `clen`, `cok` and `cerr` — none of which has an
+  // answer yet when `_Start` returns. Kept in step with `exportsOf`, which describes the
+  // same pair for the Java target.
+  if (f.async) {
+    const start = bridge.funcDef(
+      `${cfunc}_Start`,
+      [...paramsFolded, ...paramHandle, ...paramsIn].join(", "),
+      bridge.futureReturn,
+      `${folded}${bridge.asyncStart(i, f, obj, paramsOut).join("\n  ")}`,
+    );
+
+    const await_ = bridge.funcDef(
+      `${cfunc}_Await`,
+      [bridge.future, ...newParams].join(", "),
+      returnType,
+      bridge.asyncAwait(f, special.handle.includes(f.returnType)).join("\n  ") +
+        cleanup,
+    );
+
+    return `${start}\n\n${await_}`;
   }
 
   const allParams = [

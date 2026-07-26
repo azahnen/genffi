@@ -68,6 +68,10 @@ const sources = [
   "src/go/__tests__/nested.fixtures.ts",
   "src/go/__tests__/int.fixtures.ts",
   "src/go/__tests__/fold.fixtures.ts",
+  // Async, whose public methods return `CompletableFuture<T>` and whose awaiters are
+  // generated as separate private methods — several ways for the emitted Java not to
+  // compile that no snapshot would catch.
+  "src/common/__tests__/async.fixtures.ts",
 ];
 
 const required = process.env.GENFFI_REQUIRE_COMPILERS === "1";

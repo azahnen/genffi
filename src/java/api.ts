@@ -43,6 +43,8 @@ import { javaLang, type JavaLang } from "./lang.ts";
 
 /** Locals the emitted bodies introduce. Suffixed so they cannot collide with a parameter. */
 const RET = "ret$";
+/** The id of a pending async operation, as it is spelled in generated Java. */
+const FUTURE = "future$";
 const LEN = "len$";
 const CLEN = "clen$";
 const COK = "cok$";
@@ -232,9 +234,14 @@ const returnTypeOf = (lang: JavaLang, e: CExport): string => {
   const base =
     e.returns.kind === "handle"
       ? e.returns.of
-      : e.returns.kind === "void"
-        ? "void"
-        : lang.type(e.returns.type);
+      : // A `_Start` hands back the raw future id. The `CompletableFuture<T>` a caller
+        // actually sees is assembled by the public method that wraps the pair, not by
+        // either half of it.
+        e.returns.kind === "future"
+        ? "long"
+        : e.returns.kind === "void"
+          ? "void"
+          : lang.type(e.returns.type);
 
   if (!e.func.returnOptional) {
     return base;
@@ -284,6 +291,8 @@ const methodBody = (lang: JavaLang, e: CExport, source: Source): string => {
         return [CERR];
       case "handle":
         return [source(p, i)];
+      case "future":
+        return [FUTURE];
       case "value": {
         const expr = source(p, i);
 
@@ -307,9 +316,22 @@ const methodBody = (lang: JavaLang, e: CExport, source: Source): string => {
     lines.push(`${call};`);
   } else {
     const carrier =
-      e.returns.kind === "handle" ? "long" : lang.carrier(e.returns.type);
+      e.returns.kind === "handle" || e.returns.kind === "future"
+        ? "long"
+        : lang.carrier(e.returns.type);
 
     lines.push(`${carrier} ${RET} = (${carrier}) ${call};`);
+  }
+
+  // A `_Start` is finished here. Everything below reads out-parameters and releases the
+  // returned value, and a future id is neither: it is an opaque `int64` that owns no
+  // memory. Falling through would emit `Ffi.freeString(ret$)` against the id itself,
+  // because `e.func.returnType` is still the *method's* type — a free of a pointer that
+  // was never one.
+  if (e.returns.kind === "future") {
+    lines.push("", `return ${RET};`);
+
+    return lines.join("\n");
   }
 
   if (has("clen")) {
@@ -401,6 +423,125 @@ ${body}
 `;
 };
 
+/**
+ * A generic argument has to be a reference type, so a primitive return has to be boxed
+ * before it can be a `CompletableFuture<T>`.
+ *
+ * Applied to the *Java* spelling rather than the genffi one, because that is the spelling
+ * `returnTypeOf` has already resolved — it is what turns an `@optional` into
+ * `OptionalLong`, a `@handle` into its wrapper class and an array into `T[]`, all of which
+ * are references already and must pass through untouched.
+ */
+const javaBoxes: Record<string, string> = {
+  boolean: "Boolean",
+  double: "Double",
+  long: "Long",
+  int: "Integer",
+  void: "Void",
+};
+
+const boxedJava = (java: string): string => javaBoxes[java] ?? java;
+
+/**
+ * The pair of an async method, folded back into the one method a caller sees.
+ *
+ * `_Start` runs on the calling thread — it does not block, so there is nothing to gain by
+ * moving it, and running it inline means an argument that fails to marshal throws where the
+ * call was written rather than inside a future. Its confined arena still closes when it
+ * returns, which is still correct: the library copies what it needs during the call and
+ * retains nothing, exactly as for a synchronous export. That is the property that lets
+ * async reuse the whole existing memory contract.
+ *
+ * `_Await` blocks, so it goes to {@link Ffi.ASYNC}. It is a separate private method rather
+ * than an inline lambda because it needs its own arena for the out-parameters — allocated
+ * on the awaiting thread, which is where they are read.
+ *
+ * A `@throws` method completes the future exceptionally. The retrieval point wraps it, so
+ * the caller sees a `CompletionException` (from `join`) or an `ExecutionException` (from
+ * `get`) whose `getCause()` is the `FfiException`.
+ */
+const asyncMethod = (
+  lang: JavaLang,
+  start: CExport,
+  await_: CExport,
+  source: Source,
+  modifier: string,
+): string => {
+  const indent = (body: string, by: string) =>
+    body
+      .split("\n")
+      .map((line) => (line === "" ? "" : `${by}${line}`))
+      .join("\n");
+
+  const returns = returnTypeOf(lang, await_);
+  // `@optional` on a void method returns `boolean`, so it has a value to carry after all.
+  const nothing = await_.returns.kind === "void" && !await_.func.returnOptional;
+  const helper = `await$${await_.func.name}`;
+
+  const future = nothing
+    ? "java.util.concurrent.CompletableFuture<Void>"
+    : `java.util.concurrent.CompletableFuture<${boxedJava(returns)}>`;
+
+  const submit = nothing
+    ? `java.util.concurrent.CompletableFuture.runAsync(() -> ${helper}(${FUTURE}), Ffi.ASYNC)`
+    : `java.util.concurrent.CompletableFuture.supplyAsync(() -> ${helper}(${FUTURE}), Ffi.ASYNC)`;
+
+  return `
+  public ${modifier}${future} ${start.func.name}(${declaredParams(start.func, lang)}) {
+    final long ${FUTURE};
+
+    try (Arena arena = Arena.ofConfined()) {
+${indent(methodBody(lang, start, source).replace(`return ${RET};`, `${FUTURE} = ${RET};`), "      ")}
+    } catch (Throwable t) {
+      throw Ffi.rethrow(t);
+    }
+
+    return ${submit};
+  }
+
+  private static ${nothing ? "void" : returns} ${helper}(long ${FUTURE}) {
+    try (Arena arena = Arena.ofConfined()) {
+${indent(
+  methodBody(lang, await_, () => FUTURE),
+  "      ",
+)}
+    } catch (Throwable t) {
+      throw Ffi.rethrow(t);
+    }
+  }
+`;
+};
+
+/**
+ * The methods of one class. An async method contributes one public method and one private
+ * awaiter, built from its `_Start`/`_Await` pair — so the `_Await` half is skipped here
+ * rather than becoming a public method of its own.
+ */
+const methodsOf = (
+  lang: JavaLang,
+  mine: CExport[],
+  source: Source,
+  modifier: string,
+): string =>
+  mine
+    .filter((e) => e.phase !== "await")
+    .map((e) => {
+      if (e.phase !== "start") {
+        return method(lang, e, source, modifier);
+      }
+
+      const await_ = mine.find(
+        (a) => a.phase === "await" && a.func.name === e.func.name,
+      );
+
+      if (!await_) {
+        throw new Error(`no _Await export for async ${e.iface}.${e.func.name}`);
+      }
+
+      return asyncMethod(lang, e, await_, source, modifier);
+    })
+    .join("");
+
 //=== chain plumbing ===
 
 /** The Java field a chain parameter becomes on a `@fold` class. */
@@ -438,11 +579,12 @@ const generateSingleton = (
 ): string => {
   const mine = exports.filter((e) => e.iface === i.name && !e.closes);
 
-  const methods = mine
-    .map((e) =>
-      method(lang, e, (p) => (p.kind === "value" ? p.v.name : "0L"), "static "),
-    )
-    .join("");
+  const methods = methodsOf(
+    lang,
+    mine,
+    (p) => (p.kind === "value" ? p.v.name : "0L"),
+    "static ",
+  );
 
   return `${header(
     pkg,
@@ -508,11 +650,12 @@ const generateHandle = (
   const mine = exports.filter((e) => e.iface === i.name && !e.closes);
   const closer = exports.find((e) => e.closes === i.name);
 
-  const methods = mine
-    .map((e) =>
-      method(lang, e, (p) => (p.kind === "value" ? p.v.name : "handle()"), ""),
-    )
-    .join("");
+  const methods = methodsOf(
+    lang,
+    mine,
+    (p) => (p.kind === "value" ? p.v.name : "handle()"),
+    "",
+  );
 
   const close = closer
     ? `
@@ -591,21 +734,17 @@ const generateFold = (
 
   const mine = exports.filter((e) => e.iface === i.name && !e.closes);
 
-  const methods = mine
-    .map((e) =>
-      method(
-        lang,
-        e,
-        (p, index) =>
-          index < chain.length
-            ? chainArg(lang, chain[index])
-            : p.kind === "value"
-              ? p.v.name
-              : "handle()",
-        "",
-      ),
-    )
-    .join("");
+  const methods = methodsOf(
+    lang,
+    mine,
+    (p, index) =>
+      index < chain.length
+        ? chainArg(lang, chain[index])
+        : p.kind === "value"
+          ? p.v.name
+          : "handle()",
+    "",
+  );
 
   return `${header(
     pkg,
