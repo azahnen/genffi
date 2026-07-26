@@ -1,11 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { generateApi } from "../api.ts";
+import { analyzeSource, generateApi } from "../api.ts";
 import type { Cfg } from "../../index.ts";
 import {
   formatDiagnostics,
   validateApi,
   validateCfg,
   validateModel,
+  validateTsDiagnostics,
 } from "../validate.ts";
 
 // resolved against the repo root, which is vitest's root
@@ -120,6 +121,28 @@ describe("validateCfg", () => {
     ).toEqual([]);
   });
 
+  // Both halves of the Java target write `<pkg>/<TypeName>.java`, and `write()` resolves
+  // a collision by letting the second one win, silently. Nothing stops a `GenModel` and a
+  // `GenApi` type from sharing a name, so sharing a package has to be deliberate.
+  it("should reject java.api.pkg sharing the model package", () => {
+    const shared = (apiPkg?: string) =>
+      validateCfg({
+        source: "examples/model.ts",
+        java: {
+          basePath: "out",
+          pkg: "com.example.model",
+          api: apiPkg === undefined ? {} : { pkg: apiPkg },
+        },
+      }).map((d) => d.code);
+
+    expect(shared("com.example.model")).toEqual(["CFG010"]);
+
+    // The default — an unset `api.pkg` becomes `<pkg>.api` — and any other package are
+    // both fine.
+    expect(shared(undefined)).toEqual([]);
+    expect(shared("com.example.model.ffi")).toEqual([]);
+  });
+
   // `pkg: ""` means "no package prefix", which is what the real downstream consumer
   // uses. It must never be mistaken for a missing value.
   it("should accept an empty go.pkg", () => {
@@ -148,6 +171,20 @@ describe("validateApi", () => {
         `examples/${name}.ts should be clean`,
       ).toEqual([]);
     }
+  });
+
+  // The model-only example declares no `GenApi`, so it is clean against a config that
+  // asks for none — which is the config its own driver uses. Against `goCfg` it would
+  // rightly report API001, and that is the subject of the test below.
+  it("should report nothing for the model-only example", () => {
+    const source = "examples/data-model.ts";
+
+    expect(
+      validateApi(generateApi(source), {
+        source,
+        schema: { basePath: "out" },
+      }),
+    ).toEqual([]);
   });
 
   it("should report an absent GenApi only when a go.api target wants one", () => {
@@ -264,6 +301,94 @@ describe("validateApi", () => {
     expect(validateApi(api, goCfg("x.ts")).map((d) => d.code)).toContain(
       "API010",
     );
+  });
+});
+
+// Only the Java target can be broken by one of these, so the rule runs only when
+// `java.api` is configured — a Go-only definitions file must not start reporting
+// problems it does not have.
+describe("validateJavaNames", () => {
+  const source = fixture("java-reserved");
+  const api = generateApi(source);
+
+  const javaCfg: Cfg = {
+    source,
+    java: { basePath: "out", pkg: "com.example", api: {} },
+  };
+
+  it("should report every position a reserved name can occupy", () => {
+    const diagnostics = validateApi(api, javaCfg);
+
+    expect(diagnostics.map((d) => d.code)).toEqual(Array(7).fill("JAVA001"));
+
+    // Named rather than counted, so dropping a position from the walk fails here with
+    // the position it dropped instead of an off-by-one.
+    expect(diagnostics.map((d) => d.message.split(" is named ")[0])).toEqual([
+      "struct `final`",
+      "property `final.synchronized`",
+      "enum `transient`",
+      "member `transient.native`",
+      "interface `strictfp`",
+      "method `strictfp.goto`",
+      "parameter `assert` of `strictfp.goto`",
+    ]);
+  });
+
+  it("should point at the declaration", () => {
+    const [first] = validateApi(api, javaCfg);
+
+    expect(first.file).toContain("java-reserved.fixtures.ts");
+    expect(first.line).toBeGreaterThan(0);
+  });
+
+  it("should stay silent when only the Go target is configured", () => {
+    expect(validateApi(api, goCfg(source))).toEqual([]);
+  });
+
+  // The GenModel half of the Java target does not go through this rule, so configuring
+  // `java` without `api` must not trip it either.
+  it("should stay silent for the model half of the Java target on its own", () => {
+    expect(
+      validateApi(api, {
+        source,
+        java: { basePath: "out", pkg: "com.example" },
+      }),
+    ).toEqual([]);
+  });
+});
+
+// Neither extraction pass used to look at the compiler's own diagnostics, so a file that
+// does not typecheck produced silently degraded output — an unresolved type name is
+// capitalized, and that is the only test `typeToLang` applies before assuming a name is
+// a declared struct.
+describe("validateTsDiagnostics", () => {
+  const source = fixture("type-error");
+
+  it("should report an unresolved type as TS001, with its location", () => {
+    const { diagnostics: tsDiagnostics } = analyzeSource(source);
+    const diagnostics = validateTsDiagnostics(tsDiagnostics);
+
+    expect(diagnostics.map((d) => d.code)).toEqual(["TS001"]);
+    expect(diagnostics[0].message).toContain("StoreCfg");
+    // The TypeScript code is carried into the message, since genffi has only the one.
+    expect(diagnostics[0].message).toMatch(/\(TS\d+\)$/);
+    expect(diagnostics[0].file).toContain("type-error.fixtures.ts");
+    expect(diagnostics[0].line).toBeGreaterThan(0);
+  });
+
+  // The degradation the gate exists to prevent: extraction happily reports a return type
+  // of `StoreCfg`, and nothing downstream can tell that nobody declared it.
+  it("should be the only thing that notices, extraction being none the wiser", () => {
+    const api = generateApi(source);
+
+    expect(api.interfaces[0].functions[0].returnType).toBe("StoreCfg");
+    expect(api.structs).toEqual([]);
+  });
+
+  it("should report nothing for a file that typechecks", () => {
+    expect(
+      validateTsDiagnostics(analyzeSource("examples/model.ts").diagnostics),
+    ).toEqual([]);
   });
 });
 

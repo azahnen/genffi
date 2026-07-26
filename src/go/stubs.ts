@@ -29,6 +29,12 @@ export const generateGoStubs = (
       pkg,
       filePrefixes,
       generateStubs(api, module, pkg, pkgApi, specialTypes),
+      // The one target whose whole purpose is to be filled in, so the plain banner would
+      // be misleading on its own — while still being true, because `write()` rewrites
+      // this file whenever the api changes. Both halves have to be said.
+      `Implementation skeletons: every method panics. This file is rewritten on every
+run, so implement the api package in a file of your own and keep this one as the
+list of what is still missing.`,
     ),
   );
 

@@ -204,6 +204,9 @@ describe("additional classes", () => {
     },
   ];
 
+  // Byte-identical to what the consumer supplied, in both forms — genffi decides where
+  // an additional class lands, not what it says, so it does not stamp its own generated
+  // banner on someone else's content the way it does on every class of its own.
   it("should append both the verbatim and the generated form", () => {
     const files = run(["Config"], extra).files.slice(-2);
 

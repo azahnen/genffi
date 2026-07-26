@@ -371,6 +371,19 @@ public final class Main {
       eq(slowly.head(), head, "handle registered on the awaiting thread");
     }
 
+    //=== async: two handles registered from two awaiting threads at once ===
+    // Both operations are dispatched before either is joined, so both _Await calls are
+    // already parked when the Go side finishes and the two addSessionHandle calls really
+    // do overlap. That is what the handle table's RWMutex is for, and nothing else that
+    // crosses the boundary runs two of them at the same time.
+    var firstOpen = Factory.openSlowly(bundle);
+    var secondOpen = Factory.openSlowly(bundle);
+
+    try (Session one = firstOpen.join(); Session two = secondOpen.join()) {
+      eq(one.head(), head, "first of two concurrently registered handles");
+      eq(two.head(), head, "second of two concurrently registered handles");
+    }
+
     //=== async: optional and throws, two levels down a fold ===
     try (Session session = Factory.open(bundle)) {
       Reader reader = session.reader("al");
@@ -543,7 +556,7 @@ it.skipIf(!go || !make || !jdk)(
     expect(
       Number(ran.output.match(/(\d+) checks passed/)?.[1]),
       "fewer checks ran than this suite is supposed to contain",
-    ).toBeGreaterThanOrEqual(49);
+    ).toBeGreaterThanOrEqual(51);
   },
   300_000,
 );

@@ -164,16 +164,22 @@ export const generate = (cfg: Cfg): GenerateResult => {
     return { diagnostics };
   }
 
-  const schema: SchemaResult = generateJsonSchema(
-    schemaCfg?.label || "JSON Schema",
-    source,
-  );
-
+  // Before the schema pass, not after. `typescript-json-schema` builds its generator
+  // with `ignoreErrors` off, so a source that does not typecheck makes it return null
+  // and genffi threw `Failed to create schema generator` — no code, no file, no line —
+  // before this gate could say which type was unresolved. The stage order *is* the
+  // diagnostic: run the compiler's own errors first, and the opaque throw is
+  // unreachable.
   const { api, diagnostics: tsDiagnostics } = analyzeSource(source);
 
   if (stage(validateTsDiagnostics(tsDiagnostics), source)) {
     return { diagnostics };
   }
+
+  const schema: SchemaResult = generateJsonSchema(
+    schemaCfg?.label || "JSON Schema",
+    source,
+  );
 
   stage([...validateApi(api, cfg), ...validateModel(schema, cfg)], source);
 

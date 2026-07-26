@@ -1,5 +1,6 @@
 import type { Definition, DefinitionOrBoolean } from "typescript-json-schema";
 
+import { banner } from "../common/generated.js";
 import {
   validationKeywordsBoolean,
   validationKeywordsString,
@@ -72,24 +73,39 @@ const generateValidators = (schema: Definition, schemaImport: string) => {
   // that barrel never existed and the import only ever made the file unresolvable
   // (#47). Nothing needs it — the validators take `any`, and the dispatcher's parameter
   // is described structurally below.
-  let code = `
+  let code = `${banner()}
 import { Ajv, ValidateFunction } from "ajv";
 import schema from "${schemaImport}" with { type: "json" };
 
-const ajv = new Ajv();
-ajv.addSchema(schema);
-  `;
+const ajv = new Ajv();`;
 
-  for (const keyword of validationKeywordsBoolean) {
+  // Declared *without* a `type`, which is not the same as declaring the type of the
+  // value the keyword carries. `addKeyword({type: "boolean"})` says "this keyword
+  // applies to schemas describing boolean **data**" — but `interface` and
+  // `discriminator` annotate object schemas, and `optional` / `hide` annotate properties
+  // of every type. Ajv checks that when it compiles, so every import of the generated
+  // file printed `strict mode: missing type "boolean" for keyword "interface" at "#"
+  // (strictTypes)` — a warning under the default logger, an exception under
+  // `new Ajv({strict: true})`.
+  //
+  // These are genffi's own annotations: the emitters read them, ajv never should. The
+  // bare declaration is what says exactly that. (`metaSchema` is the field that would
+  // describe the value, but the boolean ones would register several identical
+  // meta-schemas and ajv rejects the second as a duplicate.)
+  //
+  // Before `addSchema`, because a vocabulary has to exist before the schemas that use
+  // it — the default configuration compiles lazily and tolerates either order.
+  for (const keyword of [
+    ...validationKeywordsBoolean,
+    ...validationKeywordsString,
+  ]) {
     code += `
-ajv.addKeyword({keyword: "${keyword}", type: "boolean"});`;
-  }
-  for (const keyword of validationKeywordsString) {
-    code += `
-ajv.addKeyword({keyword: "${keyword}", type: "string"});`;
+ajv.addKeyword({keyword: "${keyword}"});`;
   }
 
   code += `
+
+ajv.addSchema(schema);
 
 const validate = (
   validator: ValidateFunction,

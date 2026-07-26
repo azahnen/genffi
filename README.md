@@ -175,18 +175,18 @@ rendered per target (e.g. a Java `Identifiers` interface, Go `const` blocks).
 
 ## Targets
 
-| Target             | Output                                                                                     | Maturity                                                        |
-| ------------------ | ------------------------------------------------------------------------------------------ | --------------------------------------------------------------- |
-| **JSON Schema**    | `schema.json`                                                                              | ✅ Stable — backbone of the model pipeline                      |
-| **Java model**     | Records, interfaces (Jackson `@JsonSubTypes` polymorphism), `Identifiers`                  | ✅ Most complete data target                                    |
-| **Java binding**   | An FFM (Panama) caller for the shared library: records, enums, handles, folds, `Ffi`       | ✅ Compiled and run end to end; needs Java 22+                  |
-| **Go model**       | Structs, interfaces, constructors w/ defaults, consts, enums                               | ✅ Stable                                                       |
-| **Go api**         | Go `interface` definitions for the API                                                     | ✅ Stable                                                       |
-| **Go CGo wrapper** | `package main` with `//export`ed C-ABI functions, C typedefs, handle tables, `InitLibrary` | ✅ The centerpiece                                              |
-| **Go stubs**       | Impl skeletons (`panic("not implemented yet")`) to fill in                                 | ✅ Stable                                                       |
-| **Shared library** | A `Makefile` next to the wrapper that links it with `-buildmode=c-shared`                  | ✅ Stable                                                       |
-| **TS validators**  | Ajv-based `validate.ts`                                                                    | ⚠️ Works, but assumes a `Command` namespace + fixed import path |
-| **JS / N-API**     | _Currently a copy of the Go CGo wrapper_                                                   | ❌ Incomplete — not real Node bindings yet                      |
+| Target             | Output                                                                                     | Maturity                                                  |
+| ------------------ | ------------------------------------------------------------------------------------------ | --------------------------------------------------------- |
+| **JSON Schema**    | `schema.json`                                                                              | ✅ Stable — backbone of the model pipeline                |
+| **Java model**     | Records, interfaces (Jackson `@JsonSubTypes` polymorphism), `Identifiers`                  | ✅ Most complete data target                              |
+| **Java binding**   | An FFM (Panama) caller for the shared library: records, enums, handles, folds, `Ffi`       | ✅ Compiled and run end to end; needs Java 22+            |
+| **Go model**       | Structs, interfaces, constructors w/ defaults, consts, enums                               | ✅ Stable                                                 |
+| **Go api**         | Go `interface` definitions for the API                                                     | ✅ Stable                                                 |
+| **Go CGo wrapper** | `package main` with `//export`ed C-ABI functions, C typedefs, handle tables, `InitLibrary` | ✅ The centerpiece                                        |
+| **Go stubs**       | Impl skeletons (`panic("not implemented yet")`) to fill in                                 | ✅ Stable                                                 |
+| **Shared library** | A `Makefile` next to the wrapper that links it with `-buildmode=c-shared`                  | ✅ Stable                                                 |
+| **TS validators**  | Ajv-based `validate.ts`                                                                    | ⚠️ Runs, but the dispatcher assumes a `Command` namespace |
+| **JS / N-API**     | _Currently a copy of the Go CGo wrapper_                                                   | ❌ Incomplete — not real Node bindings yet                |
 
 ---
 
@@ -245,19 +245,23 @@ See [`examples/command-model.ts`](./examples/command-model.ts).
 
 ### Beyond the two patterns
 
-Handles, multi-level folds, interface inheritance, and API-only or model-only inputs
-compose on top of either. The full catalogue, with the generated code each one produces,
-is in [`docs/use-cases.md`](./docs/use-cases.md); the third example
-([`examples/fold-model.ts`](./examples/fold-model.ts)) demonstrates them.
+Handles, multi-level folds, interface inheritance, async methods, and API-only or
+model-only inputs compose on top of either. The full catalogue, with the generated code
+each one produces, is in [`docs/use-cases.md`](./docs/use-cases.md);
+[`examples/fold-model.ts`](./examples/fold-model.ts) demonstrates the fold and handle
+axes, and [`examples/data-model.ts`](./examples/data-model.ts) the model-only one.
 
 ## Try it
 
-Three complete, runnable examples live in [`examples/`](./examples):
+Four complete, runnable examples live in [`examples/`](./examples), indexed by
+[`examples/README.md`](./examples/README.md). Each owns one story, so none of them
+repeats a pattern or an axis another already shows:
 
 ```bash
-npm run example            # full API pattern      → ./examples/gen
+npm run example            # typed service         → ./examples/gen
 npm run example:command    # command handler       → ./examples/gen-command
 npm run example:fold       # handles + folds       → ./examples/gen-fold
+npm run example:data       # model only, no FFI    → ./examples/gen-data
 ```
 
 Each builds the library, then generates whichever targets it configures — a good way to
@@ -332,6 +336,8 @@ Requires Node >= 22.18 (see `engines.node` in `package.json`; CI pins `.nvmrc`).
 npm run build        # tsdown: ESM bundle + rolled-up d.ts
 npm run example      # build, then generate from examples/model.ts into examples/gen
 npm run example:command  # build, then generate the command-handler example
+npm run example:fold     # build, then generate the handles + folds example (committed output)
+npm run example:data     # build, then generate the model-only example
 npm test             # vitest (snapshot tests over fixtures)
 npm run test:watch   # vitest in watch mode
 npm run test:coverage    # vitest with v8 coverage

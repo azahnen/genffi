@@ -1,5 +1,6 @@
 import * as TJS from "typescript-json-schema";
 
+import { GENERATED } from "../common/generated.js";
 import type { Result } from "../common/io.js";
 
 export type SchemaResult = Result & { obj: any; namespaces: string[] };
@@ -72,7 +73,11 @@ const generate = (source: string) => {
     ),
   );
 
-  const fixedSchema = fix(schema, namespaces);
+  // JSON has no comments, so the banner every other target carries goes in the one
+  // annotation the format does have. `$comment` is standard draft-07 and validators
+  // ignore it — ajv included, which is what the generated `validate.ts` runs on.
+  // Emitted first so it is the first thing in the file, as it is everywhere else.
+  const fixedSchema = { $comment: GENERATED, ...fix(schema, namespaces) };
 
   return {
     js: fixedSchema,

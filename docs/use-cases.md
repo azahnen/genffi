@@ -1,14 +1,18 @@
 # Use cases
 
-Two **patterns** — mutually exclusive ways to shape the FFI surface — and six **axes**
+Two **patterns** — mutually exclusive ways to shape the FFI surface — and seven **axes**
 that compose freely on top of either.
 
-All three examples are runnable:
+All four examples are runnable, and each owns one story: no example demonstrates a
+pattern or an axis that another one already covers. This page maps the catalogue onto
+them; [`examples/README.md`](../examples/README.md) is the index from the other
+direction, with the driver and output directory for each.
 
 ```bash
 npm run example          # typed service      → examples/gen/       (gitignored)
 npm run example:command  # command bus        → examples/gen-command/ (gitignored)
 npm run example:fold     # handles + folds    → examples/gen-fold/  (committed)
+npm run example:data     # model only         → examples/gen-data/  (gitignored)
 ```
 
 `examples/gen-fold/` is committed, so the links below point at real generated code.
@@ -80,8 +84,10 @@ export interface Store { … }
 A cheap accessor with no handle of its own. Its methods are exported directly, each
 replaying the navigation from the root handle.
 
-**Shown by:** `BlobReader` in both `model.ts` and `fold-model.ts` →
-[`BlobReader_Path`](../examples/gen-fold/example/internal/clib/main/clib.go).
+**Shown by:** `Store → BlobReader` in [`examples/fold-model.ts`](../examples/fold-model.ts) →
+[`BlobReader_Path`](../examples/gen-fold/example/internal/clib/main/clib.go). That example
+owns folds outright: `model.ts` declares none, so the two do not show the same construct
+under the same name with different members.
 **Depends on:** [api-contract §4](api-contract.md#fold).
 
 ### A3 — Fold chain, multiple levels
@@ -124,10 +130,36 @@ downstream consumer ships.
 ### A6 — Model only
 
 `GenModel` with **no `GenApi`** — JSON Schema, Java records, Go structs and Ajv
-validators, with no FFI boundary at all. genffi as a plain DTO generator.
+validators, with no FFI boundary at all. genffi as a plain DTO generator, and the mirror
+image of A5.
 
-**Pinned by:** `src/json-schema/__tests__/model-only.fixtures.ts`. No example ships this
-shape; drop the `go.api` / `cgo` / `impl` keys from any of the drivers and you have it.
+There is nothing to configure away except the API targets: no `go.api` / `cgo` / `impl`,
+and no `java.api`.
+
+**Shown by:** [`examples/data-model.ts`](../examples/data-model.ts) +
+[`scripts/example-data.ts`](../scripts/example-data.ts), which is also the only driver
+that uses `classSuffixes`, `hooks` and `additionalClasses` — the three
+[`java`](configuration.md#java) knobs that shape how the model is named and extended.
+**Also pinned by:** `src/json-schema/__tests__/model-only.fixtures.ts`.
+
+### A7 — Async
+
+A method declared `=> Promise<T>` and nothing else. The C ABI splits it into a
+non-blocking `Store_Prefetch_Start` returning a future id and a `Store_Prefetch_Await`
+that produces the value; Java gets a `CompletableFuture<T>`. The Go implementation stays
+an ordinary blocking method — the wrapper supplies the goroutine.
+
+```ts
+/** @throws */
+prefetch: (path: string) => Promise<Uint8Array>;
+```
+
+Composes with `@optional`, `@throws`, handles and folds alike. It does **not** compose
+with a fold _producer_ (ASY003) or with a closer (ASY004).
+
+**Shown by:** `Store.prefetch` in [`examples/model.ts`](../examples/model.ts).
+**Depends on:** [api-contract §7](api-contract.md#7-async-methods), and see
+[known limitations](known-limitations.md#async) for cancellation and thread cost.
 
 ---
 
@@ -141,3 +173,5 @@ shape; drop the `go.api` / `cgo` / `impl` keys from any of the drivers and you h
 | have an accessor that is cheap to re-derive from its parent    | `@fold` — pay nothing to acquire, re-navigate every call.                                                                              |
 | are unsure between the two                                     | `@handle`. A fold that turns out to be expensive is a silent performance problem; a handle that turns out to be cheap costs one index. |
 | are tempted by `extends`                                       | check whether the parent produces a fold first.                                                                                        |
+| have an operation slow enough that a blocked caller is a cost  | `Promise<T>` — one thread per call in flight, so a handful, not hundreds.                                                              |
+| need no FFI at all, only the types                             | **A6**. Drop every API target and genffi is a DTO generator.                                                                           |

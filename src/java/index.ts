@@ -1,4 +1,5 @@
 import type { Definition } from "typescript-json-schema";
+import { generated } from "../common/generated.js";
 import type { Generator } from "../common/index.js";
 import type { File, Result } from "../common/io.js";
 import {
@@ -95,7 +96,7 @@ export const generateJava = (
         }
 
         result.files.push(
-          generateClass(
+          ownClass(
             getName(key, ns, suffixNs),
             pkg,
             generateDataRecord(def, suffixNs, nsInterface),
@@ -105,7 +106,7 @@ export const generateJava = (
     }
     if (nsInterface) {
       result.files.push(
-        generateClass(
+        ownClass(
           nsInterface,
           pkg,
           generateInterface(
@@ -120,7 +121,7 @@ export const generateJava = (
   }
 
   result.files.push(
-    generateClass(
+    ownClass(
       "Identifiers",
       pkg,
       generateIdentifiersClass(consts, enums, suffixNs),
@@ -153,6 +154,19 @@ const generateClass = (
   generate: Generator,
 ): File => {
   return toFile(name, pkg, generate(name, pkg));
+};
+
+/**
+ * A class genffi wrote itself, and therefore the only kind that carries the generated
+ * banner. `additionalClasses` — in both its verbatim and its generator form — is the
+ * consumer's own content; genffi decides where that file lands, not what it says, so
+ * stamping its own authorship on it would be a lie. A consumer who wants the banner
+ * there can emit one.
+ */
+const ownClass = (name: string, pkg: string, generate: Generator): File => {
+  const file = generateClass(name, pkg, generate);
+
+  return { ...file, content: generated(file.content) };
 };
 
 const toFile = (name: string, pkg: string, code: string): File => {

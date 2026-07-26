@@ -189,7 +189,153 @@ describe.skipIf(!go)(`go build (${go})`, () => {
 
     expect(run(dir, ["test", `./${pkg}/internal/clib/main/`])).toBe("");
   }, 120_000);
+
+  /**
+   * The two pieces of generated runtime that no method signature produces: the handle
+   * table and the future registry. Both are emitted whole, both are guarded by a mutex,
+   * and until this test the guarding was only ever asserted as a *string* — `ffm-build`
+   * reaches them through the boundary but never runs two of them at once, and a missing
+   * lock is invisible to every compiler involved.
+   *
+   * `examples/model.ts` is the fixture because it has both: a `@handle` with a factory,
+   * and an async method that brings the registry with it. `-race` is the point of the
+   * run; the assertions are ordinary Go.
+   */
+  it("should keep the handle table and the future registry race-free", () => {
+    const dir = build(cases[0]);
+    const main = join(dir, pkg, "internal/clib/main");
+
+    writeFileSync(join(main, "handles_test.go"), handles);
+    writeFileSync(join(main, "futures_test.go"), futures);
+
+    expect(run(dir, ["test", "-race", `./${pkg}/internal/clib/main/`])).toBe(
+      "",
+    );
+  }, 300_000);
 });
+
+// `package main` again: the table and its accessors are unexported, which is exactly why
+// they can only be tested from inside the generated package.
+const handles = `package main
+
+import (
+	"sync"
+	"testing"
+)
+
+// An append that outgrows the backing array rewrites the slice header, so a reader
+// holding the old one is a data race — and concurrent readers became the normal case the
+// moment an async _Await could register a handle from a goroutine. Every access goes
+// through an accessor holding handles_mu; -race is what makes its absence observable.
+func TestHandleTableIsRaceFree(t *testing.T) {
+	var wg sync.WaitGroup
+
+	for i := 0; i < 64; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+
+			handle := addStoreHandle(nil)
+			_ = getStoreHandle(handle)
+			clearStoreHandle(handle)
+		}()
+	}
+
+	wg.Wait()
+}
+`;
+
+const futures = `package main
+
+import (
+	"sync"
+	"testing"
+)
+
+// Future_Poll, Future_Free and Future_Count are the registry's own C surface: emitted
+// once, derived from no method, and bound by no consumer in this repository — the Java
+// binding blocks in _Await instead. So nothing called them until this test.
+func TestFutureRegistry(t *testing.T) {
+	if count := Future_Count(); count != 0 {
+		t.Fatalf("count %d before anything started, want 0", count)
+	}
+
+	slot, id := newFuture()
+
+	if count := Future_Count(); count != 1 {
+		t.Errorf("count %d with one in flight, want 1", count)
+	}
+	if poll := int(Future_Poll(id)); poll != 0 {
+		t.Errorf("poll %d while still running, want 0", poll)
+	}
+
+	close(slot.done)
+
+	if poll := int(Future_Poll(id)); poll != 1 {
+		t.Errorf("poll %d once done, want 1", poll)
+	}
+
+	// Freed rather than awaited: the result is dropped and the slot goes away.
+	Future_Free(id)
+
+	if count := Future_Count(); count != 0 {
+		t.Errorf("count %d after Future_Free, want 0", count)
+	}
+
+	// Documented as safe on an id that no longer exists.
+	Future_Free(id)
+}
+
+// An id is good for exactly one await. The second panics rather than parking a thread on
+// a channel nothing will ever close — far easier to place than a permanent hang.
+func TestAwaitingATakenFuturePanics(t *testing.T) {
+	slot, id := newFuture()
+	close(slot.done)
+	takeFuture(id)
+
+	defer func() {
+		if recover() == nil {
+			t.Error("no panic for an id that was already awaited")
+		}
+	}()
+
+	takeFuture(id)
+}
+
+// Started on many goroutines and collected on one, which is the shape futures_mu exists
+// for, and the count coming back to zero is the leak check the comment on Future_Count
+// describes.
+func TestFuturesAreRaceFree(t *testing.T) {
+	const started = 32
+	ids := make(chan int64, started)
+
+	var wg sync.WaitGroup
+
+	for i := 0; i < started; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+
+			slot, id := newFuture()
+			close(slot.done)
+			ids <- id
+		}()
+	}
+
+	wg.Wait()
+	close(ids)
+
+	for id := range ids {
+		if slot := takeFuture(id); slot == nil {
+			t.Errorf("no slot for future %d", id)
+		}
+	}
+
+	if count := Future_Count(); count != 0 {
+		t.Errorf("count %d after every await, want 0", count)
+	}
+}
+`;
 
 // `package main` is the generated wrapper's own package, so the helpers are in scope.
 const roundTrip = `package main

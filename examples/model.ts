@@ -1,11 +1,24 @@
 /**
- * genffi example — a small "blob store" domain.
+ * genffi example — the **typed service** pattern (P2), over a small "blob store" domain.
  *
  * Two namespaces are recognized by the generators:
  *
  *   - `GenApi`   — behavioral interfaces + the value types (structs/enums) that
  *                   cross the FFI boundary. Drives: Go api, CGo wrapper, Go stubs.
  *   - `GenModel` — the data model. Drives: JSON Schema, Java, Go model, TS validators.
+ *
+ * This is the only example that drives *every* target, and the one to read for what a
+ * value looks like as it crosses: structs, enums, arrays of both, the `int` marker, byte
+ * payloads, `@optional` / `@throws`, and an async method.
+ *
+ * What it deliberately does **not** show, so that each example owns one story:
+ *
+ *   - the single byte-in / byte-out surface — that is the whole of
+ *     [`command-model.ts`](./command-model.ts), and a `CommandHandler` here would make
+ *     this file demonstrate both of two mutually exclusive patterns at once
+ *   - `@fold` navigation chains and `extends` — [`fold-model.ts`](./fold-model.ts) owns
+ *     those, at two levels and with the safe/unsafe forms side by side
+ *   - a model with no API at all — [`data-model.ts`](./data-model.ts)
  *
  * Run `npm run example` to generate code from this file into ./examples/gen.
  */
@@ -54,14 +67,6 @@ namespace GenApi {
   };
 
   /**
-   * A byte-in / byte-out command bus — the canonical FFI shape.
-   * @singleton
-   */
-  export interface CommandHandler {
-    execute: (command: Uint8Array) => Uint8Array;
-  }
-
-  /**
    * Global entry point that opens/closes stores.
    * @singleton
    */
@@ -77,28 +82,39 @@ namespace GenApi {
   export interface Store {
     config: () => StoreCfg;
     status: () => StoreStatus;
-    blobReader: (basePath: string) => BlobReader;
+
+    /**
+     * An array of a *custom* element type coming back. Each element is marshaled in
+     * turn and the array carries one length companion — which is why an array of
+     * `Uint8Array` is refused (API011): those elements would each need their own.
+     */
+    sources: () => StoreSource[];
+
     /** `int` in both directions: parameter and return. */
     retry: (attempts: int) => int;
-  }
 
-  /**
-   * A cheap accessor object whose methods fold into the parent call chain.
-   * @fold
-   */
-  export interface BlobReader {
-    path: () => string;
-    /** @optional */
+    /**
+     * `@optional` adds a `cok *C.short` out-parameter; Go returns `(T, bool)`.
+     * @optional
+     */
     size: () => bigint;
-    /** @throws */
-    syncBlobsToFs: (path: string) => string;
+
+    /**
+     * `@throws` adds a `cerr **C.char`; Go returns `(T, error)`.
+     * @throws
+     */
+    syncToFs: (path: string) => string;
 
     /**
      * Async: `Promise<T>` and nothing else. This becomes a non-blocking
-     * `BlobReader_Prefetch_Start` returning a future id, plus a
-     * `BlobReader_Prefetch_Await` that produces the bytes — and a
-     * `CompletableFuture<byte[]>` in Java. The Go implementation stays an ordinary
-     * blocking method; the wrapper supplies the goroutine.
+     * `Store_Prefetch_Start` returning a future id, plus a `Store_Prefetch_Await` that
+     * produces the bytes — and a `CompletableFuture<byte[]>` in Java. The Go
+     * implementation stays an ordinary blocking method; the wrapper supplies the
+     * goroutine.
+     *
+     * The payload is bytes rather than a string on purpose: a `Uint8Array` crosses with
+     * its own length, so an embedded NUL survives. A `string` is NUL-terminated and
+     * would be truncated at the first one.
      *
      * @throws
      */

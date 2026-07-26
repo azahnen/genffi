@@ -6,6 +6,7 @@ import type {
   VarType,
 } from "../common/api.ts";
 import { typeToC } from "../common/c.ts";
+import { GENERATED } from "../common/generated.ts";
 import type { Generator } from "../common/index.ts";
 import type { Result } from "../common/io.ts";
 import {
@@ -33,7 +34,7 @@ export const libraryName = (module: string): string =>
  * `System.mapLibraryName("blobstore")` is `libblobstore.dylib`, `libblobstore.so` or
  * `blobstore.dll` depending on the platform, and this produces exactly that.
  */
-const makefile = (lib: string): string => `# Generated — do not edit.
+const makefile = (lib: string): string => `# ${GENERATED}
 #
 # Builds the CGo wrapper as a C shared library. Run from this directory:
 #

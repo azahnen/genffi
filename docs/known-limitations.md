@@ -57,19 +57,17 @@ _internal #46_
 
 ## TypeScript validator target
 
-### The generated `validate.ts` does not run
+### It needs `ajv` on the consumer's side
 
-**Symptom.** The emitted file parses and typechecks, but fails at module resolution or
-at runtime.
+The emitted file is the only generated output with a runtime dependency: `import { Ajv }
+from "ajv"`. genffi does not vendor it, and nothing in the generated tree declares it —
+add it to the consuming project yourself.
 
-**Cause.** Two separate things:
-
-- it imports `{ … } from "../index.ts"`, a barrel genffi never generates
-- it imports `./schema.json` relative to the `ts` output directory, while the `schema`
-  target writes to `schema.basePath`
-
-**Workaround.** Use the JSON Schema directly with your own Ajv setup. The schema itself
-is correct and is the mature part of the model pipeline.
+It **does** run, as of 2026-07-26. Two defects previously stopped it: an import of
+`"../index.ts"`, a barrel genffi never generates, and a hard-coded `./schema.json` that
+the `schema` target writes somewhere else entirely. Both are fixed, and
+`src/js/__tests__/run.test.ts` executes the emitted module in a child `node` on every
+run, so a regression fails the build rather than reaching a consumer.
 
 _internal #47, #52_
 
@@ -178,7 +176,7 @@ that opens and closes many handles grows a slice of nils.
 It currently emits a copy of the Go CGo wrapper rather than real Node bindings. Do not
 use it.
 
-### Most of the generated code is compiled, and one path of it is run
+### Most of the generated code is compiled, and every target but one is run
 
 `go-build.test.ts`, `java-compile.test.ts` and `ffm-compile.test.ts` generate into a
 temporary directory and hand the result to `go build` and `javac`. They skip when the
@@ -189,12 +187,19 @@ toolchain is missing, so `npm test` works without one; CI installs them and sets
 node --run test:compilers   # JAVA_HOME, or a javac on PATH; go; make; cc
 ```
 
-`ffm-build.test.ts` goes further and is the only test that **runs** the boundary: it
-links the CGo wrapper into a real shared library through the emitted `Makefile`, compiles
-the Java binding against it, and executes a program that round-trips every supported
-shape. `clayout.test.ts` separately checks every generated struct layout against `cc`'s
-own `sizeof`, `_Alignof` and `offsetof`.
+Above that, four suites **run** what was generated:
+
+- `ffm-build.test.ts` links the CGo wrapper into a real shared library through the
+  emitted `Makefile`, compiles the Java binding against it, and executes a program that
+  round-trips every supported shape
+- `go-build.test.ts` runs the slice helpers, and — under `-race` — the handle table and
+  the future registry, which are the two pieces of runtime no method signature produces
+- `js/__tests__/run.test.ts` executes the emitted `validate.ts` in a child `node`
+- `clayout.test.ts` checks every generated struct layout against `cc`'s own `sizeof`,
+  `_Alignof` and `offsetof`
 
 What is still verified by reading rather than running: the **C** and **Node** sides. There
-is no test that calls an export from C, and the JS target does not exist. The Go handle
-table, out-parameters and free functions are exercised, but only through the Java binding.
+is no test that calls an export from C, and the JS/N-API target does not exist. The Go
+out-parameters and free functions are exercised, but only through the Java binding, and
+`Future_Poll` / `Future_Free` / `Future_Count` only from Go — no binding calls them,
+because the Java side blocks in `_Await` instead.

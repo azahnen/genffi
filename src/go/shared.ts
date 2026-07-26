@@ -1,4 +1,5 @@
 import type { FunctionType } from "../common/api.ts";
+import { generated } from "../common/generated.ts";
 import type { Generator } from "../common/index.js";
 import { firstLetterUpperCase } from "../common/schema.ts";
 import { go } from "./lang.ts";
@@ -13,12 +14,18 @@ export const getName = (
     : name.toLowerCase();
 };
 
+/**
+ * Every `.go` file genffi writes goes through here, which is what makes the generated
+ * banner uniform across the api, model, cgo and stub targets. `note` is for the one
+ * target that needs to say more than "do not edit" — see `stubs.ts`.
+ */
 export const generateFile = (
   name: string,
   ns: string,
   pkg: string,
   filePrefixes: Record<string, string>,
   generate: Generator,
+  note?: string,
 ) => {
   const dir = pkg.replaceAll(".", "/");
   const file = getName(name, ns, filePrefixes);
@@ -28,7 +35,9 @@ export const generateFile = (
   // original casing and did not resolve (#55). The generator gets the name as declared.
   const code = generate(name, lastElem(pkg));
 
-  return { path: `${dir}/${file}.go`, content: code };
+  // Ahead of `package …`, which is where Go requires it: the line is only recognized
+  // before the first non-comment line of the file.
+  return { path: `${dir}/${file}.go`, content: generated(code, "//", note) };
 };
 
 const lastElem = (path: string) => {

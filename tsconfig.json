@@ -1,6 +1,10 @@
 {
   "extends": "@tsconfig/node22/tsconfig.json",
   "include": ["./src/**/*.ts"],
+  /* A fixture that is *meant* not to typecheck — it is what proves genffi reports TS001
+     instead of generating from a file with unresolved types. Its own test builds a
+     `ts.Program` from the path, so excluding it here costs the test nothing. */
+  "exclude": ["./src/common/__tests__/type-error.fixtures.ts"],
   "compilerOptions": {
     "rootDir": "./src" /* Specify the root folder within your source files. */,
     "outDir": "./build" /* Specify an output folder for all emitted files. */,

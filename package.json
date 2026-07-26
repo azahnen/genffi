@@ -28,6 +28,7 @@
     "example": "npm run build && node ./scripts/example.ts",
     "example:command": "npm run build && node ./scripts/example-command.ts",
     "example:fold": "npm run build && node ./scripts/example-fold.ts",
+    "example:data": "npm run build && node ./scripts/example-data.ts",
     "clean": "rimraf build coverage",
     "type:check": "tsc --noEmit",
     "lint": "oxlint --fix --no-error-on-unmatched-pattern && oxfmt",
@@ -37,7 +38,7 @@
     "test:coverage": "vitest run --coverage",
     "test:compilers": "vitest run src/__tests__/go-build.test.ts src/__tests__/java-compile.test.ts src/__tests__/ffm-compile.test.ts src/__tests__/ffm-build.test.ts src/common/__tests__/clayout.test.ts",
     "snap": "vitest run --update",
-    "spell:check": "cspell \"{README.md,CODE_OF_CONDUCT.md,CONTRIBUTING.md,docs/**/*.md,.github/*.md,src/**/*.ts,examples/*.ts,scripts/*.ts}\"",
+    "spell:check": "cspell \"{README.md,CODE_OF_CONDUCT.md,CONTRIBUTING.md,docs/**/*.md,.github/*.md,src/**/*.ts,examples/*.ts,examples/*.md,scripts/*.ts}\"",
     "cz": "cz",
     "prepare": "lefthook install",
     "semantic-release": "semantic-release"

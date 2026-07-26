@@ -21,6 +21,19 @@ exports[`examples/command-model.ts > should extract the documented shape 1`] = `
 }
 `;
 
+exports[`examples/data-model.ts > should extract the documented shape 1`] = `
+{
+  "enums": [],
+  "interfaces": [],
+  "namespaces": [
+    "Enums",
+    "Consts",
+    "Config",
+  ],
+  "structs": [],
+}
+`;
+
 exports[`examples/fold-model.ts > should extract the documented shape 1`] = `
 {
   "enums": [
@@ -110,15 +123,6 @@ exports[`examples/model.ts > should extract the documented shape 1`] = `
   "interfaces": [
     {
       "functions": [
-        "execute",
-      ],
-      "name": "CommandHandler",
-      "tags": [
-        "singleton",
-      ],
-    },
-    {
-      "functions": [
         "open",
         "close",
       ],
@@ -131,24 +135,15 @@ exports[`examples/model.ts > should extract the documented shape 1`] = `
       "functions": [
         "config",
         "status",
-        "blobReader",
+        "sources",
         "retry",
+        "size optional",
+        "syncToFs throws",
+        "prefetch async throws",
       ],
       "name": "Store",
       "tags": [
         "handle",
-      ],
-    },
-    {
-      "functions": [
-        "path",
-        "size optional",
-        "syncBlobsToFs throws",
-        "prefetch async throws",
-      ],
-      "name": "BlobReader",
-      "tags": [
-        "fold",
       ],
     },
   ],

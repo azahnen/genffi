@@ -14,6 +14,7 @@ import {
   exportsOf,
   type FoldChain,
 } from "../common/exports.ts";
+import { generated } from "../common/generated.ts";
 import type { File, Result } from "../common/io.ts";
 import { needsLength } from "../common/lang.ts";
 import { firstLetterToLowerCase } from "../common/schema.ts";
@@ -50,9 +51,11 @@ const CLEN = "clen$";
 const COK = "cok$";
 const CERR = "cerr$";
 
+// Every file of the binding is genffi's own — there is no consumer-supplied content on
+// this side, unlike the model half's `additionalClasses`.
 const toFile = (name: string, pkg: string, content: string): File => ({
   path: `${pkg.replaceAll(".", "/")}/${name}.java`,
-  content,
+  content: generated(content),
 });
 
 const header = (pkg: string, doc: string, imports: string[] = []): string =>

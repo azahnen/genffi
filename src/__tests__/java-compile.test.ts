@@ -104,6 +104,9 @@ type Case = { name: string; source: string; suffixNs?: string[] };
 const cases: Case[] = [
   { name: "example", source: "examples/model.ts" },
   { name: "command", source: "examples/command-model.ts" },
+  // The model-only example, with the `classSuffixes` its own driver passes — so the
+  // example is checked in the shape a consumer copying it would actually get.
+  { name: "data", source: "examples/data-model.ts", suffixNs: ["Config"] },
   {
     name: "records",
     source: "src/java/__tests__/records.fixtures.ts",
@@ -172,7 +175,9 @@ describe.skipIf(!jdk)(`javac (${jdk?.version})`, () => {
   // `8080` and `8080d` differ by one character and only one of them compiles at all,
   // which is exactly the kind of fix worth checking end to end.
   it("should apply a @default of either type at construction", () => {
-    const { dir, sources } = generate(cases[2]);
+    const { dir, sources } = generate(
+      cases.find((target) => target.name === "records") as Case,
+    );
     const entryPoint = `${pkg.replaceAll(".", "/")}/Main.java`;
 
     write(dir, [{ path: entryPoint, content: main }]);

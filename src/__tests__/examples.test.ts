@@ -12,14 +12,15 @@ import { generateJsonSchema } from "../json-schema/index.ts";
 // resolved against the repo root, which is vitest's root
 const example = (name: string) => `examples/${name}.ts`;
 
-const examples = ["model", "command-model", "fold-model"];
+const examples = ["model", "command-model", "fold-model", "data-model"];
 
 describe.each(examples)("examples/%s.ts", (name) => {
   const source = example(name);
 
   // Both passes run over every example on `npm run example*`, so a file that only one
-  // of them tolerates is a broken example. `fold-model` declares no `GenModel` and
-  // `command-model` declares no `GenApi` structs — neither may throw.
+  // of them tolerates is a broken example. `fold-model` declares no `GenModel`,
+  // `data-model` no `GenApi` at all, and `command-model` no `GenApi` structs — none of
+  // them may throw.
   it("should survive both extraction passes", () => {
     expect(() => generateApi(source)).not.toThrow();
     expect(() => generateJsonSchema("test", source)).not.toThrow();
