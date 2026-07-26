@@ -13,4 +13,6 @@ examples/gen-command/
 # personal lefthook overrides (https://lefthook.dev/configuration/)
 lefthook-local.yml
 
+# working backlog, not part of the published repository — see the header of TODO.md
 TODO.md
+TODO-*.md

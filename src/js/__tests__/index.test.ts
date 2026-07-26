@@ -7,7 +7,7 @@ import { generateJsValidators } from "../index.ts";
 const fixture = "src/js/__tests__/validators.fixtures.ts";
 
 const schema = generateJsonSchema("test", fixture).obj;
-const result = generateJsValidators(schema, "test");
+const result = generateJsValidators(schema, "test", "validate", "../s/x.json");
 const validator = result.files[0];
 
 const parse = (content: string) =>
@@ -41,6 +41,31 @@ describe("generateJsValidators", () => {
         ts.flattenDiagnosticMessageText(diagnostic.messageText, " "),
       ),
     ).toEqual([]);
+  });
+
+  // genffi emits no TypeScript model types, so the `../index.ts` barrel the file used
+  // to import never existed (#47) — and the schema lands wherever the `schema` target
+  // was pointed, not next to the validator (#52). Both imports have to come from the
+  // caller or not at all.
+  it("should import nothing but ajv and the schema it was given", () => {
+    expect(
+      [...validator.content.matchAll(/^import [^"]*from "([^"]*)"/gm)].map(
+        (match) => match[1],
+      ),
+    ).toEqual(["ajv", "../s/x.json"]);
+  });
+
+  // `Command.OpenStore` is a TypeScript type alias, so `data instanceof Command.OpenStore`
+  // has no runtime value on its right-hand side and throws before validating anything
+  // (#48). The dispatch has to go through the declared discriminator instead.
+  it("should dispatch commands on the discriminator, not instanceof", () => {
+    expect(validator.content).not.toMatch(/instanceof/);
+    expect(validator.content).toMatch(
+      /if \(data\.kind === "OpenStore"\) \{validateCommandOpenStore\(data\); return;\}/,
+    );
+    expect(validator.content).toMatch(
+      /if \(data\.kind === "CloseStore"\) \{validateCommandCloseStore\(data\); return;\}/,
+    );
   });
 
   // import *assertions* were replaced by import *attributes*, and the old `assert`

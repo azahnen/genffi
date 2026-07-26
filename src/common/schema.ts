@@ -130,8 +130,19 @@ export const getValue = (
   if (typeof schema === "boolean") {
     return schema ? "true" : "false";
   }
-  if (schema.const) {
-    return `"${scalarValue(schema.const, "const", key)}"`;
+  // `Object.hasOwn`, not truthiness: `isConst` gates the same properties that way, so a
+  // `const: false` / `0` / `""` used to be routed down the const path and then get no
+  // value at all — `const Foo string = ` (#44). Quoting follows `schema.type` exactly as
+  // `getDefault` does, so a numeric or boolean const no longer emits `"42"` into a typed
+  // declaration (#45); a `const` carrying no `type` falls back to the value itself.
+  if (Object.hasOwn(schema, "const")) {
+    const value = scalarValue(schema.const, "const", key);
+    const quoted =
+      schema.type === undefined
+        ? typeof value === "string"
+        : schema.type === "string";
+
+    return quoted ? `"${value}"` : `${value}`;
   }
   if (Object.hasOwn(schema, "hide")) {
     return `null`;

@@ -54,6 +54,27 @@ describe("getValue value narrowing", () => {
     expect(getValue({ const: "OpenStore" })).toBe(`"OpenStore"`);
   });
 
+  // `isConst` routes a property down the const path with `Object.hasOwn`, so a falsy
+  // const has to produce a value here too — it used to fall through to `""` and emit
+  // `const Foo string = ` (#44) — and the quotes have to follow the declared type, or a
+  // typed declaration gets a string literal: `const Port int = "42"` (#45).
+  const cases: [string, object, string][] = [
+    ["a string const", { type: "string", const: "OpenStore" }, `"OpenStore"`],
+    ["a numeric const", { type: "integer", const: 42 }, "42"],
+    ["a zero const", { type: "integer", const: 0 }, "0"],
+    ["a false const", { type: "boolean", const: false }, "false"],
+    ["an empty-string const", { type: "string", const: "" }, `""`],
+    ["an untyped string const", { const: "OpenStore" }, `"OpenStore"`],
+    ["an untyped numeric const", { const: 42 }, "42"],
+    ["no const at all", { type: "string" }, ""],
+  ];
+
+  cases.forEach(([name, schema, expected]) => {
+    it(`should emit ${name}`, () => {
+      expect(getValue(schema, "", false, "cfg")).toBe(expected);
+    });
+  });
+
   const rejected: [string, object][] = [
     ["an object const", { const: { a: 1 } }],
     ["an array const", { const: ["a", "b"] }],

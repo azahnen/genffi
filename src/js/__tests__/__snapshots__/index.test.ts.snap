@@ -3,8 +3,7 @@
 exports[`generateJsValidators > should emit both the per-type validators and the Command dispatcher 1`] = `
 "
 import { Ajv, ValidateFunction } from "ajv";
-import schema from "./schema.json" with { type: "json" };
-import { Enums, Config, Command } from "../index.ts";
+import schema from "../s/x.json" with { type: "json" };
 
 const ajv = new Ajv();
 ajv.addSchema(schema);
@@ -77,11 +76,11 @@ export const validateCommandOpenStore = (data: any) => validate(validators['Comm
               
 export const validateCommandCloseStore = (data: any) => validate(validators['Command/CloseStore'], data, 'Command.CloseStore');
               
-export const validateCommand = (data: Command.Base) => {
+export const validateCommand = (data: { kind: string }) => {
             
-  if (data instanceof Command.OpenStore) {validateCommandOpenStore(data); return;}
+  if (data.kind === "OpenStore") {validateCommandOpenStore(data); return;}
               
-  if (data instanceof Command.CloseStore) {validateCommandCloseStore(data); return;}
+  if (data.kind === "CloseStore") {validateCommandCloseStore(data); return;}
               
   throw new Error("invalid Command");
 };

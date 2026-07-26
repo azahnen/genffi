@@ -1,3 +1,5 @@
+import { relative, sep } from "node:path";
+
 import { analyzeSource } from "./common/api.js";
 import { type Result, write } from "./common/io.js";
 import { constsNs, enumsNs } from "./common/schema.js";
@@ -92,6 +94,24 @@ export type GenerateResult = {
   diagnostics: Diagnostic[];
 };
 
+/**
+ * Where the emitted `validate.ts` has to look for `schema.json`. The two targets write
+ * to independent `basePath`s, and the validator used to hard-code `./schema.json` — its
+ * own directory, which is where the schema lands in none of the examples (#52). Only
+ * `generate()` sees both paths, so only it can resolve them against each other. Posix
+ * separators: this is a module specifier, not a filesystem path.
+ */
+const schemaImportFrom = (tsBase: string, schemaBase?: string): string => {
+  if (schemaBase === undefined) {
+    return "./schema.json";
+  }
+
+  const rel = relative(tsBase, schemaBase).split(sep).join("/");
+  const dir = rel === "" ? "." : rel.startsWith(".") ? rel : `./${rel}`;
+
+  return `${dir}/schema.json`;
+};
+
 export const generate = (cfg: Cfg): GenerateResult => {
   const { source, verbose, schema: schemaCfg, java, go, ts, strict } = cfg;
   const diagnostics: Diagnostic[] = [];
@@ -143,6 +163,8 @@ export const generate = (cfg: Cfg): GenerateResult => {
     const code: Result = generateJsValidators(
       schema.obj,
       ts.label || "Typescript code",
+      undefined,
+      schemaImportFrom(ts.basePath, schemaCfg?.basePath),
     );
 
     write(code, ts.basePath, verbose);

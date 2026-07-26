@@ -5,6 +5,7 @@ export type BasicType =
   | "boolean"
   | "number"
   | "bigint"
+  | "int"
   | "string"
   | "Uint8Array"
   | "void";
@@ -13,10 +14,29 @@ export const basicTypes: BasicType[] = [
   "boolean",
   "number",
   "bigint",
+  "int",
   "string",
   "Uint8Array",
   "void",
 ];
+
+/**
+ * Basic types that exist only as a *marker alias* the consumer declares, because
+ * TypeScript has no syntax of its own for them. `number` is the only numeric type in
+ * the language, so a 32-bit integer needs a name genffi can recognize (#8).
+ *
+ * The alias has to be **branded** — `number & { readonly __int: unique symbol }` — and
+ * the brand is what makes it work: `tc.typeToString` resolves a plain `type int =
+ * number` straight back to `number`, so an unbranded alias is invisible to the
+ * extractor and would silently degrade to `float64`. An intersection carries an
+ * `aliasSymbol`, so it prints under its own name in every position — struct property,
+ * array element, parameter and return type alike, which is what made a JSDoc tag
+ * unnecessary.
+ */
+export const markerTypes: BasicType[] = ["int"];
+
+/** A declared marker alias, and whether its brand survived type printing. */
+export type MarkerType = { name: string; branded: boolean; loc?: Loc };
 
 // `tc.typeToString` prints a type's arguments, and since the TypeScript 5.7 libs
 // `Uint8Array` is generic — it prints as `Uint8Array<ArrayBufferLike>`. That name is
@@ -37,7 +57,12 @@ const basicTypeArguments = new RegExp(
 export const normalizeTypeName = (type: string): string =>
   type.replaceAll(basicTypeArguments, "$1");
 
-export type BasicArrayType = "boolean[]" | "number[]" | "bigint[]" | "string[]";
+export type BasicArrayType =
+  | "boolean[]"
+  | "number[]"
+  | "bigint[]"
+  | "int[]"
+  | "string[]";
 
 export type CustomType = Capitalize<string>;
 
@@ -82,6 +107,8 @@ export type ApiType = {
   interfaces: InterfaceType[];
   structs: StructType[];
   enums: StructType[];
+  /** Marker aliases the source declares — see `markerTypes`. */
+  markers?: MarkerType[];
 };
 
 export const generateApi = (source: string): ApiType =>
@@ -126,6 +153,7 @@ const analyze = (program: ts.Program): ApiType => {
   const interfaces: InterfaceType[] = [];
   const structs: StructType[] = [];
   const enums: StructType[] = [];
+  const markers: MarkerType[] = [];
 
   const locOf = (node: ts.Node): Loc => {
     const file = node.getSourceFile();
@@ -184,7 +212,23 @@ const analyze = (program: ts.Program): ApiType => {
       const fullyQualifiedName = tc.getFullyQualifiedName(symbol);
       const typeName = fullyQualifiedName.replace(/".*"\./, "");
       const name = typeName;
-      if (name.startsWith("Ts2xApi.")) {
+
+      const local = name.replace("Ts2xApi.", "");
+
+      // A marker alias is a *type*, not a struct: `int` resolves to `number` plus a
+      // phantom brand property, so emitting it would produce a bogus struct named
+      // `int` whose fields are `Number`'s methods. Record whether the brand took —
+      // an unbranded alias prints as `number` and is otherwise undetectable (#8).
+      if (
+        name.startsWith("Ts2xApi.") &&
+        markerTypes.includes(local as BasicType)
+      ) {
+        markers.push({
+          name: local,
+          branded: tc.typeToString(nodeType) === local,
+          loc: locOf(node),
+        });
+      } else if (name.startsWith("Ts2xApi.")) {
         const props = nodeType
           .getProperties()
           .map((prop) => {
@@ -259,6 +303,7 @@ const analyze = (program: ts.Program): ApiType => {
       properties: s.properties.map(resolve),
     })),
     enums,
+    ...(markers.length > 0 ? { markers } : {}),
   };
 };
 

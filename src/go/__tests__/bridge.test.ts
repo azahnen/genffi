@@ -73,11 +73,13 @@ describe("@throws and @optional out-parameters", () => {
     );
   });
 
-  // Only ever written on success. The C caller must zero it beforehand — genffi never
-  // writes 0, which is why the README's "written back as 0/1" is wrong.
-  it("should write *cok only on success, never zero it", () => {
-    expect(bodyOf("ReadOnlyBlob_Size")).toContain("if ok { *cok = 1 }");
-    expect(code).not.toContain("*cok = 0");
+  // Both branches. Writing only the `1` made an absent value indistinguishable from a
+  // caller variable that happened to be non-zero, so the contract had to require
+  // zero-initialization (#51) — this is what removed the requirement.
+  it("should write *cok on both branches", () => {
+    expect(bodyOf("ReadOnlyBlob_Size")).toContain(
+      "if ok { *cok = 1 } else { *cok = 0 }",
+    );
   });
 
   it("should write *cerr only when the error is non-nil", () => {

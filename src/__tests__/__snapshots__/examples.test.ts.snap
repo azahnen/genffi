@@ -132,6 +132,7 @@ exports[`examples/model.ts > should extract the documented shape 1`] = `
         "config",
         "status",
         "blobReader",
+        "retry",
       ],
       "name": "Store",
       "tags": [

@@ -25,19 +25,6 @@ no generics. Run with [`strict`](validation.md) and these become `API002`, `API0
 
 _internal #17_
 
-### `Ts2xApi` cannot express a 32-bit integer
-
-**Symptom.** An `int` field has to be `bigint` (`int64`) or `number` (`float64`).
-
-**Cause.** There is no DSL for it on the API side. The model side has one —
-`@TJS-type integer` — but that keyword is read from JSDoc on a _property_, and the API
-extractor only sees function-level doc tags, so an individual parameter has nowhere to
-put it.
-
-**Workaround.** Declare `bigint` and narrow on the far side.
-
-_internal #8_
-
 ---
 
 ## Marshaling
@@ -55,19 +42,6 @@ emitted form would truncate at the first null byte, so it is refused instead.
 concatenate them into one `Uint8Array`.
 
 _internal #43_
-
-### A falsy or non-string `const` breaks the generated code
-
-**Symptom.** A `const: false`, `const: 0` or `const: ""` emits an empty right-hand side;
-a numeric or boolean const emits a quoted string into a typed declaration
-(`const Port int = "42"`).
-
-**Cause.** The const reader tests for truthiness rather than presence, and quotes
-unconditionally. `@default` gets both right.
-
-**Workaround.** Use `@default` where you can, or keep consts to non-empty strings.
-
-_internal #44, #45_
 
 ### Object and array defaults are rejected
 
@@ -88,19 +62,16 @@ _internal #46_
 **Symptom.** The emitted file parses and typechecks, but fails at module resolution or
 at runtime.
 
-**Cause.** Three separate things:
+**Cause.** Two separate things:
 
 - it imports `{ … } from "../index.ts"`, a barrel genffi never generates
-- the `validateCommand` dispatcher branches with `instanceof` against those names, but
-  the command types are TypeScript _type aliases_ with no runtime value. It should
-  switch on the discriminator property, which the schema already carries.
 - it imports `./schema.json` relative to the `ts` output directory, while the `schema`
   target writes to `schema.basePath`
 
 **Workaround.** Use the JSON Schema directly with your own Ajv setup. The schema itself
 is correct and is the mature part of the model pipeline.
 
-_internal #47, #48, #52_
+_internal #47, #52_
 
 ### `Consts` and `Enums` are not excluded from the validators
 
@@ -127,18 +98,6 @@ _internal #18_
 ---
 
 ## Ownership and lifetime
-
-### `*cok` is never zeroed
-
-**Symptom.** An `@optional` return reads as present when it was absent.
-
-**Cause.** genffi emits `if ok { *cok = 1 }` and never writes `0`, though the README
-described it as "written back as 0/1".
-
-**Workaround.** Zero the variable before every call. Documented in
-[memory-ownership](memory-ownership.md).
-
-_internal #51_
 
 ### Handle slots are never reused
 

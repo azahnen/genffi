@@ -82,6 +82,7 @@ instead of silently applied.
 | ------------ | ----------- | ------------------ |
 | `boolean`    | `bool`      | `C.short`          |
 | `number`     | `float64`   | `C.double`         |
+| `int`        | `int32`     | `C.int`            |
 | `bigint`     | `int64`     | `C.longlong`       |
 | `string`     | `string`    | `*C.char`          |
 | `Uint8Array` | `[]byte`    | `*C.char` + length |
@@ -90,14 +91,39 @@ instead of silently applied.
 
 `void` is a **return type only**; as a parameter it is an error **(API008)**.
 
-There is **no 32-bit integer**. `number` is `float64` and `bigint` is `int64`, with
-nothing in between, so a value that must round-trip as an `int` has to be declared
-`bigint` and narrowed on the far side. (`Ts2xModel` _can_ express one, via
-`@TJS-type integer` — the two pipelines differ here. See
-[known-limitations](known-limitations.md).)
+The choice between the three numeric types is a **width contract, not a style choice**:
+a file size or timestamp declared `number` silently becomes a `double`.
 
-`bigint` versus `number` is therefore a **width contract, not a style choice**: a file
-size or timestamp declared `number` silently becomes a `double`.
+### `int` is a marker alias you declare **(API012)**
+
+TypeScript has one numeric type, so there is no built-in spelling for a 32-bit integer.
+genffi recognizes one by name, and it **MUST** be declared inside `Ts2xApi` exactly like
+this:
+
+```ts
+export type int = number & { readonly __int: unique symbol };
+```
+
+The brand is not decoration. `tc.typeToString` resolves a plain `type int = number`
+straight back to `number`, so an unbranded alias never reaches the extractor and every
+use of it silently becomes a `float64`. An intersection carries an alias symbol and
+therefore prints under its own name — which is why `int` works in _every_ position, the
+parameter included, with no JSDoc tag anywhere:
+
+```ts
+export type Reading = { count: int };
+
+export interface Counters {
+  bump: (by: int) => int;
+  window: (samples: int[]) => int[];
+}
+```
+
+Declaring it unbranded is reported **(API012)** rather than left to degrade quietly. You
+need the alias only in files that use it, and only once per file.
+
+> `Enforced by:` `src/common/api.ts` (`markerTypes`), `src/common/validate.ts` ·
+> `src/go/__tests__/int.test.ts`, `src/__tests__/go-build.test.ts`
 
 ### Length-carrying types
 

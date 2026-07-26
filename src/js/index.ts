@@ -1,16 +1,22 @@
-import type { Definition } from "typescript-json-schema";
+import type { Definition, DefinitionOrBoolean } from "typescript-json-schema";
 
 import {
   validationKeywordsBoolean,
   validationKeywordsString,
 } from "../json-schema/index.js";
 
+/**
+ * @param schemaImport module specifier the emitted file reads `schema.json` from,
+ *   relative to its own directory. `generate()` derives it from the two `basePath`s,
+ *   which is the only place that knows where the schema target actually wrote (#52).
+ */
 export const generateJsValidators = (
   schema: Definition,
   name: string,
   fileName: string = "validate",
+  schemaImport: string = "./schema.json",
 ) => {
-  const code = generateValidators(schema);
+  const code = generateValidators(schema, schemaImport);
 
   return {
     name,
@@ -18,13 +24,57 @@ export const generateJsValidators = (
   };
 };
 
-const generateValidators = (schema: Definition) => {
+/**
+ * The literal a concrete command is recognized by: the `const` its discriminator
+ * property carries, falling back to the type's own name when the model declares the
+ * property without pinning it — which is what the type name means anyway.
+ */
+const discriminatorValue = (
+  def: DefinitionOrBoolean,
+  discriminator: string,
+  key: string,
+): string => {
+  const prop =
+    typeof def === "object" ? def.properties?.[discriminator] : undefined;
+  const value =
+    typeof prop === "object" && prop !== null ? prop.const : undefined;
+
+  return JSON.stringify(
+    typeof value === "string" ||
+      typeof value === "number" ||
+      typeof value === "boolean"
+      ? value
+      : key,
+  );
+};
+
+/** The TypeScript spelling of the discriminator, for the dispatcher's parameter. */
+const discriminatorType = (
+  base: DefinitionOrBoolean | undefined,
+  discriminator: string,
+): string => {
+  const prop =
+    typeof base === "object" ? base?.properties?.[discriminator] : undefined;
+  const type =
+    typeof prop === "object" && prop !== null ? prop.type : undefined;
+
+  return type === "number" || type === "integer"
+    ? "number"
+    : type === "boolean"
+      ? "boolean"
+      : "string";
+};
+
+const generateValidators = (schema: Definition, schemaImport: string) => {
   const definitions = schema.definitions || {};
 
+  // No `import { … } from "../index.ts"`: genffi emits no TypeScript model types, so
+  // that barrel never existed and the import only ever made the file unresolvable
+  // (#47). Nothing needs it — the validators take `any`, and the dispatcher's parameter
+  // is described structurally below.
   let code = `
 import { Ajv, ValidateFunction } from "ajv";
-import schema from "./schema.json" with { type: "json" };
-import { ${Object.keys(definitions).join(", ")} } from "../index.ts";
+import schema from "${schemaImport}" with { type: "json" };
 
 const ajv = new Ajv();
 ajv.addSchema(schema);
@@ -106,15 +156,28 @@ export const validate${ns}${key} = (data: any) => validate(validators['${ns}/${k
     if (ns !== "Command") {
       continue;
     }
+
+    // The command types are TypeScript *type aliases* — `export type OpenStore = {…}` —
+    // so there is no runtime value to put on the right of `instanceof`, and the emitted
+    // dispatcher threw before it validated anything (#48). Dispatch on the discriminator
+    // the model already declares instead; `validateModel` reports a `Command.Base`
+    // without one (MDL005), so the dispatcher is simply not emitted in that case.
+    const discriminator = (entries as { Base?: { discriminator?: unknown } })
+      .Base?.discriminator;
+
+    if (typeof discriminator !== "string") {
+      continue;
+    }
+
     code += `
-export const validate${ns} = (data: ${ns}.Base) => {
+export const validate${ns} = (data: { ${discriminator}: ${discriminatorType((entries as { Base?: DefinitionOrBoolean }).Base, discriminator)} }) => {
             `;
-    for (const [key, _def] of Object.entries(entries)) {
+    for (const [key, def] of Object.entries(entries)) {
       if (key === "Base") {
         continue;
       }
       code += `
-  if (data instanceof ${ns}.${key}) {validate${ns}${key}(data); return;}
+  if (data.${discriminator} === ${discriminatorValue(def, discriminator, key)}) {validate${ns}${key}(data); return;}
               `;
     }
 

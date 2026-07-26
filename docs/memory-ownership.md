@@ -85,7 +85,7 @@ then `cok`, then `cerr`.
 | Parameter        | Who owns it                                                       | What you must do                                                                                                                                |
 | ---------------- | ----------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
 | `clen *C.size_t` | you                                                               | Read it to size the returned buffer. **Do not `strlen`** — the payload may contain null bytes; that is the whole point of the length companion. |
-| `cok *C.short`   | you                                                               | **Zero it before the call.** The library writes `1` on success and _never_ writes `0`, so a stale non-zero value reads as "present".            |
+| `cok *C.short`   | you                                                               | Read it after the call: `1` if the optional value is present, `0` if it is absent. Both branches are written, so it needs no initialization.    |
 | `cerr **C.char`  | you own the pointer; the **string it points at is yours to free** | After the call, if it is non-NULL the call failed: read the message, then `FreeString` it.                                                      |
 
 An inbound length-carrying parameter takes its own `<name>_length C.size_t` immediately
@@ -145,9 +145,9 @@ char *path = BlobReader_Path(store, "/data");
 puts(path);
 FreeString(path);
 
-// optional + length-carrying: zero cok, read clen, free the buffer
+// optional + length-carrying: read ok and clen, free the buffer
 size_t len = 0;
-short  ok  = 0;                       // MUST be zeroed
+short  ok;                            // written on both branches
 char  *blob = ReadOnlyBlob_Get(store, "/data", "a.bin", &len, &ok);
 if (ok) {
     fwrite(blob, 1, len, stdout);     // len, never strlen

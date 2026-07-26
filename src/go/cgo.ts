@@ -187,6 +187,10 @@ func GoElemInt64(fromC *C.longlong) int64 { return int64(*fromC) }
 
 func CElemInt64(fromGo int64) C.longlong { return C.longlong(fromGo) }
 
+func GoElemInt32(fromC *C.int) int32 { return int32(*fromC) }
+
+func CElemInt32(fromGo int32) C.int { return C.int(fromGo) }
+
 func GoElemBool(fromC *C.short) bool { return *fromC == 1 }
 
 func CElemBool(fromGo bool) C.short { return CBool(fromGo) }
@@ -240,7 +244,12 @@ export const structMapper = (i: StructType): string => {
   const propsGo = i.properties.map(propFromC).join(",\n  ");
   const propsC = i.properties
     .flatMap((p) => {
-      const prop = p.enum ? propFromGo(p) : propFromGoPointer(p);
+      // Every field crosses by value: `propToC` declares a custom-typed field as
+      // `Source typ;` (no `toCustom` in the C mapping) and `typeMapperCgo.toCustom`
+      // renders it `C.Source`, while `C<Type>` returns a `C.Type`. Taking the address
+      // of that conversion — `&CSource(fromGo.Typ)` — was both a type mismatch and not
+      // valid Go, since `&f(x)` is never addressable (#12).
+      const prop = propFromGo(p);
       return needsLength(p.type) ? [prop, propLengthFromGo(p)] : [prop];
     })
     .join(",\n  ");
@@ -440,7 +449,10 @@ const cgoToGoBridge: BridgeMapping = {
     returnsNew.push(`${vars.join(", ")} := ${handle}`);
 
     if (f.returnOptional) {
-      returnsNew.push(`if ok { *cok = 1 }`);
+      // Both branches: writing only the `1` made an absent value indistinguishable
+      // from a caller variable that happened to be non-zero, so the contract had to
+      // require zero-initialization (#51). It does not any more.
+      returnsNew.push(`if ok { *cok = 1 } else { *cok = 0 }`);
     }
     if (f.throws) {
       returnsNew.push(`if err != nil { *cerr = C.CString(err.Error()) }`);

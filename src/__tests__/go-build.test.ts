@@ -92,6 +92,8 @@ const cases: Case[] = [
   { name: "example", source: "examples/model.ts", model: true },
   { name: "fold", source: "examples/fold-model.ts" },
   { name: "arrays", source: "src/go/__tests__/arrays.fixtures.ts" },
+  { name: "nested", source: "src/go/__tests__/nested.fixtures.ts" },
+  { name: "int", source: "src/go/__tests__/int.fixtures.ts" },
 ];
 
 const build = ({ name, source, model }: Case) => {

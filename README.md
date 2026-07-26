@@ -99,14 +99,14 @@ compile.
 
 ### Method annotations
 
-| Tag         | Effect on the generated C ABI                                                                                            |
-| ----------- | ------------------------------------------------------------------------------------------------------------------------ |
-| `@throws`   | Adds a `cerr **C.char` out-parameter; a non-nil Go `error` is written back as a C string the caller owns.                |
-| `@optional` | Adds a `cok *C.short` out-parameter, written back as `1` when present — **never** `0`, so the caller must zero it first. |
+| Tag         | Effect on the generated C ABI                                                                                 |
+| ----------- | ------------------------------------------------------------------------------------------------------------- |
+| `@throws`   | Adds a `cerr **C.char` out-parameter; a non-nil Go `error` is written back as a C string the caller owns.     |
+| `@optional` | Adds a `cok *C.short` out-parameter, written back as `1` when the value is present and `0` when it is absent. |
 
 ### Supported types
 
-Basic: `boolean`, `number`, `bigint`, `string`, `Uint8Array`, `void`.
+Basic: `boolean`, `number`, `int`, `bigint`, `string`, `Uint8Array`, `void`.
 Arrays of the basic types (`string[]`, `number[]`, …) except `Uint8Array[]`, whose
 elements would each need their own length. Custom (capitalized) types referencing other
 model/API structs and enums.
@@ -117,10 +117,16 @@ Type mapping (API path):
 | ------------ | --------- | -------------------------------- |
 | `boolean`    | `bool`    | `C.short`                        |
 | `number`     | `float64` | `C.double`                       |
+| `int`        | `int32`   | `C.int`                          |
 | `bigint`     | `int64`   | `C.longlong`                     |
 | `string`     | `string`  | `*C.char`                        |
 | `Uint8Array` | `[]byte`  | `*C.char`                        |
 | `T[]`        | `[]T`     | `*T` (+ a `<name>_length` field) |
+
+> `int` has no TypeScript spelling of its own — declare the branded marker alias
+> `export type int = number & { readonly __int: unique symbol };` inside `Ts2xApi` once
+> per file. The brand is required: a plain `type int = number` resolves back to `number`
+> and is reported as **API012**.
 
 > Binary payloads are length-safe: `Uint8Array` and `T[]` carry an explicit length
 > across the boundary rather than relying on `strlen`, so values containing null bytes

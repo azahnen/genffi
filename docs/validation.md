@@ -62,6 +62,7 @@ all four at once.
 | `CFG006` | `java` has no `pkg`.                                                                                                                             |
 | `CFG007` | `go` has no `module`.                                                                                                                            |
 | `CFG008` | `go.cgo` or `go.impl` without `go.api`. Both are only read when `api` is set, so today this configuration silently generates nothing for either. |
+| `CFG009` | `ts` without `schema`. The generated validators import the emitted `schema.json` at runtime, and nothing else writes it.                         |
 
 `go.pkg: ""` is **valid** — it means "no package prefix" and is what the real
 downstream consumer uses. It is never reported.
@@ -92,6 +93,7 @@ on.
 | `API009`  | A parameter named after an identifier the wrapper introduces.                                                                                                           | [§7](api-contract.md#7-reserved-names)                                                            |
 | `API010`  | Two methods exporting the same `<Interface>_<Method>` C symbol.                                                                                                         | [§7](api-contract.md#7-reserved-names)                                                            |
 | `API011`  | An array of `Uint8Array`. Every array carries one length for the whole array, and these elements each need their own.                                                   | [§3](api-contract.md#length-carrying-types)                                                       |
+| `API012`  | An `int` alias declared without its brand. It resolves back to `number`, so every use of it degrades to `float64` with nothing to detect it.                            | [§3](api-contract.md#int-is-a-marker-alias-you-declare-api012)                                    |
 | `HDL001`  | A `@handle` interface no method returns, so no handle can be created.                                                                                                   | [§4](api-contract.md#handle)                                                                      |
 | `FOLD001` | A `@fold` type produced by two methods. Only one chain is recorded; the other path does not exist at the C boundary. Most often caused by `extends` on a fold producer. | [§5 R3/R4](api-contract.md#5-fold-rules)                                                          |
 | `FOLD002` | A `@fold` interface no method returns.                                                                                                                                  | [§5](api-contract.md#5-fold-rules)                                                                |
@@ -109,6 +111,7 @@ Model rules only run when a model-consuming target (`schema`, `ts`, `java`,
 | `MDL002` | A type declared directly under `Ts2xModel` rather than one namespace deep. It reaches the schema but generates no Java record and no Go struct. | [§1](model-contract.md#the-depth-rule-must-mdl002) |
 | `MDL003` | A type in a namespace whose `Base` declares `@discriminator`, but which has no such property.                                                   | [§3](model-contract.md#3-polymorphism)             |
 | `MDL004` | A `Command` namespace with no `Base` type, so the `validateCommand` dispatcher is silently omitted.                                             | [§4](model-contract.md#4-the-command-convention)   |
+| `MDL005` | A `Command.Base` not annotated `@discriminator`, so the dispatcher has no property to branch on and is silently omitted.                        | [§4](model-contract.md#4-the-command-convention)   |
 
 A `ts` target with **no** `Command` namespace is the ordinary case — validators are
 generated per model type and the dispatcher simply does not apply. That is not

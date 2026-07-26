@@ -8,6 +8,7 @@ const typeMapperGo: TypeMapper = {
   boolean: "bool",
   number: "float64",
   bigint: "int64",
+  int: "int32",
   string: "string",
   Uint8Array: "[]byte",
   void: "",
@@ -25,6 +26,7 @@ const elementNames: Record<string, string> = {
   boolean: "ElemBool",
   number: "ElemFloat64",
   bigint: "ElemInt64",
+  int: "ElemInt32",
   string: "ElemString",
 };
 
@@ -35,6 +37,7 @@ const valueMapperGo: ValueMapper = {
   boolean: (value) => `bool(${value} == 1)`,
   number: (value) => `float64(${value})`,
   bigint: (value) => `int64(${value})`,
+  int: (value) => `int32(${value})`,
   string: (value) => `C.GoString(${value})`,
   Uint8Array: (value) =>
     `C.GoBytes(unsafe.Pointer(${value}), C.int(${value}_length))`,
@@ -50,6 +53,7 @@ const typeMapperCgo: TypeMapper = {
   boolean: "C.short",
   number: "C.double",
   bigint: "C.longlong",
+  int: "C.int",
   string: "*C.char",
   Uint8Array: "*C.char",
   void: "",
@@ -61,6 +65,7 @@ const valueMapperCgo: ValueMapper = {
   boolean: (value) => `CBool(${value})`,
   number: (value) => `C.double(${value})`,
   bigint: (value) => `C.longlong(${value})`,
+  int: (value) => `C.int(${value})`,
   string: (value) => `C.CString(${value})`,
   Uint8Array: (value) => `(*C.char)(C.CBytes(${value}))`,
   void: (value) => value,

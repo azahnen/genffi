@@ -136,7 +136,7 @@ return CBool(folded.Exists())
 	func ReadOnlyBlob_Size(handle int64, basePath *C.char, path *C.char, cok *C.short) C.longlong {
 		folded := store_handles[handle].BlobReader(C.GoString(basePath)).ReadOnlyBlob(C.GoString(path))
 result, ok := folded.Size()
-  if ok { *cok = 1 }
+  if ok { *cok = 1 } else { *cok = 0 }
   return C.longlong(result)
 	}
 
@@ -206,8 +206,8 @@ func GoStoreSource(fromC *C.StoreSource) api.StoreSource {
 func CStoreSource(fromGo api.StoreSource) C.StoreSource {
 	return C.StoreSource{
 		src: C.CString(fromGo.Src),
-  typ: &CSourceType(fromGo.Typ),
-  content: &CContentType(fromGo.Content),
+  typ: CSourceType(fromGo.Typ),
+  content: CContentType(fromGo.Content),
 	}
 }
 	
@@ -311,6 +311,10 @@ func CElemFloat64(fromGo float64) C.double { return C.double(fromGo) }
 func GoElemInt64(fromC *C.longlong) int64 { return int64(*fromC) }
 
 func CElemInt64(fromGo int64) C.longlong { return C.longlong(fromGo) }
+
+func GoElemInt32(fromC *C.int) int32 { return int32(*fromC) }
+
+func CElemInt32(fromGo int32) C.int { return C.int(fromGo) }
 
 func GoElemBool(fromC *C.short) bool { return *fromC == 1 }
 
@@ -444,6 +448,10 @@ func CElemFloat64(fromGo float64) C.double { return C.double(fromGo) }
 func GoElemInt64(fromC *C.longlong) int64 { return int64(*fromC) }
 
 func CElemInt64(fromGo int64) C.longlong { return C.longlong(fromGo) }
+
+func GoElemInt32(fromC *C.int) int32 { return int32(*fromC) }
+
+func CElemInt32(fromGo int32) C.int { return C.int(fromGo) }
 
 func GoElemBool(fromC *C.short) bool { return *fromC == 1 }
 

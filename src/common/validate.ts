@@ -96,6 +96,18 @@ export const validateCfg = (cfg: Cfg): Diagnostic[] => {
     }
   }
 
+  // The emitted `validate.ts` reads the schema at runtime — `import schema from
+  // "…/schema.json"`, resolved against wherever the `schema` target wrote. Without that
+  // target nothing writes it, so the validator cannot resolve and the whole `ts` output
+  // is inert.
+  if (tsCfg && !schema) {
+    diagnostics.push({
+      code: "CFG009",
+      message:
+        "`ts` requires `schema` — the generated validators import the emitted `schema.json` at runtime, and nothing else writes it.",
+    });
+  }
+
   if (java && !java.pkg) {
     diagnostics.push({
       code: "CFG006",
@@ -187,7 +199,21 @@ const basic = new Set<string>(basicTypes);
 
 export const validateApi = (api: ApiType, cfg: Cfg): Diagnostic[] => {
   const diagnostics: Diagnostic[] = [];
-  const { interfaces, structs, enums } = api;
+  const { interfaces, structs, enums, markers } = api;
+
+  // Checked before anything else, and regardless of whether there are interfaces: an
+  // unbranded marker is not an error anywhere downstream, it just quietly stops being a
+  // marker. `tc.typeToString` resolves `type int = number` back to `number`, so every
+  // use degrades to `float64` and nothing else in the pipeline can tell.
+  for (const marker of markers ?? []) {
+    if (!marker.branded) {
+      diagnostics.push({
+        code: "API012",
+        message: `\`Ts2xApi.${marker.name}\` is declared as a plain alias, so it resolves back to \`number\` and every use of it silently becomes \`float64\`. Brand it: \`export type ${marker.name} = number & { readonly __${marker.name}: unique symbol };\`.`,
+        ...at(marker.loc),
+      });
+    }
+  }
 
   if (interfaces.length === 0) {
     if (cfg.go?.api) {
@@ -566,6 +592,20 @@ export const validateModel = (
           .map((k) => `\`${k}\``)
           .join(", ") || "nothing"
       }.`,
+    });
+  }
+
+  // The dispatcher branches on the discriminator property (it cannot use `instanceof`:
+  // the command types are type aliases with no runtime value — see #48), so without one
+  // there is nothing to branch on and `validateCommand` is not emitted at all.
+  if (
+    cfg.ts &&
+    definitions.Command?.Base &&
+    !definitions.Command.Base.discriminator
+  ) {
+    diagnostics.push({
+      code: "MDL005",
+      message: `\`Ts2xModel.Command.Base\` is not annotated \`@discriminator <prop>\` — the \`validateCommand\` dispatcher tells the commands apart by that property, so it will be silently omitted. Annotate \`Base\` with the property every command carries, e.g. \`@discriminator kind\`.`,
     });
   }
 

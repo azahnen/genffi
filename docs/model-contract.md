@@ -137,12 +137,14 @@ only for a namespace named **exactly `Command`** holding a base type named **exa
 `Base`**. Both names are hard-coded. Rename either and the dispatcher is silently
 omitted — the rest of the validators are still generated **(MDL004)**.
 
-Three things currently stand between the emitted `validate.ts` and actually running it.
+`Base` **MUST** be annotated `@discriminator <prop>`: the dispatcher tells the commands
+apart by comparing that property against each type's `const`, so without one it has
+nothing to branch on and is likewise omitted **(MDL005)**.
+
+Two things currently stand between the emitted `validate.ts` and actually running it.
 They are limitations of the target, not of your model:
 
 - it imports `{ … } from "../index.ts"`, a barrel genffi never generates
-- the dispatcher branches with `instanceof` against those imported names, but the
-  command types are TypeScript _type aliases_ with no runtime value
 - it imports `./schema.json` relative to the `ts` output directory, while the `schema`
   target writes wherever `schema.basePath` points
 

@@ -117,6 +117,22 @@ Output goes to `<basePath>/<pkg as directories>/<Type>.java`.
 
 ---
 
+## `ts`
+
+`GenCfg` only — `basePath` and `label`. One `validate.ts` is written to `basePath`.
+
+**`ts` requires `schema` (CFG009).** The emitted validators read the schema at runtime,
+so the schema target has to write it. The import specifier is computed from the two
+`basePath`s, which means the directories may sit anywhere relative to each other:
+
+| `schema.basePath` | `ts.basePath` | emitted import            |
+| ----------------- | ------------- | ------------------------- |
+| `gen/schema`      | `gen/ts`      | `"../schema/schema.json"` |
+| `gen`             | `gen`         | `"./schema.json"`         |
+| `gen/ts/schema`   | `gen/ts`      | `"./schema/schema.json"`  |
+
+---
+
 ## Writing
 
 Files are written **only when their content changes**, so a re-run that produces
@@ -134,7 +150,3 @@ writing starts.
   plain `GoPkgCfg`; the `cgo` / `cgoPkg` fields on `GoApiCfg` are vestigial. Do not
   treat it as part of the API.
 - `go.filePrefixes` is required by the type but inert unless `go.model` is set.
-- The generated `validate.ts` imports `./schema.json` relative to the `ts` output
-  directory, while the `schema` target writes to `schema.basePath`. Unless the two
-  happen to coincide, the import dangles. See
-  [known-limitations](known-limitations.md).

@@ -15,6 +15,15 @@
 // ---------------------------------------------------------------------------
 
 namespace Ts2xApi {
+  /**
+   * A 32-bit integer. TypeScript has only `number`, so genffi recognizes this alias by
+   * name — but only when it is *branded* like this: a plain `type int = number`
+   * resolves straight back to `number` and every use of it would silently become a
+   * `float64`. Declare it once per API file; generation reports **API012** if the brand
+   * is missing.
+   */
+  export type int = number & { readonly __int: unique symbol };
+
   export enum SourceType {
     FS = "FS",
     GIT = "GIT",
@@ -40,6 +49,8 @@ namespace Ts2xApi {
   export type StoreStatus = {
     ready: boolean;
     progress: number;
+    /** `int` rather than `number`, so this crosses as a C `int` and not a `double`. */
+    pending: int;
   };
 
   /**
@@ -67,6 +78,8 @@ namespace Ts2xApi {
     config: () => StoreCfg;
     status: () => StoreStatus;
     blobReader: (basePath: string) => BlobReader;
+    /** `int` in both directions: parameter and return. */
+    retry: (attempts: int) => int;
   }
 
   /**

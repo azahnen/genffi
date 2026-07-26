@@ -102,6 +102,24 @@ describe("validateCfg", () => {
     expect(codes.filter((c) => c === "CFG008")).toHaveLength(2);
   });
 
+  // The emitted validator imports the schema target's output at runtime, so a `ts`
+  // target on its own can only ever produce a file that fails to resolve (#52).
+  it("should reject ts without schema", () => {
+    expect(
+      validateCfg({ source: "examples/model.ts", ts: { basePath: "out" } }).map(
+        (d) => d.code,
+      ),
+    ).toEqual(["CFG009"]);
+
+    expect(
+      validateCfg({
+        source: "examples/model.ts",
+        ts: { basePath: "out" },
+        schema: { basePath: "out/schema" },
+      }),
+    ).toEqual([]);
+  });
+
   // `pkg: ""` means "no package prefix", which is what the real downstream consumer
   // uses. It must never be mistaken for a missing value.
   it("should accept an empty go.pkg", () => {
@@ -299,6 +317,28 @@ describe("validateModel", () => {
         { source: "x.ts", ts: { basePath: "out" } },
       ).map((d) => d.code),
     ).toEqual(["MDL004"]);
+  });
+
+  // The dispatcher branches on the discriminator property — it cannot use `instanceof`,
+  // the command types being type aliases (#48) — so without one there is nothing to
+  // branch on and `validateCommand` is not emitted.
+  it("should report a Command.Base with no discriminator", () => {
+    expect(
+      validateModel(
+        {
+          obj: {
+            definitions: {
+              Command: {
+                Base: { interface: true, properties: { kind: {} } },
+                OpenStore: { properties: { kind: {} } },
+              },
+            },
+          },
+          namespaces: ["Command"],
+        },
+        { source: "x.ts", ts: { basePath: "out" } },
+      ).map((d) => d.code),
+    ).toEqual(["MDL005"]);
   });
 });
 

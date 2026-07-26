@@ -1,4 +1,10 @@
-import { mkdtempSync, readdirSync, rmSync } from "node:fs";
+import {
+  existsSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it, vi } from "vitest";
@@ -143,16 +149,24 @@ describe("strict", () => {
   });
 });
 
-// #47 and #52: the emitted validator imports a barrel and a schema that this very run
-// does not produce, so the file cannot be executed. Both are visible from the file tree
-// above — asserted here so that fixing either one fails this test and gets it removed.
-describe("the emitted validator's imports (broken, #47/#52)", () => {
-  it("should import two paths that the run never wrote", () => {
-    const files = tree("all");
+// The emitted validator used to import a barrel that genffi never generates (#47) and
+// a `./schema.json` that the schema target writes somewhere else entirely (#52), so it
+// could not be executed. This is the outside check: every path it imports has to exist
+// on disk once the run that emitted it is done.
+describe("the emitted validator's imports", () => {
+  it("should import only paths that the same run wrote", () => {
+    const dir = join(out, "all", "ts");
+    const content = readFileSync(join(dir, "validate.ts"), "utf8");
+    const specifiers = [
+      ...content.matchAll(/^import [^"]*from "([^"]*)"/gm),
+    ].map((match) => match[1]);
 
-    expect(files).toContain("all/ts/validate.ts");
-    expect(files).not.toContain("all/index.ts"); // `../index.ts` from ts/
-    expect(files).not.toContain("all/ts/schema.json"); // `./schema.json`
-    expect(files).toContain("all/schema/schema.json"); // where it actually landed
+    // `ajv` is the one non-relative import, and it is a dependency of the generated
+    // file rather than a file this run emits.
+    expect(specifiers).toEqual(["ajv", "../schema/schema.json"]);
+
+    for (const specifier of specifiers.filter((s) => s.startsWith("."))) {
+      expect(existsSync(join(dir, specifier))).toBe(true);
+    }
   });
 });

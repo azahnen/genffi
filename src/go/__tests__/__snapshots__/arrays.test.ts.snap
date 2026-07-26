@@ -199,6 +199,10 @@ func GoElemInt64(fromC *C.longlong) int64 { return int64(*fromC) }
 
 func CElemInt64(fromGo int64) C.longlong { return C.longlong(fromGo) }
 
+func GoElemInt32(fromC *C.int) int32 { return int32(*fromC) }
+
+func CElemInt32(fromGo int32) C.int { return C.int(fromGo) }
+
 func GoElemBool(fromC *C.short) bool { return *fromC == 1 }
 
 func CElemBool(fromGo bool) C.short { return CBool(fromGo) }
