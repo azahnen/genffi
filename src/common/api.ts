@@ -114,6 +114,24 @@ export type StructType = {
   loc?: Loc;
 };
 
+/**
+ * Whether every member of a `GenApi` enum carries a string value (`RAW = "RAW"`), which is
+ * what decides the Go type it becomes: `type E string` holding the member *names*, or
+ * `type E int` holding the ordinals. Both work; what does not is mixing the two, which is
+ * how `const EncodingRAW Encoding = 0` came to be emitted under `type Encoding string`
+ * (#63).
+ *
+ * A single non-string member makes the whole enum numeric, because one Go type has to
+ * cover all of them. A heterogeneous enum therefore loses the string members' values —
+ * their *names* still round-trip, since the C side is ordinals either way.
+ *
+ * Note the ordinal is the **declaration index**, not the value written in TypeScript:
+ * `RAW = 5` still crosses as 0 if it is declared first. The extractor records only
+ * whether a member has a string value, so there is nothing else it could be.
+ */
+export const isStringEnum = (e: StructType): boolean =>
+  e.properties.every((p) => p.type === "string");
+
 export type ApiType = {
   interfaces: InterfaceType[];
   structs: StructType[];
@@ -212,7 +230,9 @@ const analyze = (program: ts.Program): ApiType => {
 
           const parsed = parseFunction(
             prop.getName(),
-            propTypeName,
+            propType,
+            tc,
+            node,
             propDocTags,
           );
 
@@ -337,45 +357,18 @@ const analyze = (program: ts.Program): ApiType => {
   };
 };
 
-const _toC = (f: FunctionType): string => {
-  const params = f.params
-    .map((p) => `const ${toCType(p.type)} ${p.name}`)
-    .join(", ");
-
-  return `${toCType(f.returnType)} ${f.name}(${params});`;
-};
-
-const toCType = (type: string): string => {
-  if (type === "boolean") {
-    return "bool";
-  }
-  if (type === "string") {
-    return "char*";
-  }
-  if (type === "bigint") {
-    return "long long int";
-  }
-  if (type === "Uint8Array") {
-    return "char*";
-  }
-  throw new Error(`Unknown type: ${type}`);
-};
-
-const _toJavaType = (type: string): string => {
-  if (type === "boolean") {
-    return "boolean";
-  }
-  if (type === "string") {
-    return "String";
-  }
-  if (type === "bigint") {
-    return "long";
-  }
-  if (type === "Uint8Array") {
-    return "byte[]";
-  }
-  throw new Error(`Unknown type: ${type}`);
-};
+// Three dead helpers stood here and are gone (#15), all early sketches that the emitters
+// have since done properly and in one place:
+//
+//   `_toC` / `toCType`  a C signature and its type mapping. `src/common/c.ts` (`typeToC`,
+//                       through `typeToLang`) is the live path, and the one that was fixed
+//                       when `longlong` — the cgo spelling, not C's — reached a header.
+//   `_toJavaType`       a TypeScript→Java mapping. `src/java/lang.ts` has the real
+//                       FFI-shaped one: `byte[]` for `Uint8Array`, primitives not boxes.
+//
+// The lesson worth keeping is the reason they were dangerous rather than merely unused:
+// each one duplicated a type mapping with *different* answers, so whichever a future
+// caller happened to reach decided whether the output compiled.
 
 /**
  * A `Promise<T>` return, which is how asynchrony is spelled in a definitions file.
@@ -410,40 +403,69 @@ export const unwrapPromise = (
 export const isUnreadablePromise = (type: string): boolean =>
   type === "Promise" || type.startsWith("Promise<");
 
+/**
+ * One member of a `GenApi` interface, read as a *signature* rather than as text.
+ *
+ * This used to match `/\(([^)]*)\)\s*=>\s*([^\s]+)/` against the printed type, and the
+ * regex was the weakest part of the pipeline (#17): the parameter group stopped at the
+ * first `)`, so a function-typed parameter had its own return type read as the method's;
+ * the return group stopped at the first space, so `string | undefined` silently became
+ * `string` and the optionality vanished; and the parameter list split on `,`, so
+ * `Map<string, string>` was torn in half. Two of those three *corrupted* the signature
+ * instead of dropping it, which is worse — a plausible-looking wrong type reaches the
+ * emitters.
+ *
+ * The checker has no such failure modes: `getSignaturesOfType` gives the parameters and
+ * the return type as resolved types, each printed on its own. What the checker cannot do
+ * is decide whether a type can cross a C boundary, so **nothing here got more permissive**
+ * — a function-typed parameter is now read exactly as written, `(value: string) => void`,
+ * and `validateApi` reports it (API002) instead of the emitter throwing `Unknown type:
+ * (value`. The accepted surface is unchanged; only the diagnosis is.
+ *
+ * Returns `null` for a member that is not callable at all — a data property on a
+ * behavioral interface — which the caller records as `dropped` and reports as API007.
+ */
 const parseFunction = (
   name: string,
-  body: string,
+  type: ts.Type,
+  tc: ts.TypeChecker,
+  at: ts.Node,
   docTags: ts.JSDocTagInfo[],
 ): FunctionType | null => {
-  const functionRegex = /\(([^)]*)\)\s*=>\s*([^\s]+)/;
-  const match = body.match(functionRegex);
-  if (match) {
-    const params =
-      match[1].length === 0
-        ? []
-        : match[1].split(",").map((param) => {
-            const [name, type] = param
-              .trim()
-              .split(":")
-              .map((p) => p.trim());
-            return {
-              name,
-              type: type as Type,
-            };
-          });
-    const { returnType, async } = unwrapPromise(match[2]);
+  const signatures = tc.getSignaturesOfType(type, ts.SignatureKind.Call);
 
-    const throws = docTags.some((tag) => tag.name === "throws");
-    const returnOptional = docTags.some((tag) => tag.name === "optional");
-
-    return {
-      name,
-      params,
-      returnType: returnType as Type,
-      returnOptional,
-      throws,
-      async,
-    };
+  // Not callable, or an overload set. An overloaded member has no single C signature to
+  // export, and picking one silently would be a guess — so it is dropped and reported the
+  // same way a data property is. No fixture has one: TypeScript needs a separate interface
+  // or a `&` to express it in property position at all.
+  if (signatures.length !== 1) {
+    return null;
   }
-  return null;
+
+  const signature = signatures[0];
+
+  const params = signature.getParameters().map((param) => ({
+    name: param.getName(),
+    type: normalizeTypeName(
+      tc.typeToString(
+        tc.getTypeOfSymbolAtLocation(param, param.valueDeclaration ?? at),
+      ),
+    ) as Type,
+  }));
+
+  const { returnType, async } = unwrapPromise(
+    normalizeTypeName(tc.typeToString(signature.getReturnType())),
+  );
+
+  const throws = docTags.some((tag) => tag.name === "throws");
+  const returnOptional = docTags.some((tag) => tag.name === "optional");
+
+  return {
+    name,
+    params,
+    returnType: returnType as Type,
+    returnOptional,
+    throws,
+    async,
+  };
 };

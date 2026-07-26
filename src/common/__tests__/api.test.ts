@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { generateApi, normalizeTypeName, unwrapPromise } from "../api.ts";
+import { validateApi } from "../validate.ts";
 
 // resolved against the repo root, which is vitest's root
 const fixture = (name: string) => `src/common/__tests__/${name}.fixtures.ts`;
@@ -156,36 +157,62 @@ describe("generateApi signature grammar", () => {
     ]);
   });
 
-  // Pins the three distinct failure modes, none of which reports anything. Only the
-  // third is the "silently dropped" case the codebase is usually described as having;
-  // the other two are worse, because a corrupted signature reaches the emitters.
-  // Change the parser and this test tells you exactly which mode moved.
-  it("should corrupt a signature with a function-typed parameter", () => {
-    // The `[^)]*` param group stops at the first `)`, so the parameter's own return
-    // type becomes the method's. `typeToLang` later throws `Unknown type: (value`
-    // from inside the emitter — no file, no line, no method name.
+  // The three unsupported shapes, and the property that matters about each: they are read
+  // *whole*. Two of them used to be corrupted instead — the parameter group stopped at the
+  // first `)` and the return group at the first space (#17) — so a wrong-but-plausible type
+  // reached the emitters and threw there, with no file, line or method name. Validation is
+  // what refuses them now; extraction's job is to report what was actually written.
+  it("should read a function-typed parameter whole rather than truncating it", () => {
     expect(
       iface("Rejected")?.functions.find((f) => f.name === "callback"),
     ).toMatchObject({
-      params: [{ name: "onDone", type: "(value" }],
-      returnType: "void)",
+      params: [{ name: "onDone", type: "(value: string) => void" }],
+      returnType: "void",
     });
   });
 
-  it("should silently truncate a union return to its first member", () => {
-    // `([^\s]+)` stops at the space before `|`, so `string | undefined` is extracted
-    // as a plain `string` and the optionality is lost without a word.
+  it("should read a union return whole rather than dropping its tail", () => {
     expect(
       iface("Rejected")?.functions.find((f) => f.name === "union"),
-    ).toMatchObject({ returnType: "string", returnOptional: false });
+    ).toMatchObject({
+      returnType: "string | undefined",
+      returnOptional: false,
+    });
   });
 
   it("should drop a non-function property outright", () => {
-    // No `=>` in the printed type, so no match, so `parseFunction` returns null and
-    // the caller filters it away.
+    // Not callable, so `parseFunction` returns null and the caller records it in
+    // `dropped` — which is what API007 reports, rather than silence.
     expect(iface("Rejected")?.functions.map((f) => f.name)).not.toContain(
       "label",
     );
+    expect(iface("Rejected")?.dropped).toEqual([
+      { name: "label", type: "string" },
+    ]);
+  });
+
+  // The point of the whole change: a nested paren, a union and a two-argument generic are
+  // reported with the method named, instead of surfacing as `Unknown type: (value` from
+  // inside an emitter — or not at all.
+  it("should report every rejected shape through validation", () => {
+    const source = fixture("signatures");
+    const codes = validateApi(generateApi(source), {
+      source,
+      schema: { path: "o" },
+    });
+
+    expect(
+      codes
+        .filter((d) => d.message.includes("Rejected."))
+        .map((d) => [d.code, d.message.match(/`Rejected\.(\w+)`/)?.[1]]),
+      // Interface-level findings first, then per-method ones: the order `validateApi`
+      // reports in, and `formatDiagnostics` sorts by location for display anyway.
+    ).toEqual([
+      ["API007", "label"],
+      ["API002", "callback"],
+      ["API002", "union"],
+      ["API002", "inline"],
+    ]);
   });
 });
 

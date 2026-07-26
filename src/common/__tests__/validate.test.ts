@@ -273,10 +273,44 @@ describe("validateApi", () => {
 
     it.each([
       ["FOLD001", "a fold with two producers"],
-      ["FOLD003", "a fold declared before its producer"],
       ["FOLD004", "a parameter repeated down the chain"],
     ])("should report %s for %s", (code) => {
       expect(codes).toContain(code);
+    });
+
+    // FOLD003 was "a fold declared above its producer", and `Early` in the fixture is
+    // still written that way. `foldOrder` orders the walk instead of asking the source to
+    // be ordered (#50), so it is no longer a problem — and the retired code must not come
+    // back on a shape that now generates correct Go.
+    it("should no longer report the retired FOLD003", () => {
+      expect(codes).not.toContain("FOLD003");
+    });
+
+    // The generated Java fold class holds the root handle in a field named after its
+    // *type*, so a chain parameter called `root` collides with the `Root` handle (#66).
+    // Only that target has the field — the Go signature calls it `handle` — so a Go-only
+    // build must stay clean, which is what makes this worth two assertions.
+    describe("a chain parameter shadowing the Java handle field", () => {
+      const source = fixture("bad-fold");
+      const messages = (cfg: Cfg) =>
+        validateApi(generateApi(source), cfg)
+          .filter((d) => d.message.includes("Shadow"))
+          .map((d) => d.message);
+
+      it("should report FOLD004 when java.api is configured", () => {
+        const found = messages({
+          ...goCfg(source),
+          java: { pkg: "com.example", api: {} },
+        });
+
+        expect(found).toHaveLength(1);
+        expect(found[0]).toContain("`root`");
+        expect(found[0]).toContain("`Root` handle");
+      });
+
+      it("should report nothing for a Go-only build", () => {
+        expect(messages(goCfg(source))).toEqual([]);
+      });
     });
   });
 

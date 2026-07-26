@@ -5,6 +5,7 @@ import type {
   StructType,
   VarType,
 } from "../common/api.ts";
+import { isStringEnum } from "../common/api.ts";
 import { typeToC } from "../common/c.ts";
 import { GENERATED } from "../common/generated.ts";
 import type { Generator } from "../common/index.ts";
@@ -12,6 +13,7 @@ import type { Result } from "../common/io.ts";
 import {
   type BridgeMapping,
   bridgeToLang,
+  foldOrder,
   needsLength,
   type Special,
 } from "../common/lang.ts";
@@ -67,6 +69,14 @@ clean:
 \trm -f $(OUT)/$(SONAME) $(OUT)/lib$(LIB).h
 `;
 
+/**
+ * The factory `InitLibrary` asks for every `@singleton`, in the `cgo` package — the one
+ * function a consumer writes by hand. The name used to be written unconditionally, which
+ * made it an unstated requirement on the consumer's own code (#18); `go.cgo.factory`
+ * overrides it.
+ */
+export const FACTORY = "NewInit";
+
 export const generateCgoWrapper = (
   name: string,
   api: ApiType,
@@ -76,6 +86,7 @@ export const generateCgoWrapper = (
   _dataNs: string[],
   filePrefixes: Record<string, string> = {},
   lib: string = libraryName(module),
+  factory: string = FACTORY,
 ) => {
   const result: Result = { name, files: [] };
 
@@ -91,7 +102,7 @@ export const generateCgoWrapper = (
       "",
       `${pkg}/main`,
       filePrefixes,
-      generateClib(api, module, pkg, pkgApi, specialTypes),
+      generateClib(api, module, pkg, pkgApi, specialTypes, factory),
     ),
     { path: `${pkg}/main/Makefile`, content: makefile(lib) },
   );
@@ -106,6 +117,7 @@ export const generateClib =
     pkgClib: string,
     pkgApi: string,
     special: Special,
+    factory: string = FACTORY,
   ): Generator =>
   (_name: string, _pkg: string): string => {
     const body = `func main() {}
@@ -132,7 +144,7 @@ type cInit interface {
 
 //export InitLibrary
 func InitLibrary() {
-	var init cInit = clib.NewInit()
+	var init cInit = clib.${factory}()
 
 	${api.interfaces
     .filter((i) => i.singleton)
@@ -147,7 +159,7 @@ ${futuresUtil}`
     : ""
 }
 
-${api.interfaces.map(intfaceToGo(special)).join("\n")}
+${foldOrder(api.interfaces).map(intfaceToGo(special)).join("\n")}
 
 //=== ENUMS ===
 
@@ -544,13 +556,26 @@ func Free${s.name}(fromC *C.${s.name}) {
 	`;
   };
 
+/**
+ * The Go↔C conversion for an enum. C is the ordinal either way; what differs is the Go
+ * value, and it has to match what `enumToGo` declared — the member's own name for a
+ * string-valued enum, the ordinal constant for a numeric one (#63). Comparing an `int`-typed
+ * enum against `"RAW"` would not compile any more than declaring it wrong did.
+ *
+ * Both directions keep their `panic`: an ordinal the enum does not declare is a boundary
+ * violation, and mapping it to *some* member silently would be worse than stopping.
+ */
 export const enumMapper = (s: StructType): string => {
+  const stringValued = isStringEnum(s);
+  const value = (p: VarType) =>
+    stringValued ? `"${p.name}"` : `api.${s.name}${p.name}`;
+
   const propsGo = s.properties
-    .map((p, i) => `if *fromC == ${i} { return "${p.name}" }`)
+    .map((p, i) => `if *fromC == ${i} { return ${value(p)} }`)
     .join("\n  ");
 
   const propsC = s.properties
-    .map((p, i) => `if fromGo == "${p.name}" { return ${i} }`)
+    .map((p, i) => `if fromGo == ${value(p)} { return ${i} }`)
     .join("\n  ");
 
   return `
@@ -563,7 +588,7 @@ func Go${s.name}(fromC *C.${s.name}) api.${s.name} {
 func C${s.name}(fromGo api.${s.name}) C.${s.name} {
   ${propsC}
 
-  panic(fmt.Sprintf("Unknown value for ${s.name}: %s", fromGo))
+  panic(fmt.Sprintf("Unknown value for ${s.name}: ${stringValued ? "%s" : "%d"}", fromGo))
 }
 	`;
 };
@@ -588,13 +613,11 @@ export const propLengthFromGo = (v: VarType): string => {
   )}))`;
 };
 
-export const propFromGoPointer = (v: VarType): string => {
-  return `${v.name}: ${valueToCgoParam(
-    v.type,
-    `fromGo.${firstLetterUpperCase(v.name)}`,
-    true,
-  )}`;
-};
+// `propFromGoPointer` stood here, taking the address of a custom-typed struct field
+// instead of copying it. Deleted with the `pointer` flag it was the only caller of
+// (#60): **every struct field crosses by value**, which is what `structToC` declares, so
+// there was no shape it would have been correct for. `structMapper` uses `propFromGo` for
+// every property, custom types included (#12).
 
 export const structToC = (s: StructType): string => {
   const props = s.properties.map(propToC).join(";\n  ");
@@ -845,19 +868,10 @@ export const valueToCgo = (
   type: string,
   value: string,
   prefix: string,
-  pointer?: boolean,
-): string => {
-  return (
-    (pointer && cgo.isCustom(type) && !cgo.isArray(type) ? "&" : "") +
-    cgo.value(type, value, prefix)
-  );
-};
+): string => cgo.value(type, value, prefix);
 
-export const valueToCgoParam = (
-  type: string,
-  value: string,
-  pointer?: boolean,
-): string => valueToCgo(type, value, "", pointer);
+export const valueToCgoParam = (type: string, value: string): string =>
+  valueToCgo(type, value, "");
 
 export const valueToCgoReturn = (type: string, value: string): string =>
   valueToCgo(type, value, "return ");

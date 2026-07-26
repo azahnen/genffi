@@ -30,7 +30,7 @@ Exactly three kinds of declaration are extracted, and the choice between them is
 | ----------------------- | ---------------------- | ---------------------------------------- |
 | `export interface X`    | a behavioral interface | a Go interface + one C export per method |
 | `export type X = { … }` | a data struct          | a Go struct + a C typedef + marshalers   |
-| `export enum X`         | an enum                | a Go string type + a C enum              |
+| `export enum X`         | an enum                | a Go string or int type + a C enum       |
 
 Rewriting `export type StoreCfg = {…}` as `export interface StoreCfg {…}` **MUST NOT**
 be treated as a refactor: it reclassifies the type as an FFI interface, and its fields
@@ -52,31 +52,42 @@ A method **MUST** be declared as a property with an arrow type:
 execute: (command: Uint8Array) => Uint8Array;
 ```
 
-Method shorthand (`execute(command: Uint8Array): Uint8Array`) is **not** supported.
+Method shorthand (`execute(command: Uint8Array): Uint8Array`) is **not** part of the
+contract; write the arrow form.
 
-The signature is read by matching a regular expression against the _printed_ type, and
-that parser is the weakest part of the pipeline. A signature it cannot read does not
-raise an error on its own — it is dropped or, worse, corrupted. The three modes:
+The signature is read through the TypeScript **checker** — `getSignaturesOfType`, then each
+parameter and the return type printed individually — so what the extractor records is what
+you wrote, whatever you wrote. Whether it can _cross a C boundary_ is a separate question,
+and the answer is a diagnostic rather than silence:
 
-| You write                                                            | What happens                                                                                                                               |
-| -------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
-| a function-typed parameter — `(onDone: (v: string) => void) => void` | the parameter group stops at the first `)`, so the _parameter's_ return type is read as the method's. Corrupted. **(API002)**              |
-| a union return — `() => string \| undefined`                         | the return group stops at the first space, so the union is truncated to `string` and the optionality is lost. Silently wrong. **(API002)** |
-| a generic with two arguments — `(box: Map<string, string>) => void`  | the parameter list is split on `,`, so the type is torn in half and one fragment has no type at all. Corrupted. **(API002/API003)**        |
-| a non-function property — `label: string`                            | no `=>`, no match, dropped entirely. **(API007)**                                                                                          |
+| You write                                                            | What happens                                                                     |
+| -------------------------------------------------------------------- | -------------------------------------------------------------------------------- |
+| a function-typed parameter — `(onDone: (v: string) => void) => void` | read whole as `(v: string) => void`; not representable **(API002)**              |
+| a union return — `() => string \| undefined`                         | read whole; not representable — use `@optional` for "may be absent" **(API002)** |
+| a generic — `(box: Map<string, string>) => void`                     | read whole; generics are not supported **(API003)**                              |
+| an inline object type — `(cfg: { a: string }) => void`               | read whole; declare an `export type` for it **(API002)**                         |
+| a non-function property — `label: string`                            | not callable, so it is not a method: recorded as dropped **(API007)**            |
 
 So: parameters **MUST NOT** be function-typed, return types **MUST NOT** be unions, and
-no type **MAY** be generic. Run with [`strict`](validation.md) and these are reported
-instead of silently applied.
+no type **MAY** be generic. Run with [`strict`](validation.md) and generation stops on
+these instead of emitting code from them.
 
-The one generic the parser does read is `Promise<T>`, in a return position, which is how
-[async](#7-async-methods) is spelled. It survives because it contains no comma and no
-space, so neither the parameter split nor the return truncation touches it. A union inside
-the promise does not — `() => Promise<string | undefined>` is truncated at the space, and
-reported as **ASY002** rather than silently applied.
+This is the one place where reading the input got _stricter_ rather than the rules
+changing. A regex over the printed type used to do this job, and two of the five rows
+above were **corrupted** rather than refused: the parameter group stopped at the first
+`)`, so a function-typed parameter had its own return type read as the method's, and the
+return group stopped at the first space, so `string | undefined` became `string` and the
+optionality vanished. What reached the emitters was a plausible wrong type, and the failure
+surfaced — if at all — as `Unknown type: (value` with no file, line or method name.
 
-> `Enforced by:` `src/common/api.ts` (`parseFunction`) ·
-> `src/common/__tests__/signatures.fixtures.ts` — which pins all four modes
+The one generic that _is_ read is `Promise<T>`, in a return position, which is how
+[async](#7-async-methods) is spelled. A promise the extractor cannot take apart — bare,
+nested, or with a union inside — is reported as **ASY002** rather than as a generic, since
+"generics are not supported" would send you looking for the wrong fix.
+
+> `Enforced by:` `src/common/api.ts` (`parseFunction`), `src/common/validate.ts`
+> (`checkType`) · `src/common/__tests__/signatures.fixtures.ts` — which pins every row,
+> including that each one is _reported_
 
 ---
 
@@ -162,20 +173,36 @@ emitters with no location.
 
 ### Enum member order is part of the ABI
 
-Go receives string constants; C receives **ordinals assigned by declaration index**.
-Reordering, inserting or removing a member therefore changes the meaning of every value
-already in flight across the boundary, with no compile error on either side. Append
-only.
+C receives **ordinals assigned by declaration index**. Reordering, inserting or removing a
+member therefore changes the meaning of every value already in flight across the boundary,
+with no compile error on either side. Append only.
+
+The **declaration index is the ordinal even when TypeScript says otherwise**: in
+`enum E { FS, GIT = 7 }`, `GIT` crosses as `1`. genffi reads which members carry a value,
+not what the value is.
+
+What Go receives depends on how the members are written, and it is all-or-nothing:
+
+| You write                  | Go gets                           |
+| -------------------------- | --------------------------------- |
+| every member `RAW = "RAW"` | `type Encoding string`, the names |
+| any member without a value | `type Encoding int`, the ordinals |
 
 ```go
 func CEncoding(fromGo api.Encoding) C.Encoding {
-  if fromGo == "RAW"  { return 0 }
+  if fromGo == "RAW"  { return 0 }        // numeric: if fromGo == api.EncodingRAW
   if fromGo == "GZIP" { return 1 }
   panic(fmt.Sprintf("Unknown value for Encoding: %s", fromGo))
 }
 ```
 
-> `Enforced by:` `src/go/cgo.ts` (`enumMapper`, `enumToC`) ·
+A **heterogeneous** enum — some members with string values, some without — is taken as
+numeric, since one Go type has to cover all of them. The names still round-trip; the
+declared strings do not appear in the generated Go at all.
+
+> `Enforced by:` `src/common/api.ts` (`isStringEnum`), `src/go/api.ts` (`enumToGo`),
+> `src/go/cgo.ts` (`enumMapper`, `enumToC`) · `src/go/__tests__/enum-int.fixtures.ts`
+> (compiled by `go-build.test.ts`) ·
 > [`examples/gen-fold/…/clib.go`](../examples/gen-fold/example/internal/clib/main/clib.go)
 
 ---
@@ -275,15 +302,18 @@ C-representable return value and contributes only a link in the chain.
 
 ## 5. Fold rules
 
-Four rules, all of which produce non-compiling or silently wrong Go when broken. All
-four are exercised by [`examples/fold-model.ts`](../examples/fold-model.ts).
+Three rules, all of which produce non-compiling or silently wrong Go when broken. All
+three are exercised by [`examples/fold-model.ts`](../examples/fold-model.ts).
 
-### R1 — a fold MUST be declared after the interface that produces it **(FOLD003)**
+### R1 — retired: declaration order does not matter
 
-The chain is recorded when the producing method is visited and read back when the
-folded interface's own methods are emitted, and interfaces are walked in declaration
-order. Declare the fold first and it emits a body referencing an unassigned `folded`,
-with the chain's parameters missing from the signature.
+A fold used to have to be declared **after** the interface producing it, reported as
+`FOLD003`. The chain is recorded when the producing method is visited and read back when
+the folded interface's own methods are emitted, so a walk in declaration order read a
+chain that had not been recorded yet and emitted a body referencing an unassigned
+`folded`. genffi now orders the walk itself (`foldOrder`), producers first, whatever
+order the source is written in — so the rule is gone and `FOLD003` is retired. The
+number is kept here so that R2, R3 and R4 continue to mean what they always did.
 
 ### R2 — parameter names MUST be unique along a chain **(FOLD004)**
 
@@ -291,6 +321,12 @@ A folded method's signature is the chain's parameters followed by its own. Repea
 name anywhere down the chain and the generated Go declares the same parameter twice.
 `fold-model.ts` uses `basePath` at level one and `path` at level two for exactly this
 reason.
+
+One name is taken without appearing in the chain: with `java.api` configured, the
+generated fold class holds the root handle in a field named after its **type**, so a
+`@handle Store` reserves `store` for every chain below it. Also reported as `FOLD004`, and
+only when the Java binding is configured — the Go signature calls that parameter `handle`,
+which [§8](#8-reserved-names) reserves anyway.
 
 ### R3 — a fold MUST have exactly one producer **(FOLD001)**
 
@@ -310,7 +346,7 @@ because the inherited copy of the producer method is a second producer. This is 
 rule most likely to bite, and it is why `fold-model.ts` has `WritableBlob extends
 ReadOnlyBlob` (a leaf, safe) but _not_ `BlobWriter extends BlobReader` (a producer).
 
-> `Enforced by:` `src/common/lang.ts` (`bridgeToLang`, `special.folded`) ·
+> `Enforced by:` `src/common/lang.ts` (`bridgeToLang`, `special.folded`, `foldOrder`) ·
 > `src/go/__tests__/bridge.test.ts`, `src/go/__tests__/fold-order.fixtures.ts`,
 > `src/common/__tests__/bad-fold.fixtures.ts`
 
@@ -329,8 +365,9 @@ declared parameter. The Go return order is `result, ok, err`.
 
 Two things the caller has to know:
 
-- **`*cok` is only ever written on success.** genffi emits `if ok { *cok = 1 }` and
-  never writes `0`, so the caller **MUST** zero it before the call.
+- **`*cok` is written on both branches.** genffi emits
+  `if ok { *cok = 1 } else { *cok = 0 }`, so the caller does not have to initialize it —
+  read it after the call and `1` means present, `0` absent.
 - **`*cerr` is a `C.CString`** the caller owns and **MUST** release with `FreeString`.
   See [memory-ownership](memory-ownership.md).
 

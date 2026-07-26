@@ -65,14 +65,20 @@ const write = (dir: string, files: File[]) => {
 };
 
 /**
- * The emitter hardcodes shaded Jackson annotations (#18), which no consumer of this
- * repository has on a classpath. Stubbed to their declared shape — enough to compile the
- * annotations the generator writes, which is exactly what is under test here.
+ * Jackson, stubbed to the declared shape of the two annotations a polymorphic base wears —
+ * enough to compile them, which is what is under test. No consumer of this repository has
+ * the real jar on a classpath, and the *package* is the point: it is `java.jacksonPkg`
+ * (#18), so the stubs are generated into whichever package the case asked the emitter for.
+ * A case whose stub package and configured package disagreed would fail to compile, which
+ * is exactly the assertion.
  */
-const jackson: File[] = [
-  {
-    path: "shadow/com/fasterxml/jackson/annotation/JsonTypeInfo.java",
-    content: `package shadow.com.fasterxml.jackson.annotation;
+const jacksonStubs = (jacksonPkg: string): File[] => {
+  const dir = `${jacksonPkg.replaceAll(".", "/")}/annotation`;
+
+  return [
+    {
+      path: `${dir}/JsonTypeInfo.java`,
+      content: `package ${jacksonPkg}.annotation;
 
 public @interface JsonTypeInfo {
   enum Id { NAME }
@@ -83,10 +89,10 @@ public @interface JsonTypeInfo {
   boolean visible() default false;
 }
 `,
-  },
-  {
-    path: "shadow/com/fasterxml/jackson/annotation/JsonSubTypes.java",
-    content: `package shadow.com.fasterxml.jackson.annotation;
+    },
+    {
+      path: `${dir}/JsonSubTypes.java`,
+      content: `package ${jacksonPkg}.annotation;
 
 public @interface JsonSubTypes {
   @interface Type {
@@ -96,14 +102,29 @@ public @interface JsonSubTypes {
   Type[] value();
 }
 `,
-  },
-];
+    },
+  ];
+};
 
-type Case = { name: string; source: string; suffixNs?: string[] };
+type Case = {
+  name: string;
+  source: string;
+  suffixNs?: string[];
+  /** Left unset to exercise the default, `com.fasterxml.jackson`. */
+  jacksonPkg?: string;
+};
 
 const cases: Case[] = [
   { name: "example", source: "examples/model.ts" },
   { name: "command", source: "examples/command-model.ts" },
+  // The same model against a *shaded* Jackson, which is the only reason `jacksonPkg`
+  // exists — and the shape that was hardcoded until #18. Compiling both is what says the
+  // import is really taken from the configuration and not from either default.
+  {
+    name: "command-shaded",
+    source: "examples/command-model.ts",
+    jacksonPkg: "shadow.com.fasterxml.jackson",
+  },
   // The model-only example, with the `classSuffixes` its own driver passes — so the
   // example is checked in the shape a consumer copying it would actually get.
   { name: "data", source: "examples/data-model.ts", suffixNs: ["Config"] },
@@ -115,7 +136,7 @@ const cases: Case[] = [
 ];
 
 /** Writes the target's Java plus the annotation stubs, and names every source file. */
-const generate = ({ name, source, suffixNs = [] }: Case) => {
+const generate = ({ name, source, suffixNs = [], jacksonPkg }: Case) => {
   const dir = join(root, name);
   const schema = generateJsonSchema("schema", source);
   const files = generateJava(
@@ -124,7 +145,12 @@ const generate = ({ name, source, suffixNs = [] }: Case) => {
     pkg,
     schema.namespaces.filter((ns) => ns !== constsNs && ns !== enumsNs),
     suffixNs,
+    undefined,
+    undefined,
+    jacksonPkg,
   ).files;
+
+  const jackson = jacksonStubs(jacksonPkg ?? "com.fasterxml.jackson");
 
   write(dir, [...files, ...jackson]);
 

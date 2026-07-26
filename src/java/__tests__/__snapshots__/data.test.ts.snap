@@ -69,8 +69,8 @@ public String kind() {
 
 package com.example.model;
   
-import shadow.com.fasterxml.jackson.annotation.JsonSubTypes;
-import shadow.com.fasterxml.jackson.annotation.JsonTypeInfo;
+import com.fasterxml.jackson.annotation.JsonSubTypes;
+import com.fasterxml.jackson.annotation.JsonTypeInfo;
 
 @JsonTypeInfo(use = JsonTypeInfo.Id.NAME, include = JsonTypeInfo.As.EXISTING_PROPERTY, property = "kind", visible = true)
 @JsonSubTypes({

@@ -132,24 +132,26 @@ This yields a Jackson `@JsonSubTypes` interface in Java, a marker interface in G
 
 ## 4. The `Command` convention
 
-The TypeScript validator target generates a `validateCommand(data)` dispatcher, but
-only for a namespace named **exactly `Command`** holding a base type named **exactly
-`Base`**. Both names are hard-coded. Rename either and the dispatcher is silently
+The TypeScript validator target generates a `validate<Ns>(data)` dispatcher for **one**
+namespace: by default a namespace named `Command` holding a base type named `Base`, giving
+`validateCommand`. Name the namespace something else and the dispatcher is silently
 omitted — the rest of the validators are still generated **(MDL004)**.
 
-`Base` **MUST** be annotated `@discriminator <prop>`: the dispatcher tells the commands
+Both names are configuration, not convention:
+
+```ts
+ts: { commandNs: "Event", commandBase: "Head" }   // → validateEvent(data)
+```
+
+The base **MUST** be annotated `@discriminator <prop>`: the dispatcher tells the cases
 apart by comparing that property against each type's `const`, so without one it has
-nothing to branch on and is likewise omitted **(MDL005)**.
+nothing to branch on and is likewise omitted **(MDL005)**. The base itself is never one of
+the branches.
 
-Two things currently stand between the emitted `validate.ts` and actually running it.
-They are limitations of the target, not of your model:
-
-- it imports `{ … } from "../index.ts"`, a barrel genffi never generates
-- it imports `./schema.json` relative to the `ts` output directory, while the `schema`
-  target writes wherever the `schema` target's own path points
-
-See [known-limitations](known-limitations.md). The JSON Schema, Java and Go outputs for
-the command pattern are unaffected.
+The emitted `validate.ts` runs as generated — it imports nothing but `ajv` and the
+`schema.json` path `generate()` computed for it, and `src/js/__tests__/run.test.ts`
+executes it on every build. `ajv` is the consumer's to install; see
+[known-limitations](known-limitations.md).
 
 > `Enforced by:` `src/js/index.ts` (the `Command` / `Base` checks) ·
 > `src/js/__tests__/index.test.ts`, `src/common/__tests__/validate.test.ts`

@@ -3,9 +3,11 @@ import * as ts from "typescript";
 
 import type { Cfg } from "../index.ts";
 import { javaReserved } from "../java/lang.ts";
+import { COMMAND } from "../js/index.ts";
 import type { ApiType, InterfaceType, Loc, VarType } from "./api.ts";
 import { basicTypes, isUnreadablePromise } from "./api.ts";
-import { constsNs, enumsNs } from "./schema.ts";
+import { foldOrder } from "./lang.ts";
+import { constsNs, enumsNs, firstLetterToLowerCase } from "./schema.ts";
 
 /**
  * One thing wrong with the input. Everything genffi reports is an error — there is no
@@ -286,34 +288,21 @@ export const validateApi = (api: ApiType, cfg: Cfg): Diagnostic[] => {
     loc?: Loc,
     promiseCode: "ASY001" | "ASY002" | "ASY005" = "ASY002",
   ) => {
-    // `parseFunction` splits the parameter list on `,` and each parameter on `:`, so a
-    // type containing either — `Map<string, string>` is the everyday case — is torn
-    // into fragments, and a fragment with no colon yields a parameter with no type at
-    // all. Downstream that is a `Cannot read properties of undefined` from inside the
-    // emitters, so catch it here where the method can still be named.
+    // A **guard, not a case**, since #17: the regex parser could split a parameter into a
+    // fragment with no colon and hand on a parameter with no type at all, which reached the
+    // emitters as `Cannot read properties of undefined`. `tc.typeToString` always returns
+    // something, so this arm is now unreachable from `generateApi` — it stays because
+    // `validateApi` is exported and a caller can hand it any `ApiType`.
     if (!type) {
       diagnostics.push({
         code: "API002",
-        message: `${where} has no readable type — genffi could not parse the signature it belongs to. Only \`(a: T, b: U) => R\` signatures are supported: no function-typed parameters, no unions, and no generics (a type argument list containing a comma is torn apart by the parameter split).`,
+        message: `${where} has no type at all — every parameter and return type must be one of ${basicTypes.join(", ")}, an array of one, or a type declared in \`GenApi\`.`,
         ...at(loc),
       });
       return;
     }
 
     const element = elementOf(type);
-
-    // A parse artifact rather than a type the user wrote: `parseFunction` splits the
-    // printed signature on `(`, `)`, `,` and `:`, so a shape it cannot read leaves
-    // punctuation behind. Reported before the unknown-type rule, because "unknown
-    // type `void)`" would send the reader looking for a declaration.
-    if (/[()|\s]/.test(element)) {
-      diagnostics.push({
-        code: "API002",
-        message: `${where} has the unreadable type \`${type}\` — this is a fragment of a signature genffi could not parse, not a type you declared. Only \`(a: T, b: U) => R\` signatures are supported: no function-typed parameters, no unions, no generics.`,
-        ...at(loc),
-      });
-      return;
-    }
 
     // Before the generic rule below, which would otherwise claim every one of these:
     // `Promise<T>` *is* a generic, and reporting "generics are not supported" for a
@@ -329,10 +318,28 @@ export const validateApi = (api: ApiType, cfg: Cfg): Diagnostic[] => {
       return;
     }
 
+    // Ahead of the punctuation rule below, because a type argument list usually contains a
+    // comma and a space — `Map<string, string>` — and "not representable" would be a
+    // vaguer answer than "generics are not supported".
     if (element.includes("<")) {
       diagnostics.push({
         code: "API003",
         message: `${where} has the generic type \`${type}\` — generics are not supported; declare a concrete \`export type\` inside \`GenApi\` instead.`,
+        ...at(loc),
+      });
+      return;
+    }
+
+    // A type the extractor read correctly and the C boundary cannot express: a
+    // function-typed parameter prints its own parentheses, a union its `|`, an object
+    // literal type its braces and spaces. Reported before the unknown-type rule, because
+    // "unknown type `(value: string) => void`" would send the reader looking for a
+    // declaration to add. (Until #17 these were *fragments* of a signature the regex
+    // parser had torn apart — the shapes are the same, the diagnosis is now honest.)
+    if (/[()|\s{}]/.test(element)) {
+      diagnostics.push({
+        code: "API002",
+        message: `${where} has the type \`${type}\`, which cannot cross the C boundary. Only \`(a: T, b: U) => R\` signatures of basic or \`GenApi\`-declared types are supported: a parameter cannot be function-typed, a return type cannot be a union (use \`@optional\` for a value that may be absent), and neither may be an inline object type — declare an \`export type\` for it.`,
         ...at(loc),
       });
       return;
@@ -489,7 +496,7 @@ export const validateApi = (api: ApiType, cfg: Cfg): Diagnostic[] => {
     }
   }
 
-  diagnostics.push(...validateFolds(interfaces));
+  diagnostics.push(...validateFolds(interfaces, Boolean(cfg.java?.api)));
 
   if (cfg.java?.api) {
     diagnostics.push(...validateJavaNames(api));
@@ -559,21 +566,25 @@ type Producer = {
   iface: InterfaceType;
   method: string;
   params: VarType[];
-  index: number;
 };
 
-const validateFolds = (interfaces: InterfaceType[]): Diagnostic[] => {
+const validateFolds = (
+  interfaces: InterfaceType[],
+  javaApi: boolean,
+): Diagnostic[] => {
   const diagnostics: Diagnostic[] = [];
-  const byName = new Map(interfaces.map((i, index) => [i.name, { i, index }]));
+  const byName = new Map(interfaces.map((i) => [i.name, i]));
 
-  // The first producer of each folded type, in declaration order — the one whose chain
-  // the generator records.
+  // The first producer of each folded type — the one whose chain the generator records.
+  // Walked in `foldOrder`, which is the order the generators walk, so "first" means the
+  // same thing here as it does in `bridgeToLang`: a fold whose producer is itself a fold
+  // moves down, and reporting the other producer would then name the wrong one.
   const producers = new Map<string, Producer>();
 
-  interfaces.forEach((iface, index) => {
+  foldOrder(interfaces).forEach((iface) => {
     for (const fn of iface.functions) {
       const target = byName.get(fn.returnType);
-      if (!target?.i.fold) {
+      if (!target?.fold) {
         continue;
       }
 
@@ -591,7 +602,6 @@ const validateFolds = (interfaces: InterfaceType[]): Diagnostic[] => {
         iface,
         method: fn.name,
         params: fn.params,
-        index,
       });
     }
   });
@@ -626,21 +636,15 @@ const validateFolds = (interfaces: InterfaceType[]): Diagnostic[] => {
       continue;
     }
 
-    // The chain is recorded when the producing method is visited and read back when
-    // this interface's own methods are emitted, and interfaces are walked in
-    // declaration order — so a fold above its producer reads nothing.
-    const ownIndex = interfaces.indexOf(iface);
-    if (ownIndex < producer.index) {
-      diagnostics.push({
-        code: "FOLD003",
-        message: `\`@fold\` interface \`${iface.name}\` is declared before \`${producer.iface.name}\`, which produces it — the navigation chain is recorded when the producer is visited, so declaring the fold first emits a body referencing an unassigned \`folded\`. Move \`${iface.name}\` below \`${producer.iface.name}\`.`,
-        ...at(iface.loc),
-      });
-    }
+    // FOLD003 lived here: a fold declared above its producer used to read a chain that had
+    // not been recorded yet. `foldOrder` now orders the walk instead, so declaration order
+    // no longer decides anything and the rule has been retired (#50). The code is not
+    // reused — see docs/validation.md.
 
     // A folded method's signature is the whole chain's parameters followed by its own,
     // so a name repeated anywhere down the chain emits duplicate Go parameters.
     const chain: VarType[] = [];
+    let root: InterfaceType | undefined;
     for (
       let current: Producer | undefined = producer;
       current;
@@ -648,9 +652,22 @@ const validateFolds = (interfaces: InterfaceType[]): Diagnostic[] => {
     ) {
       chain.unshift(...current.params);
       if (!current.iface.fold) {
+        root = current.iface;
         break;
       }
     }
+
+    // The generated Java fold class holds one field per chain parameter *and* one for the
+    // root handle, named after its type — `Store` becomes `store` (`chainField` in
+    // `src/java/api.ts`). A declared parameter of that name collides with it, and the
+    // class comes out with two fields of one name.
+    //
+    // Only the Java target has such a field: the Go signature calls the handle `handle`,
+    // which API009 already reserves. So this half runs only when the binding is
+    // configured, on the same reasoning as JAVA001 — a Go-only definitions file must not
+    // start reporting a problem it does not have (#66).
+    const handleField =
+      javaApi && root?.handle ? firstLetterToLowerCase(root.name) : undefined;
 
     for (const fn of iface.functions) {
       const seen = new Map<string, number>();
@@ -666,6 +683,17 @@ const validateFolds = (interfaces: InterfaceType[]): Diagnostic[] => {
         diagnostics.push({
           code: "FOLD004",
           message: `the call chain for \`${iface.name}.${fn.name}\` repeats the parameter ${duplicates.map((d) => `\`${d}\``).join(", ")} — a folded method takes the chain's parameters followed by its own, so the generated Go would declare the same name twice. Rename one of them.`,
+          ...at(fn.loc),
+        });
+      }
+
+      if (
+        handleField &&
+        [...chain, ...fn.params].some((p) => p.name === handleField)
+      ) {
+        diagnostics.push({
+          code: "FOLD004",
+          message: `the call chain for \`${iface.name}.${fn.name}\` uses the parameter \`${handleField}\`, which is also the field the generated Java class for \`${iface.name}\` holds its \`${root?.name}\` handle in — the class would declare two fields of that name. Rename the parameter.`,
           ...at(fn.loc),
         });
       }
@@ -751,32 +779,38 @@ export const validateModel = (
     }
   }
 
-  // The TS validator target hard-codes both names. Only worth reporting when a
-  // `Command` namespace exists but `Base` does not: a `ts` target with no `Command` at
-  // all is the ordinary case — validators are generated per model type and the
-  // dispatcher simply does not apply.
-  if (cfg.ts && definitions.Command && !definitions.Command.Base) {
+  // The two names the dispatcher is keyed on, `ts.commandNs` / `ts.commandBase` by
+  // configuration and `Command` / `Base` by default (#18). Reported against whatever this
+  // build actually asked for, or the message would name a convention the config overrode.
+  const commandNs = cfg.ts?.commandNs ?? COMMAND.ns;
+  const commandBase = cfg.ts?.commandBase ?? COMMAND.base;
+  const commands = definitions[commandNs];
+
+  // Only worth reporting when the namespace exists but the base does not: a `ts` target
+  // with no such namespace at all is the ordinary case — validators are generated per
+  // model type and the dispatcher simply does not apply.
+  if (cfg.ts && commands && !commands[commandBase]) {
     diagnostics.push({
       code: "MDL004",
-      message: `\`GenModel.Command\` has no \`Base\` type — the \`validateCommand\` dispatcher is only generated for a namespace named exactly \`Command\` holding a type named exactly \`Base\`, so it will be silently omitted. Found: ${
-        Object.keys(definitions.Command)
+      message: `\`GenModel.${commandNs}\` has no \`${commandBase}\` type — the \`validate${commandNs}\` dispatcher is only generated for a namespace named exactly \`${commandNs}\` holding a type named exactly \`${commandBase}\`, so it will be silently omitted. Found: ${
+        Object.keys(commands)
           .map((k) => `\`${k}\``)
           .join(", ") || "nothing"
-      }.`,
+      }. Both names are \`ts.commandNs\` / \`ts.commandBase\` if the model calls them something else.`,
     });
   }
 
   // The dispatcher branches on the discriminator property (it cannot use `instanceof`:
   // the command types are type aliases with no runtime value — see #48), so without one
-  // there is nothing to branch on and `validateCommand` is not emitted at all.
+  // there is nothing to branch on and the dispatcher is not emitted at all.
   if (
     cfg.ts &&
-    definitions.Command?.Base &&
-    !definitions.Command.Base.discriminator
+    commands?.[commandBase] &&
+    !commands[commandBase].discriminator
   ) {
     diagnostics.push({
       code: "MDL005",
-      message: `\`GenModel.Command.Base\` is not annotated \`@discriminator <prop>\` — the \`validateCommand\` dispatcher tells the commands apart by that property, so it will be silently omitted. Annotate \`Base\` with the property every command carries, e.g. \`@discriminator kind\`.`,
+      message: `\`GenModel.${commandNs}.${commandBase}\` is not annotated \`@discriminator <prop>\` — the \`validate${commandNs}\` dispatcher tells the commands apart by that property, so it will be silently omitted. Annotate \`${commandBase}\` with the property every command carries, e.g. \`@discriminator kind\`.`,
     });
   }
 

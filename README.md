@@ -175,18 +175,18 @@ rendered per target (e.g. a Java `Identifiers` interface, Go `const` blocks).
 
 ## Targets
 
-| Target             | Output                                                                                     | Maturity                                                  |
-| ------------------ | ------------------------------------------------------------------------------------------ | --------------------------------------------------------- |
-| **JSON Schema**    | `schema.json`                                                                              | ✅ Stable — backbone of the model pipeline                |
-| **Java model**     | Records, interfaces (Jackson `@JsonSubTypes` polymorphism), `Identifiers`                  | ✅ Most complete data target                              |
-| **Java binding**   | An FFM (Panama) caller for the shared library: records, enums, handles, folds, `Ffi`       | ✅ Compiled and run end to end; needs Java 22+            |
-| **Go model**       | Structs, interfaces, constructors w/ defaults, consts, enums                               | ✅ Stable                                                 |
-| **Go api**         | Go `interface` definitions for the API                                                     | ✅ Stable                                                 |
-| **Go CGo wrapper** | `package main` with `//export`ed C-ABI functions, C typedefs, handle tables, `InitLibrary` | ✅ The centerpiece                                        |
-| **Go stubs**       | Impl skeletons (`panic("not implemented yet")`) to fill in                                 | ✅ Stable                                                 |
-| **Shared library** | A `Makefile` next to the wrapper that links it with `-buildmode=c-shared`                  | ✅ Stable                                                 |
-| **TS validators**  | Ajv-based `validate.ts`                                                                    | ⚠️ Runs, but the dispatcher assumes a `Command` namespace |
-| **JS / N-API**     | _Currently a copy of the Go CGo wrapper_                                                   | ❌ Incomplete — not real Node bindings yet                |
+| Target             | Output                                                                                     | Maturity                                       |
+| ------------------ | ------------------------------------------------------------------------------------------ | ---------------------------------------------- |
+| **JSON Schema**    | `schema.json`                                                                              | ✅ Stable — backbone of the model pipeline     |
+| **Java model**     | Records, interfaces (Jackson `@JsonSubTypes` polymorphism), `Identifiers`                  | ✅ Most complete data target                   |
+| **Java binding**   | An FFM (Panama) caller for the shared library: records, enums, handles, folds, `Ffi`       | ✅ Compiled and run end to end; needs Java 22+ |
+| **Go model**       | Structs, interfaces, constructors w/ defaults, consts, enums                               | ✅ Stable                                      |
+| **Go api**         | Go `interface` definitions for the API                                                     | ✅ Stable                                      |
+| **Go CGo wrapper** | `package main` with `//export`ed C-ABI functions, C typedefs, handle tables, `InitLibrary` | ✅ The centerpiece                             |
+| **Go stubs**       | Impl skeletons (`panic("not implemented yet")`) to fill in                                 | ✅ Stable                                      |
+| **Shared library** | A `Makefile` next to the wrapper that links it with `-buildmode=c-shared`                  | ✅ Stable                                      |
+| **TS validators**  | Ajv-based `validate.ts`                                                                    | ✅ Runs; `ajv` is the consumer's to install    |
+| **JS / N-API**     | _Currently a copy of the Go CGo wrapper_                                                   | ❌ Incomplete — not real Node bindings yet     |
 
 ---
 
@@ -219,12 +219,12 @@ namespace GenApi {
 
 namespace GenModel {
   export namespace Command {
-    // the name MUST be "Command"
+    // `Command` by default — `ts.commandNs` if you call it something else
     /**
      * @interface                     // marks the polymorphic base
      * @discriminator kind            // property that tells subtypes apart
      */
-    export type Base = { kind: string }; // the base type MUST be named "Base"
+    export type Base = { kind: string }; // `Base` by default — `ts.commandBase`
 
     export type OpenStore = { kind: "OpenStore"; src: string };
     export type CloseStore = { kind: "CloseStore"; id: number };
@@ -237,8 +237,9 @@ Your Go/impl `execute` deserializes the JSON bytes into a `Command`, switches on
 minimal, stable ABI (one function that never changes shape) and prefer to evolve the
 protocol as versioned JSON.
 
-> The `Command` and `Base` names are **required** — renaming either silently disables
-> the generated `validateCommand` dispatcher. See
+> The dispatcher is generated for **one** namespace and its base type. `Command` / `Base`
+> are the defaults; renaming either without setting `ts.commandNs` / `ts.commandBase`
+> silently disables `validateCommand`. See
 > [`docs/model-contract.md`](./docs/model-contract.md#4-the-command-convention).
 
 See [`examples/command-model.ts`](./examples/command-model.ts).
@@ -337,17 +338,17 @@ defaults to `false` so that a new rule can never break an existing build.
 
 ### Config reference
 
-| Field     | Type                                                          | Notes                                                                                                        |
-| --------- | ------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
-| `source`  | `string`                                                      | The `.ts` file containing your `GenApi`/`GenModel` definitions. In a config file, defaults to that file.     |
-| `outDir`  | `string?`                                                     | Root every target's `path` is resolved against. Default `.`.                                                 |
-| `strict`  | `boolean?`                                                    | Abort on a problem with the input. Default `false` for `generate()`, `true` for the CLI.                     |
-| `verbose` | `boolean?`                                                    | Log per-file `UPDATED` / `NO CHANGES`.                                                                       |
-| `dryRun`  | `boolean?`                                                    | Compare against disk and report, but write nothing.                                                          |
-| `schema`  | `{ path?, label? }?`                                          | Emit JSON Schema.                                                                                            |
-| `ts`      | `{ path?, label? }?`                                          | Emit Ajv validators.                                                                                         |
-| `java`    | `{ pkg, path?, classSuffixes?, additionalClasses?, hooks? }?` | Emit Java. `hooks` and `additionalClasses` allow project-specific extension.                                 |
-| `go`      | `GoCfg?`                                                      | Emit Go. Sub-keys `model` / `api` / `cgo` / `impl` each toggle their generator; `cgo` and `impl` need `api`. |
+| Field     | Type                                                                       | Notes                                                                                                               |
+| --------- | -------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| `source`  | `string`                                                                   | The `.ts` file containing your `GenApi`/`GenModel` definitions. In a config file, defaults to that file.            |
+| `outDir`  | `string?`                                                                  | Root every target's `path` is resolved against. Default `.`.                                                        |
+| `strict`  | `boolean?`                                                                 | Abort on a problem with the input. Default `false` for `generate()`, `true` for the CLI.                            |
+| `verbose` | `boolean?`                                                                 | Log per-file `UPDATED` / `NO CHANGES`.                                                                              |
+| `dryRun`  | `boolean?`                                                                 | Compare against disk and report, but write nothing.                                                                 |
+| `schema`  | `{ path?, label? }?`                                                       | Emit JSON Schema.                                                                                                   |
+| `ts`      | `{ path?, label?, commandNs?, commandBase? }?`                             | Emit Ajv validators. The two names key the `validate<Ns>` dispatcher; default `Command` / `Base`.                   |
+| `java`    | `{ pkg, path?, classSuffixes?, additionalClasses?, hooks?, jacksonPkg? }?` | Emit Java. `hooks` and `additionalClasses` allow project-specific extension; `jacksonPkg` reaches a shaded Jackson. |
+| `go`      | `GoCfg?`                                                                   | Emit Go. Sub-keys `model` / `api` / `cgo` / `impl` each toggle their generator; `cgo` and `impl` need `api`.        |
 
 `generate()` returns `{ diagnostics, files }` — everything wrong with the input whether
 or not `strict` acted on it, and every file produced, marked `written` or `unchanged`.
@@ -445,8 +446,9 @@ examples/
 
 ## Known gaps
 
-The extraction front-end and the JS/N-API target have rough edges — regex-based
-signature parsing and the incomplete napi target among them.
+The JS/N-API target is the incomplete one — it still emits a copy of the Go CGo wrapper.
+The accepted signature grammar is also narrow by design: `(a: T, b: U) => R` over basic and
+declared types, with anything else reported rather than emitted.
 See [Known limitations](./docs/known-limitations.md) for the consumer-facing list, with
 symptoms and workarounds.
 

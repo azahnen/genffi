@@ -15,12 +15,7 @@ export type ValueMapper = ValueMapping & {
 };
 export type LangMapper = {
   type: (type: string, apiPkg?: string) => string;
-  value: (
-    type: string,
-    value: string,
-    prefix?: string,
-    pointer?: boolean,
-  ) => string;
+  value: (type: string, value: string, prefix?: string) => string;
   isCustom: (type: string) => boolean;
   isArray: (type: string) => boolean;
   bridge: (i: InterfaceType, f: FunctionType, special: Special) => string;
@@ -32,6 +27,73 @@ export type LangMapper = {
  */
 export const needsLength = (type: string): boolean =>
   type.endsWith("[]") || type === "Uint8Array";
+
+/**
+ * `api.interfaces`, reordered so that every interface producing a `@fold` is visited
+ * before the fold itself.
+ *
+ * A fold's navigation chain is recorded in `special.folded` when the *producing* method is
+ * visited and read back when the folded interface emits its own methods, so a walk in
+ * plain declaration order emits a body referencing an unassigned `folded` — with the
+ * chain's parameters missing from the signature — for any fold declared above its
+ * producer (#50). Ordering the walk instead of ordering the source is what makes
+ * declaration order stop mattering.
+ *
+ * The sort is **stable**: ready interfaces are taken in declaration order, so a source
+ * that was already correct comes out in exactly the order it was written and no emitted
+ * output moves. That also preserves the first-producer-wins rule a multi-producer fold
+ * depends on (FOLD001) — producers keep their relative order, only folds move down.
+ *
+ * Every walk that records or reads a chain has to use this: `bridgeToLang` through
+ * `src/go/cgo.ts`, `exportsOf` for the Java target, and `validateFolds`, which reports
+ * *which* producer won.
+ */
+export const foldOrder = (interfaces: InterfaceType[]): InterfaceType[] => {
+  const folds = new Set(interfaces.filter((i) => i.fold).map((i) => i.name));
+
+  if (folds.size === 0) {
+    return interfaces;
+  }
+
+  const declared = new Set(interfaces.map((i) => i.name));
+
+  // Folded type → the interfaces producing it, all of which must be visited first. A
+  // method returning its own interface's type is skipped: it is not a chain link, and as
+  // an edge it would be a cycle.
+  const producers = new Map<string, Set<string>>();
+  for (const i of interfaces) {
+    for (const f of i.functions) {
+      if (
+        folds.has(f.returnType) &&
+        declared.has(f.returnType) &&
+        f.returnType !== i.name
+      ) {
+        const set = producers.get(f.returnType) ?? new Set<string>();
+        set.add(i.name);
+        producers.set(f.returnType, set);
+      }
+    }
+  }
+
+  const ordered: InterfaceType[] = [];
+  const visited = new Set<string>();
+  const pending = [...interfaces];
+
+  while (pending.length > 0) {
+    const ready = pending.findIndex((i) =>
+      [...(producers.get(i.name) ?? [])].every((p) => visited.has(p)),
+    );
+
+    // Nothing ready means the fold graph has a cycle — mutually producing folds, which no
+    // ordering can fix. Take the earliest remaining interface rather than spin: the output
+    // is broken either way, and refusing to terminate would be worse than emitting it.
+    const [next] = pending.splice(ready === -1 ? 0 : ready, 1);
+    visited.add(next.name);
+    ordered.push(next);
+  }
+
+  return ordered;
+};
 
 export const langMapper = (
   typeMapper: TypeMapper,

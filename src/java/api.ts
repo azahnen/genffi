@@ -404,20 +404,41 @@ const methodBody = (lang: JavaLang, e: CExport, source: Source): string => {
 const declaredParams = (f: FunctionType, lang: JavaLang): string =>
   f.params.map((p) => `${lang.type(p.type)} ${p.name}`).join(", ");
 
+/**
+ * The `try` a wrapper method's body sits in: with a confined arena when the body needs one,
+ * plain when it does not (#65).
+ *
+ * The arena pays for three things — the out-parameter cells, the inbound marshaling of
+ * anything that has to become native memory (a string, an array, a `Uint8Array`, a struct),
+ * and the storage the linker asks *us* for when a struct comes back by value. A call whose
+ * arguments are all scalars — a number, a boolean, an enum ordinal, a handle index — and
+ * which has no out-parameter touches none of them, so `Arena.ofConfined()` is an allocation
+ * and a close per call, paid for nothing. That is also the common case in a hot loop.
+ *
+ * Decided by asking the *body* rather than re-deriving the condition from the `CExport`,
+ * for the same reason `generateClib` derives the Go import list from what it emitted: the
+ * two cannot then disagree. Opening an arena the body ignores is merely wasteful, but
+ * skipping one it uses does not compile — so `ffm-compile.test.ts` is what would catch a
+ * mistake here, and it compiles every shape in `ffm.fixtures.ts`.
+ */
+const tryOpen = (body: string): string =>
+  body.includes("arena") ? `try (Arena arena = Arena.ofConfined()) {` : `try {`;
+
 const method = (
   lang: JavaLang,
   e: CExport,
   source: Source,
   modifier: string,
 ): string => {
-  const body = methodBody(lang, e, source)
+  const raw = methodBody(lang, e, source);
+  const body = raw
     .split("\n")
     .map((line) => (line === "" ? "" : `      ${line}`))
     .join("\n");
 
   return `
   public ${modifier}${returnTypeOf(lang, e)} ${e.func.name}(${declaredParams(e.func, lang)}) {
-    try (Arena arena = Arena.ofConfined()) {
+    ${tryOpen(raw)}
 ${body}
     } catch (Throwable t) {
       throw Ffi.rethrow(t);
@@ -489,12 +510,18 @@ const asyncMethod = (
     ? `java.util.concurrent.CompletableFuture.runAsync(() -> ${helper}(${FUTURE}), Ffi.ASYNC)`
     : `java.util.concurrent.CompletableFuture.supplyAsync(() -> ${helper}(${FUTURE}), Ffi.ASYNC)`;
 
+  const startBody = methodBody(lang, start, source).replace(
+    `return ${RET};`,
+    `${FUTURE} = ${RET};`,
+  );
+  const awaitBody = methodBody(lang, await_, () => FUTURE);
+
   return `
   public ${modifier}${future} ${start.func.name}(${declaredParams(start.func, lang)}) {
     final long ${FUTURE};
 
-    try (Arena arena = Arena.ofConfined()) {
-${indent(methodBody(lang, start, source).replace(`return ${RET};`, `${FUTURE} = ${RET};`), "      ")}
+    ${tryOpen(startBody)}
+${indent(startBody, "      ")}
     } catch (Throwable t) {
       throw Ffi.rethrow(t);
     }
@@ -503,11 +530,8 @@ ${indent(methodBody(lang, start, source).replace(`return ${RET};`, `${FUTURE} = 
   }
 
   private static ${nothing ? "void" : returns} ${helper}(long ${FUTURE}) {
-    try (Arena arena = Arena.ofConfined()) {
-${indent(
-  methodBody(lang, await_, () => FUTURE),
-  "      ",
-)}
+    ${tryOpen(awaitBody)}
+${indent(awaitBody, "      ")}
     } catch (Throwable t) {
       throw Ffi.rethrow(t);
     }
@@ -677,7 +701,9 @@ const generateHandle = (
 
     closed = true;
 
-    try (Arena arena = Arena.ofConfined()) {
+    // No arena: a closer takes the handle index and nothing else, so there is nothing to
+    // marshal and no out-parameter to allocate (#65).
+    try {
       Ffi.${closer.symbol}$MH.invokeExact(handle);
     } catch (Throwable t) {
       throw Ffi.rethrow(t);

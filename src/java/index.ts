@@ -13,6 +13,7 @@ import {
   generateDataRecord,
   generateIdentifiersClass,
   generateInterface,
+  JACKSON,
 } from "./data.js";
 
 export type OnNamespace = (
@@ -44,6 +45,8 @@ export const generateJava = (
   suffixNs: string[],
   additionalClasses: ClassGenerators = [],
   hooks?: Hooks,
+  /** Where the Jackson annotations come from; see `JavaCfg.jacksonPkg` (#18). */
+  jacksonPkg: string = JACKSON,
 ): Result => {
   const definitions = schema.definitions || {};
   let consts: Defs = [];
@@ -114,6 +117,7 @@ export const generateJava = (
             suffixNs,
             nsDiscriminators,
             nsDiscriminator,
+            jacksonPkg,
           ),
         ),
       );

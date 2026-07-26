@@ -73,6 +73,26 @@ describe("@handle lifecycle", () => {
     expect(code).toContain("var init cInit = clib.NewInit()");
     expect(code).toContain("stores = init.Stores()");
   });
+
+  // `NewInit` is a name in the *consumer's* code, so it was an unstated requirement on
+  // every project until `go.cgo.factory` (#18). Only the function name is configurable —
+  // the `clib.` qualifier is the package genffi put the wrapper next to.
+  it("should call the configured factory instead", () => {
+    const custom = generateCgoWrapper(
+      "fold",
+      generateApi(fixture("fold")),
+      "test",
+      "api",
+      "example.com/mod",
+      [],
+      {},
+      undefined,
+      "Bootstrap",
+    ).files[0].content;
+
+    expect(custom).toContain("var init cInit = clib.Bootstrap()");
+    expect(custom).not.toContain("NewInit");
+  });
 });
 
 describe("@throws and @optional out-parameters", () => {
@@ -179,15 +199,25 @@ describe("multi-level @fold", () => {
 describe("@fold declared before its producer", () => {
   const code = wrap("fold-order");
 
-  // Pins the documented failure mode rather than leaving it unspecified. The chain was
-  // never recorded, so the body references a `folded` that is never assigned and the
-  // signature has neither the handle nor the chain's `basePath` — the emitted package
-  // does not compile. Compare `BlobReader_Path` in the fixture above, which gets
-  // `(handle int64, basePath *C.char)` and a `folded := …` line.
-  it("should emit an unassigned `folded` and drop the chain parameters", () => {
-    expect(code).toContain("func Peek_Value() *C.char");
-    expect(code).toContain("return C.CString(folded.Value())");
-    expect(code).not.toContain("folded :=");
+  // Declaration order used to decide this: the chain was read before it was recorded, so
+  // the body referenced an unassigned `folded` and the signature had neither the handle
+  // nor the chain's `basePath` (#50). `foldOrder` walks producers first, so the output is
+  // now identical to the correctly-ordered fixture's.
+  it("should record the chain anyway and take the chain parameters", () => {
+    expect(code).toContain("func Peek_Value(handle int64, basePath *C.char)");
+    expect(code).toContain(
+      "folded := getStoreHandle(handle).Peek(C.GoString(basePath))",
+    );
+  });
+
+  // The invariant behind the fix, stated so it holds for any shape and not just this
+  // one: a function that navigates through `folded` has to assign it first.
+  it("should never use `folded` in a body that does not assign it", () => {
+    for (const fn of code.split("//export ").slice(1)) {
+      if (fn.includes("folded.")) {
+        expect(fn, fn.split("\n")[0]).toContain("folded :=");
+      }
+    }
   });
 });
 

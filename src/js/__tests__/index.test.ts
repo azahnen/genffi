@@ -68,6 +68,39 @@ describe("generateJsValidators", () => {
     );
   });
 
+  // Both names were the emitter's own vocabulary until #18, so a model whose envelope is
+  // called anything else got no dispatcher and no explanation. `Event` in the fixture is
+  // that model: same shape, different names, and it must come out with per-type validators
+  // only — until the configuration points the dispatcher at it, discriminator and all.
+  it("should emit no dispatcher for a union that is not the configured one", () => {
+    expect(validator.content).toMatch(/export const validateEventStarted =/);
+    expect(validator.content).not.toMatch(/export const validateEvent =/);
+  });
+
+  it("should dispatch on the configured namespace and base", () => {
+    const custom = generateJsValidators(
+      schema,
+      "test",
+      "validate",
+      "./s.json",
+      {
+        ns: "Event",
+        base: "Head",
+      },
+    ).files[0].content;
+
+    expect(custom).toMatch(
+      /export const validateEvent = \(data: \{ type: string/,
+    );
+    expect(custom).toMatch(
+      /if \(data\.type === "Started"\) \{validateEventStarted\(data\); return;\}/,
+    );
+    // The base is excluded from the branches, and the other union no longer gets one.
+    expect(custom).not.toMatch(/validateEventHead\(data\); return;/);
+    expect(custom).not.toMatch(/export const validateCommand =/);
+    expect(custom).toMatch(/throw new Error\("invalid Event"\)/);
+  });
+
   // import *assertions* were replaced by import *attributes*, and the old `assert`
   // spelling is gone from Node — a generated file carrying it dies with
   // `SyntaxError: Unexpected identifier 'assert'` before anything runs. Neither

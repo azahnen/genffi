@@ -116,12 +116,21 @@ public ${toType(entry)} ${key}() {
     return code;
   };
 
+/**
+ * Where the Jackson annotations live when nobody says otherwise. The real package — this
+ * emitter used to write one downstream project's *shaded* prefix
+ * (`shadow.com.fasterxml.jackson`) unconditionally, which compiles only inside that
+ * project (#18). Override with `java.jacksonPkg`.
+ */
+export const JACKSON = "com.fasterxml.jackson";
+
 export const generateInterface =
   (
     schema: Definition,
     suffixNs: string[],
     discriminators: { [key: string]: string },
     discriminatorKey?: string,
+    jacksonPkg: string = JACKSON,
   ): Generator =>
   (name: string, pkg: string): string => {
     const properties = schema.properties || {};
@@ -134,8 +143,8 @@ package ${pkg};
 
     if (discriminatorKey) {
       code += `
-import shadow.com.fasterxml.jackson.annotation.JsonSubTypes;
-import shadow.com.fasterxml.jackson.annotation.JsonTypeInfo;
+import ${jacksonPkg}.annotation.JsonSubTypes;
+import ${jacksonPkg}.annotation.JsonTypeInfo;
 
 @JsonTypeInfo(use = JsonTypeInfo.Id.NAME, include = JsonTypeInfo.As.EXISTING_PROPERTY, property = "${discriminatorKey}", visible = true)
 @JsonSubTypes({`;

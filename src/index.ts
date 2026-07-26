@@ -24,7 +24,7 @@ import {
   generateJava,
   type Hooks,
 } from "./java/index.js";
-import { generateJsValidators } from "./js/index.js";
+import { COMMAND, generateJsValidators } from "./js/index.js";
 import { generateJsonSchema, type SchemaResult } from "./json-schema/index.js";
 
 export type { Definition, DefinitionOrBoolean } from "typescript-json-schema";
@@ -61,14 +61,36 @@ export type GenLangCfg = GenCfg & {
   pkg: string;
 };
 
+/**
+ * The TypeScript validator target. `GenCfg` plus the two names the `validate<Ns>`
+ * dispatcher is keyed on.
+ *
+ * They used to be hard-coded to one downstream project's vocabulary (#18). Defaulting them
+ * to the same strings keeps every existing config working, while a project that calls its
+ * message envelope something else can now say so instead of silently getting no dispatcher.
+ */
+export type TsCfg = GenCfg & {
+  /**
+   * The `GenModel` namespace whose members get a dispatcher — `validate<commandNs>(data)`,
+   * branching on the discriminator. Defaults to `Command`. A model with no such namespace
+   * is the ordinary case and reports nothing.
+   */
+  commandNs?: string;
+  /**
+   * The type inside it carrying `@discriminator`, excluded from the branches because it is
+   * the base rather than a case. Defaults to `Base`.
+   */
+  commandBase?: string;
+};
+
 export type GoPkgCfg = {
   pkg?: string;
 };
 
-export type GoApiCfg = GoPkgCfg & {
-  cgo?: boolean;
-  cgoPkg?: string;
-};
+// `GoApiCfg` — `GoPkgCfg & { cgo?: boolean; cgoPkg?: string }` — stood here and is gone
+// (#54/#57). `GoCfg.api` was always a plain `GoPkgCfg`, so the two extra fields were
+// unreachable: setting them got no error and no effect. They read like an earlier design
+// where `cgo` hung off `api`, and `CFG008` says it belongs under `go.cgo` instead.
 
 export type GoCgoCfg = GoPkgCfg & {
   /**
@@ -77,6 +99,17 @@ export type GoCgoCfg = GoPkgCfg & {
    * segment of `module`, and is what the emitted `Makefile` builds.
    */
   lib?: string;
+  /**
+   * The factory function `InitLibrary` calls to obtain every `@singleton`, in the `cgo`
+   * package — the one function a consumer has to write by hand. Defaults to `NewInit`, so
+   * the generated line is `var init cInit = clib.NewInit()`.
+   *
+   * Configurable because the name is otherwise a bare assumption about the consumer's own
+   * code (#18): a project with a `Bootstrap()` or `Provide()` convention had no way to say
+   * so. Only the function name is yours — the `clib.` qualifier is the package genffi
+   * emitted the wrapper next to, and the `cInit` interface is generated to match the api.
+   */
+  factory?: string;
 };
 
 export type GoModelCfg = GoPkgCfg & {
@@ -125,6 +158,17 @@ export type JavaCfg = GenLangCfg & {
   additionalClasses?: ClassGenerators;
   hooks?: Hooks;
   api?: JavaApiCfg;
+  /**
+   * The package the Jackson annotations on a polymorphic base are imported from. Defaults
+   * to `com.fasterxml.jackson`, i.e. `com.fasterxml.jackson.annotation.JsonSubTypes`.
+   *
+   * Set it to reach a **shaded** copy — `shadow.com.fasterxml.jackson`, `org.example.shaded
+   * .com.fasterxml.jackson` — which is the only reason this exists: the emitter wrote one
+   * project's shading prefix unconditionally, so everyone else got records that did not
+   * compile (#18). Only read when a namespace has a `@discriminator` base; a model with no
+   * polymorphism imports nothing.
+   */
+  jacksonPkg?: string;
 };
 
 export type Cfg = {
@@ -140,7 +184,7 @@ export type Cfg = {
   outDir?: string;
   go?: GoCfg;
   java?: JavaCfg;
-  ts?: GenCfg;
+  ts?: TsCfg;
   schema?: GenCfg;
   verbose?: boolean;
   /**
@@ -206,6 +250,13 @@ const basePathOf = (
  * own directory, which is where the schema lands in none of the examples (#52). Only
  * `generate()` sees both paths, so only it can resolve them against each other. Posix
  * separators: this is a module specifier, not a filesystem path.
+ *
+ * The `schemaBase === undefined` arm is a **guard, not a case** (#72). A `ts` target
+ * without a `schema` target is CFG009, and `stage()` returns on that unconditionally —
+ * with or without `strict` — before any generator runs, so `generate()` never calls this
+ * without a schema path. It returns the same `./schema.json` that
+ * `generateJsValidators` defaults to, which keeps the fallback consistent for a caller
+ * driving the generator directly; that default *is* reachable and is a different question.
  */
 const schemaImportFrom = (tsBase: string, schemaBase?: string): string => {
   if (schemaBase === undefined) {
@@ -298,6 +349,7 @@ export const generate = (cfg: Cfg): GenerateResult => {
         tsBase,
         schemaCfg && basePathOf(cfg, schemaCfg, "schema"),
       ),
+      { ns: ts.commandNs ?? COMMAND.ns, base: ts.commandBase ?? COMMAND.base },
     );
 
     emit(code, tsBase, "ts");
@@ -314,6 +366,7 @@ export const generate = (cfg: Cfg): GenerateResult => {
       java.classSuffixes || [],
       java.additionalClasses || [],
       java.hooks,
+      java.jacksonPkg,
     );
 
     emit(code, javaBase, "java");
@@ -369,6 +422,7 @@ export const generate = (cfg: Cfg): GenerateResult => {
           [],
           {},
           go.cgo.lib,
+          go.cgo.factory,
         );
 
         emit(code, goBase, "go.cgo");

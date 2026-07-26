@@ -124,13 +124,20 @@ error, no files.
 
 `model` is independent of all three.
 
-### `cgo.lib` — the shared library's name
+### `cgo.lib` and `cgo.factory`
 
-`GoCgoCfg` is `GoPkgCfg` plus one field:
+`GoCgoCfg` is `GoPkgCfg` plus two fields:
 
-| Field | Type      | Notes                                                                                                                                                         |
-| ----- | --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `lib` | `string?` | Library name without the platform's `lib` prefix or extension. Defaults to the last segment of `module`, so `github.com/example/blobstore` gives `blobstore`. |
+| Field     | Type      | Notes                                                                                                                                                         |
+| --------- | --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `lib`     | `string?` | Library name without the platform's `lib` prefix or extension. Defaults to the last segment of `module`, so `github.com/example/blobstore` gives `blobstore`. |
+| `factory` | `string?` | The function `InitLibrary` calls for every `@singleton`. Default `NewInit`, giving `var init cInit = clib.NewInit()`.                                         |
+
+`factory` names a function in **your** code — the one thing the CGo target requires you to
+write — so it is configurable for a project whose convention is `Bootstrap()` or
+`Provide()`. Only the name: the `clib.` qualifier is the package genffi emitted the wrapper
+next to, and the `cInit` interface it must satisfy is generated from the api. See
+[the api contract](api-contract.md#4-lifecycle-tags).
 
 It is what the emitted `<cgo.pkg>/main/Makefile` builds and what a foreign caller passes
 to `System.loadLibrary` or `dlopen` — and [`java.api`](#java) picks it up by default, so
@@ -173,9 +180,24 @@ gen/go/example/impl/gen.go
 | `classSuffixes`     | `string[]?`        | Namespaces whose name is appended to each class, so `Command.Open` becomes `OpenCommand`. |
 | `additionalClasses` | `ClassGenerators?` | Extra generators appended to the output.                                                  |
 | `hooks`             | `Hooks?`           | `onNamespace` / `onClass` for project-specific extension.                                 |
+| `jacksonPkg`        | `string?`          | Package the Jackson annotations are imported from. Default `com.fasterxml.jackson`.       |
 | `api`               | `JavaApiCfg?`      | The `GenApi`-driven FFM binding. From `GenApi`, unlike everything above it.               |
 
 Output goes to `<outDir>/<java.path>/<pkg as directories>/<Type>.java`.
+
+### `java.jacksonPkg` — for a shaded Jackson
+
+A polymorphic base (`@interface` + `@discriminator`) becomes a Jackson `@JsonSubTypes`
+interface, and those annotations have to be imported from wherever the consuming project
+actually has them:
+
+```ts
+java: { pkg: "com.example.model", jacksonPkg: "shadow.com.fasterxml.jackson" }
+```
+
+The default is the real package, `com.fasterxml.jackson`. Set it only if you shade — and
+note that a wrong value fails at `javac`, not here: genffi writes the import it is told to.
+A model with no polymorphic base imports nothing and never reads this.
 
 ### `java.api` — the FFM binding
 
@@ -200,7 +222,18 @@ runtime.
 
 ## `ts`
 
-`GenCfg` only — `path` (default `ts`) and `label`. One `validate.ts` is written there.
+`GenCfg` — `path` (default `ts`) and `label` — plus the two names the dispatcher is keyed
+on. One `validate.ts` is written there.
+
+| Field         | Type      | Notes                                                                                     |
+| ------------- | --------- | ----------------------------------------------------------------------------------------- |
+| `commandNs`   | `string?` | The `GenModel` namespace that gets a `validate<Ns>(data)` dispatcher. Default `Command`.  |
+| `commandBase` | `string?` | The `@discriminator`-carrying type inside it, excluded from the branches. Default `Base`. |
+
+A model with no such namespace is the ordinary case: per-type validators are still
+generated and nothing is reported. A namespace **without** the base, or a base without
+`@discriminator`, is the half-configured shape — **MDL004** / **MDL005**. See
+[the model contract](model-contract.md#4-the-command-convention).
 
 **`ts` requires `schema` (CFG009).** The emitted validators read the schema at runtime,
 so the schema target has to write it. The import specifier is computed from the two
@@ -249,11 +282,3 @@ Two deliberate exceptions:
 - **`java.additionalClasses`** content is passed through byte-identically, in both its
   verbatim and its generator form. genffi decides where that file lands, not what it
   says, so it does not sign it. Emit your own banner if you want one.
-
----
-
-## Known config warts
-
-- **`GoApiCfg` is exported from the package but referenced nowhere.** `GoCfg.api` is a
-  plain `GoPkgCfg`; the `cgo` / `cgoPkg` fields on `GoApiCfg` are vestigial. Do not
-  treat it as part of the API.

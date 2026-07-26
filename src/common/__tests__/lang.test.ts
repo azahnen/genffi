@@ -1,8 +1,9 @@
 import { describe, expect, it } from "vitest";
-import type { FunctionType, InterfaceType } from "../api.ts";
+import type { FunctionType, InterfaceType, Type } from "../api.ts";
 import {
   type BridgeMapping,
   bridgeToLang,
+  foldOrder,
   type Special,
   type TypeMapper,
   typeToLang,
@@ -80,6 +81,87 @@ const bridge: BridgeMapping = {
   funcDef: (name, params, returns, body) =>
     `funcDef_${name}_${params}_${returns}_${body}`,
 };
+
+describe("foldOrder", () => {
+  const iface = (
+    name: string,
+    fold: boolean,
+    returns: string[] = [],
+  ): InterfaceType => ({
+    name,
+    singleton: false,
+    handle: false,
+    fold,
+    functions: returns.map((returnType, i) => ({
+      name: `m${i}`,
+      params: [],
+      returnType: returnType as Type,
+      returnOptional: false,
+      throws: false,
+      async: false,
+    })),
+  });
+
+  const names = (interfaces: InterfaceType[]) =>
+    foldOrder(interfaces).map((i) => i.name);
+
+  it("should leave an api with no folds exactly as declared", () => {
+    const interfaces = [iface("A", false, ["string"]), iface("B", false)];
+
+    expect(foldOrder(interfaces)).toBe(interfaces);
+  });
+
+  // The stability that keeps every existing snapshot in place: a correctly ordered source
+  // must come out unchanged, not merely valid.
+  it("should not move anything when the producer is already declared first", () => {
+    expect(
+      names([iface("Root", false, ["Leaf"]), iface("Leaf", true, ["string"])]),
+    ).toEqual(["Root", "Leaf"]);
+  });
+
+  it("should move a fold below its producer", () => {
+    expect(
+      names([iface("Leaf", true, ["string"]), iface("Root", false, ["Leaf"])]),
+    ).toEqual(["Root", "Leaf"]);
+  });
+
+  // A two-level chain, declared upside down: `Mid` produces `Leaf` but is itself produced
+  // by `Root`, so both have to move and one pass over the list is not enough.
+  it("should order a whole chain, not just one link", () => {
+    expect(
+      names([
+        iface("Leaf", true, ["string"]),
+        iface("Mid", true, ["Leaf"]),
+        iface("Root", false, ["Mid"]),
+      ]),
+    ).toEqual(["Root", "Mid", "Leaf"]);
+  });
+
+  // Which producer wins is FOLD001's business, and it reports the *second* — so the two
+  // have to agree on which one that is. Producers keep their relative order.
+  it("should keep two producers of one fold in declaration order", () => {
+    expect(
+      names([
+        iface("Fold", true, ["string"]),
+        iface("Second", false, ["Fold"]),
+        iface("First", false, ["Fold"]),
+      ]),
+    ).toEqual(["Second", "First", "Fold"]);
+  });
+
+  // No ordering satisfies mutually producing folds. Terminating with broken output beats
+  // spinning: the shape is invalid either way.
+  it("should terminate on a cycle instead of looping", () => {
+    expect(names([iface("A", true, ["B"]), iface("B", true, ["A"])])).toEqual([
+      "A",
+      "B",
+    ]);
+  });
+
+  it("should ignore a method returning its own interface", () => {
+    expect(names([iface("Self", true, ["Self"])])).toEqual(["Self"]);
+  });
+});
 
 describe("typeToLang", () => {
   it("should map basic types correctly", () => {

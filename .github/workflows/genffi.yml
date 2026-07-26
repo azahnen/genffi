@@ -103,6 +103,46 @@ jobs:
       - run: npm ci
       - name: 🔨 Build
         run: node --run build
+      # publint and attw (both wired into the build) validate the *shape* of the tarball —
+      # exports, types, resolution. Neither installs it, and only an install can catch a
+      # runtime dependency that is undeclared, mis-scoped or nested rather than hoisted:
+      # `typescript` was imported at runtime while declared as a devDependency, and every
+      # local run stayed green because the dev install happened to provide it. So this
+      # installs what a consumer installs, into a directory that has nothing else in it,
+      # and drives one real `generate()` — which reaches both `typescript` and
+      # `typescript-json-schema` through the TypeScript gate and the schema pass.
+      - name: 📦 Install the packed tarball and generate from it
+        run: |
+          set -euo pipefail
+          # The filename is the last line on stdout, the contents listing goes to stderr.
+          # Not `--silent`, which suppresses the filename as well; `--ignore-scripts` keeps
+          # `prepare` (lefthook) from writing to the same stdout.
+          tarball="$(npm pack --ignore-scripts --pack-destination "$RUNNER_TEMP" | tail -1)"
+          mkdir -p "$RUNNER_TEMP/smoke"
+          cd "$RUNNER_TEMP/smoke"
+          npm init -y > /dev/null
+          npm install --omit=dev --ignore-scripts "$RUNNER_TEMP/$tarball"
+          cat > defs.ts <<'TS'
+          export namespace GenModel {
+            export namespace Thing {
+              export type Base = { id: string; size: number };
+            }
+          }
+          TS
+          node --input-type=module -e '
+            const { generate } = await import("genffi");
+            const { files, diagnostics } = generate({
+              source: "./defs.ts",
+              schema: { path: "out" },
+              strict: true,
+            });
+            if (files.length === 0) {
+              throw new Error("the installed package generated nothing");
+            }
+            console.log(`generated ${files.map((f) => f.path).join(", ")}`);
+            console.log(`diagnostics: ${diagnostics.length}`);
+          '
+
 #      - name: 🚀 Release
 #        env:
 #          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

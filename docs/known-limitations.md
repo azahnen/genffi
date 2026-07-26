@@ -10,18 +10,24 @@ For the rules genffi actively checks, see [validation](validation.md).
 
 ## Extraction
 
-### A method genffi cannot parse is dropped or corrupted, not reported
+### Only `(a: T, b: U) => R` signatures cross the boundary
 
-**Symptom.** A method is missing from the generated FFI, or its signature is subtly
-wrong — a union return truncated to its first member, a parameter carrying a fragment
-of another type.
+**Symptom.** Generation reports `API002`, `API003` or `API007` for a method, and it is
+absent from the generated FFI.
 
-**Cause.** Signatures are read with a regular expression over the printed type rather
-than through the compiler's signature API.
+**Cause.** The C ABI has no representation for a function-typed parameter, a union, a
+generic or an inline object type. Signatures are read through the TypeScript checker, so
+the type in the message is exactly what you wrote.
 
-**Workaround.** Keep to `(a: T, b: U) => R`: no function-typed parameters, no unions,
-no generics. Run with [`strict`](validation.md) and these become `API002`, `API003` and
-`API007` instead of silence.
+**Workaround.** Keep to `(a: T, b: U) => R` over basic and `GenApi`-declared types. Use
+`@optional` for a value that may be absent rather than a `| undefined` return, and declare
+an `export type` instead of an inline object.
+
+**Was worse.** Until 2026-07-26 the signature was read by a regex over the printed type,
+which _corrupted_ two of these shapes rather than refusing them: a function-typed parameter
+had its own return type read as the method's, and a union return was truncated to its first
+member with the optionality silently lost. Without `strict` that reached the emitters and
+failed there, as `Unknown type: (value` with no file or line — or did not fail at all.
 
 _internal #17_
 
@@ -60,8 +66,16 @@ _internal #46_
 ### It needs `ajv` on the consumer's side
 
 The emitted file is the only generated output with a runtime dependency: `import { Ajv }
-from "ajv"`. genffi does not vendor it, and nothing in the generated tree declares it —
-add it to the consuming project yourself.
+from "ajv"`. genffi does not vendor it — add it to the consuming project yourself.
+
+genffi declares it as an **optional peer dependency** (`^8.20.0`), which is what it
+actually is: nothing in genffi imports ajv, it appears only inside the template literal
+that writes `validate.ts`. So a project that does not use the `ts` target installs nothing
+extra, and one that does gets a version range to satisfy and a warning from npm if it
+does not. It used to be a plain `dependency`, which shipped ajv to every consumer and
+still gave the ones who needed it no compatibility guarantee.
+
+_internal #40_
 
 It **does** run, as of 2026-07-26. Two defects previously stopped it: an import of
 `"../index.ts"`, a barrel genffi never generates, and a hard-coded `./schema.json` that
@@ -82,14 +96,24 @@ not.
 
 ---
 
-## Hard-coded to one consumer
+## Conventions you can now configure
 
-Three things assume a specific downstream project and are not configurable:
+Three things used to assume one specific downstream project. All three are configuration
+now, with defaults that keep the convention:
 
-- the `validateCommand` dispatcher requires a namespace named exactly `Command` holding
-  a type named exactly `Base`
-- the CGo wrapper calls `clib.NewInit()` by that exact name
-- the Java output uses shaded `shadow.com.fasterxml.jackson` imports
+| What                                      | Config                            | Default                 |
+| ----------------------------------------- | --------------------------------- | ----------------------- |
+| the namespace the dispatcher is built for | `ts.commandNs` / `ts.commandBase` | `Command` / `Base`      |
+| the factory `InitLibrary` calls           | `go.cgo.factory`                  | `NewInit`               |
+| where the Jackson annotations come from   | `java.jacksonPkg`                 | `com.fasterxml.jackson` |
+
+The Jackson default **changed**: the emitter used to write `shadow.com.fasterxml.jackson`
+unconditionally, the shading prefix of one project, so everyone else got a polymorphic base
+that did not compile. If you shade Jackson, set `java.jacksonPkg` to your prefix.
+
+What is still fixed: a polymorphic base is recognized by `@discriminator` wherever it
+appears, but `MDL003` only checks a type literally named `Base`, and the Go and Java
+emitters name the generated marker interface after that type.
 
 _internal #18_
 
@@ -151,11 +175,22 @@ True for GCC, Clang and MSVC without `-fshort-enums`, and genffi never emits an
 enumerator large enough to widen one. It is the single layout fact not taken from the
 platform.
 
-### One arena per call
+### One arena per call that needs native memory
 
-Each wrapper method opens an `Arena.ofConfined()` for its arguments and closes it on
-return. Correct, and an allocation per call — measurable in a hot loop, not yet
-optimized.
+A wrapper method opens an `Arena.ofConfined()` for its arguments and closes it on return —
+one allocation per call, measurable in a hot loop.
+
+A call that needs no native memory no longer opens one: if every argument is a scalar (a
+number, a boolean, an enum ordinal, a handle index) and there is no `@optional`, `@throws`,
+length-carrying or by-value-struct return to allocate an out-parameter cell for, the
+downcall runs in a plain `try` block. That covers a closer, an async `_Await` with a scalar
+result, and any arithmetic-shaped method.
+
+What is still unoptimized is the case that does allocate: every string, array or struct
+argument pays for a fresh arena. A reusable per-thread arena would fix that, and needs a
+reset policy that survives a downcall throwing.
+
+_internal #65_
 
 ---
 

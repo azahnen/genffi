@@ -11,6 +11,15 @@ export default defineConfig({
   clean: true,
   // Emit `.js`/`.d.ts` rather than `.mjs`/`.d.mts`; the package is already ESM.
   fixedExtension: false,
+
+  // Two entries (`index` and `cli`) share almost all of the code, so rolldown splits it
+  // into a chunk — and names it `src-<hash>.js` by default, which changes on every
+  // meaningful edit to the bundle. Nothing resolves it by name (`exports` and `bin` both
+  // point at the stable entry points, and the entries import it relatively), but a
+  // published tarball whose file list churns is worth avoiding: it makes two releases
+  // impossible to diff, and invites someone to reference the name once it looks stable.
+  // A fixed name is safe precisely because there is only ever one shared chunk here.
+  outputOptions: { chunkFileNames: "shared.js" },
   // Leave runtime dependencies as imports, mirroring esbuild's `packages: "external"`.
   deps: { neverBundle: true },
   // Roll the declarations up into a single build/index.d.ts, as api-extractor did.
@@ -32,9 +41,10 @@ export default defineConfig({
   attw: { enabled: "ci-only", level: "warn", profile: "esm-only" },
 
   // Flags dependencies that are declared but never imported. Cheap and offline,
-  // so it runs on every build. Caveat: it reads the emitted bundle, and genffi
-  // *generates* code containing import statements — the `from "ajv"` inside a
-  // template literal in src/js/index.ts reads as a real import, so `ajv` is not
-  // reported even though nothing in genffi imports it. See the ajv item in TODO.md.
+  // so it runs on every build. Caveat worth knowing: it reads the emitted bundle, and
+  // genffi *generates* code containing import statements — the `from "ajv"` inside a
+  // template literal in src/js/index.ts reads to it as a real import. So it could not
+  // have caught `ajv` sitting in `dependencies` while nothing in genffi imported it;
+  // ajv is now an optional `peerDependency`, which is what it always was.
   unused: { level: "error" },
 });

@@ -18,7 +18,6 @@ import {
   intfaceToVar,
   propFromC,
   propFromGo,
-  propFromGoPointer,
   propToC,
   structMapper,
   structToC,
@@ -237,14 +236,6 @@ describe("propFromGo", () => {
   it("should generate a valid property from Go", () => {
     const prop: VarType = { name: "prop1", type: "string", enum: false };
     const result = propFromGo(prop);
-    expect(result).toEqual("prop1: C.CString(fromGo.Prop1)");
-  });
-});
-
-describe("propFromGoPointer", () => {
-  it("should generate a valid property from Go with pointer", () => {
-    const prop: VarType = { name: "prop1", type: "string", enum: false };
-    const result = propFromGoPointer(prop);
     expect(result).toEqual("prop1: C.CString(fromGo.Prop1)");
   });
 });

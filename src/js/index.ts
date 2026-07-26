@@ -7,17 +7,27 @@ import {
 } from "../json-schema/index.js";
 
 /**
+ * The namespace whose members get a `validate<Ns>` dispatcher, and the base type inside it
+ * that is excluded from the branches. Defaults, because they used to be written into the
+ * emitter as one downstream project's vocabulary (#18) — see `TsCfg.commandNs`.
+ */
+export const COMMAND = { ns: "Command", base: "Base" };
+
+/**
  * @param schemaImport module specifier the emitted file reads `schema.json` from,
  *   relative to its own directory. `generate()` derives it from the two `basePath`s,
  *   which is the only place that knows where the schema target actually wrote (#52).
+ * @param command which namespace the dispatcher is generated for, and which member of it
+ *   is the base rather than a case.
  */
 export const generateJsValidators = (
   schema: Definition,
   name: string,
   fileName: string = "validate",
   schemaImport: string = "./schema.json",
+  command: { ns: string; base: string } = COMMAND,
 ) => {
-  const code = generateValidators(schema, schemaImport);
+  const code = generateValidators(schema, schemaImport, command);
 
   return {
     name,
@@ -66,7 +76,11 @@ const discriminatorType = (
       : "string";
 };
 
-const generateValidators = (schema: Definition, schemaImport: string) => {
+const generateValidators = (
+  schema: Definition,
+  schemaImport: string,
+  command: { ns: string; base: string },
+) => {
   const definitions = schema.definitions || {};
 
   // No `import { … } from "../index.ts"`: genffi emits no TypeScript model types, so
@@ -169,27 +183,35 @@ export const validate${ns}${key} = (data: any) => validate(validators['${ns}/${k
   }
 
   for (const [ns, entries] of Object.entries(definitions)) {
-    if (ns !== "Command") {
+    if (ns !== command.ns) {
       continue;
     }
+
+    // `discriminator` is one of genffi's own annotations, so it is not on `Definition`.
+    const base = (
+      entries as Record<
+        string,
+        (Definition & { discriminator?: unknown }) | undefined
+      >
+    )[command.base];
 
     // The command types are TypeScript *type aliases* — `export type OpenStore = {…}` —
     // so there is no runtime value to put on the right of `instanceof`, and the emitted
     // dispatcher threw before it validated anything (#48). Dispatch on the discriminator
-    // the model already declares instead; `validateModel` reports a `Command.Base`
-    // without one (MDL005), so the dispatcher is simply not emitted in that case.
-    const discriminator = (entries as { Base?: { discriminator?: unknown } })
-      .Base?.discriminator;
+    // the model already declares instead; `validateModel` reports a base without one
+    // (MDL005), so the dispatcher is simply not emitted in that case.
+    const discriminator =
+      typeof base === "object" ? base?.discriminator : undefined;
 
     if (typeof discriminator !== "string") {
       continue;
     }
 
     code += `
-export const validate${ns} = (data: { ${discriminator}: ${discriminatorType((entries as { Base?: DefinitionOrBoolean }).Base, discriminator)} }) => {
+export const validate${ns} = (data: { ${discriminator}: ${discriminatorType(base, discriminator)} }) => {
             `;
     for (const [key, def] of Object.entries(entries)) {
-      if (key === "Base") {
+      if (key === command.base) {
         continue;
       }
       code += `
@@ -198,7 +220,7 @@ export const validate${ns} = (data: { ${discriminator}: ${discriminatorType((ent
     }
 
     code += `
-  throw new Error("invalid Command");
+  throw new Error("invalid ${ns}");
 };
             `;
   }

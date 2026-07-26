@@ -72,10 +72,10 @@ export namespace GenApi {
    * one replays the whole navigation chain from the root handle. Cheap to reach, but
    * re-navigated on every call — the opposite trade-off to `@handle`.
    *
-   * Declared *after* `Store`, which produces it. That order is load-bearing: the chain
-   * is recorded when the producing method is visited and read back when this
-   * interface's own methods are emitted, so the reverse order emits a body referencing
-   * an unassigned variable.
+   * Declared *after* `Store`, which produces it — the order a reader expects, though it
+   * is no longer load-bearing: the chain is recorded when the producing method is visited
+   * and read back when this interface's own methods are emitted, and genffi orders that
+   * walk itself (`foldOrder`) so the reverse order generates the same code.
    * @fold
    */
   export interface BlobReader {

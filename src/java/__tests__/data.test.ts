@@ -25,6 +25,7 @@ const run = (
   suffixNs: string[] = ["Config"],
   additionalClasses: ClassGenerators = [],
   hooks?: Hooks,
+  jacksonPkg?: string,
 ) =>
   generateJava(
     "java",
@@ -34,6 +35,7 @@ const run = (
     suffixNs,
     additionalClasses,
     hooks,
+    jacksonPkg,
   );
 
 const result = run();
@@ -159,11 +161,32 @@ describe("generateInterface", () => {
 
   it("should declare the discriminated union for Jackson", () => {
     expect(base()).toContain(
-      "import shadow.com.fasterxml.jackson.annotation.JsonSubTypes;",
+      "import com.fasterxml.jackson.annotation.JsonSubTypes;",
     );
     expect(base()).toContain(
       '@JsonTypeInfo(use = JsonTypeInfo.Id.NAME, include = JsonTypeInfo.As.EXISTING_PROPERTY, property = "kind", visible = true)',
     );
+  });
+
+  // The emitter wrote one project's shading prefix unconditionally until #18, so everyone
+  // else got records that did not compile. Both spellings are asserted, because a default
+  // that ignored the configuration would satisfy only one of them.
+  it("should import Jackson from the configured package", () => {
+    const shaded = run(
+      ["Config"],
+      [],
+      undefined,
+      "shadow.com.fasterxml.jackson",
+    ).files.find((file) => file.path === "com/example/model/Base.java")
+      ?.content as string;
+
+    expect(shaded).toContain(
+      "import shadow.com.fasterxml.jackson.annotation.JsonSubTypes;",
+    );
+    expect(shaded).toContain(
+      "import shadow.com.fasterxml.jackson.annotation.JsonTypeInfo;",
+    );
+    expect(shaded).not.toContain("import com.fasterxml.jackson");
   });
 
   // One entry per implementation, named by that implementation's own const value —

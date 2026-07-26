@@ -91,9 +91,17 @@ type Case = {
 const cases: Case[] = [
   { name: "example", source: "examples/model.ts", model: true },
   { name: "fold", source: "examples/fold-model.ts" },
+  // The same shape with the fold declared *above* its producer, which used to emit a body
+  // referencing an unassigned `folded` (#50). `foldOrder` orders the walk now, and the
+  // compiler is the only thing that can say the chain really was recorded.
+  { name: "fold-order", source: "src/go/__tests__/fold-order.fixtures.ts" },
   { name: "arrays", source: "src/go/__tests__/arrays.fixtures.ts" },
   { name: "nested", source: "src/go/__tests__/nested.fixtures.ts" },
   { name: "int", source: "src/go/__tests__/int.fixtures.ts" },
+  // A numeric enum, which used to emit `const SourceTypeFS SourceType = 0` under
+  // `type SourceType string` (#63). Only a compiler can see that; every string-comparing
+  // snapshot found it plausible.
+  { name: "enum-int", source: "src/go/__tests__/enum-int.fixtures.ts" },
   // Async, which brings the future registry, the goroutine dispatch and the mutex-guarded
   // handle accessors — none of which the emitters can be shown to have got right by any
   // amount of string matching. Only the compiler settles it.
@@ -155,6 +163,17 @@ const run = (dir: string, args: string[]) => {
   }
 };
 
+/** By name, not by index: adding a case must not silently move another test's fixture. */
+const named = (name: string): Case => {
+  const found = cases.find((c) => c.name === name);
+
+  if (!found) {
+    throw new Error(`no such case: ${name}`);
+  }
+
+  return found;
+};
+
 // The suite skips when there is no toolchain, so that `npm test` works on a machine
 // without one. CI sets this to turn the skip into a failure — otherwise a broken
 // toolchain step would leave the whole check silently green.
@@ -180,7 +199,7 @@ describe.skipIf(!go)(`go build (${go})`, () => {
   // slice walked at the wrong stride, which is the half of #43 that would still have been
   // wrong with the signatures right — so the element converters are exercised for real.
   it("should round-trip every basic element type through the slice helpers", () => {
-    const dir = build(cases[2]);
+    const dir = build(named("arrays"));
 
     writeFileSync(
       join(dir, pkg, "internal/clib/main/roundtrip_test.go"),
@@ -202,7 +221,7 @@ describe.skipIf(!go)(`go build (${go})`, () => {
    * run; the assertions are ordinary Go.
    */
   it("should keep the handle table and the future registry race-free", () => {
-    const dir = build(cases[0]);
+    const dir = build(named("example"));
     const main = join(dir, pkg, "internal/clib/main");
 
     writeFileSync(join(main, "handles_test.go"), handles);

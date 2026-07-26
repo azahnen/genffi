@@ -1,5 +1,5 @@
 import type { ApiType, FunctionType, Type, VarType } from "./api.ts";
-import { needsLength } from "./lang.ts";
+import { foldOrder, needsLength } from "./lang.ts";
 import { firstLetterUpperCase } from "./schema.ts";
 
 /**
@@ -12,10 +12,11 @@ import { firstLetterUpperCase } from "./schema.ts";
  * the signature of the wrapper method that calls it.
  *
  * So this is a second reading of the same rules rather than a refactor of the first —
- * deliberately, because `bridgeToLang` is also where the one known fold-ordering defect
- * lives (#50) and rewriting it would churn every Go snapshot. The two are pinned together
- * by `__tests__/exports.test.ts`, which renders every descriptor back to a Go signature
- * and requires it to appear verbatim in what the CGo wrapper emitted.
+ * deliberately, because rewriting `bridgeToLang` onto this descriptor would churn every Go
+ * snapshot at the same time as introducing a new target. The two are pinned together by
+ * `__tests__/exports.test.ts`, which renders every descriptor back to a Go signature and
+ * requires it to appear verbatim in what the CGo wrapper emitted — and they share
+ * `foldOrder`, so the one ordering rule they both depend on has a single definition.
  */
 
 /** One parameter of an exported C function, in declaration order. */
@@ -97,10 +98,11 @@ export const exportsOf = (api: ApiType): Exports => {
   const chains: Record<string, FoldChain> = {};
   const exports: CExport[] = [];
 
-  // Declaration order, exactly as `bridgeToLang` walks it. A `@fold` declared above its
-  // producer therefore comes out with an empty chain here too — the same shape #50
-  // produces in Go, rather than a quietly better one that would disagree with it.
-  for (const i of api.interfaces) {
+  // `foldOrder`, exactly as `bridgeToLang` is walked — every producer before the fold it
+  // produces, so the chain read below has already been recorded. Walking `api.interfaces`
+  // directly would describe an empty chain for a fold declared above its producer while
+  // Go emitted a full one, and the descriptor is what the Java binding believes.
+  for (const i of foldOrder(api.interfaces)) {
     for (const f of i.functions) {
       const own: ExportParam[] = i.handle
         ? [{ kind: "handle", of: i.name }]

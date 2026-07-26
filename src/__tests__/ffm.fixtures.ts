@@ -23,8 +23,10 @@
 export namespace GenApi {
   export type int = number & { readonly __int: unique symbol };
 
-  // String-valued, and the value has to be the member's own name: the Go side of an enum
-  // is a `string` type whose constants are the names, and the C side is the ordinal.
+  // String-valued, so the Go side is a `string` type whose constants are the member names
+  // — a valueless member would make it an `int` type of ordinals instead (#63), which is
+  // what `src/go/__tests__/enum-int.fixtures.ts` compiles. The C side is the ordinal
+  // either way, and the ordinal is the declaration index.
   export enum Encoding {
     RAW = "RAW",
     GZIP = "GZIP",

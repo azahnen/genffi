@@ -1,20 +1,22 @@
 /**
- * Fixture for the signature grammar `parseFunction` accepts, and — just as
- * importantly — for what it silently drops.
+ * Fixture for the signature grammar the extractor accepts, and — just as importantly —
+ * for what it refuses.
  *
- * `parseFunction` matches `/\(([^)]*)\)\s*=>\s*([^\s]+)/` against the printed type.
- * The `Rejected` interface below shows that this fails in three different ways, and
- * that only one of them is the "silently dropped" case the parser is usually described
- * as having — the other two produce a *corrupted* signature that reaches the emitters:
+ * `parseFunction` reads signatures through the TypeScript checker
+ * (`getSignaturesOfType`), so each parameter and the return type arrive as resolved
+ * types. The three members of `Rejected` are the shapes that used to defeat the regex it
+ * replaced (#17), and they are still not supported — the difference is that they are now
+ * read *correctly* and reported, rather than silently corrupted:
  *
- *   - a function-typed parameter: the `[^)]*` group stops at the first `)`, so the
- *     parameter's own return type is read as the method's
- *   - a union return: `[^\s]+` stops at the first space, so the union is truncated to
- *     its first member and the optionality is lost
- *   - a non-function property: no `=>`, no match, `null`, filtered away
+ *   - a function-typed parameter: extracted verbatim as `(value: string) => void`, which
+ *     has no C representation → API002. The regex read the parameter's own return type as
+ *     the method's, and the emitter threw `Unknown type: (value`.
+ *   - a union return: extracted whole as `string | undefined` → API002. The regex
+ *     truncated it to `string` and lost the optionality without a word.
+ *   - a non-function property: not callable, so it is dropped and reported → API007.
  *
- * The tests pin all three. They are a contract, not an accident, and they are what
- * will tell you which mode moved when the parser is replaced.
+ * The tests pin all three. A shape that starts generating instead of reporting means the
+ * accepted surface moved, which is a contract change, not a refactor.
  */
 namespace GenApi {
   export type Cfg = {
@@ -33,16 +35,18 @@ namespace GenApi {
   }
 
   /**
-   * Every member here is dropped by the regex. Each is a shape a user could
-   * plausibly write.
+   * Every member here is refused. Each is a shape a user could plausibly write.
    * @singleton
    */
   export interface Rejected {
-    /** Nested parens: the `[^)]*` param group stops at the first `)`. */
+    /** Nested parens: read whole now, and still not representable. */
     callback: (onDone: (value: string) => void) => void;
 
-    /** Union return: `[^\s]+` stops at the space before `|`. */
+    /** Union return: read whole now, so the optionality is no longer lost silently. */
     union: () => string | undefined;
+
+    /** An inline object type: readable, but nothing declares the struct it would be. */
+    inline: (cfg: { label: string }) => void;
 
     /** Not a function at all — a data property on a behavioral interface. */
     label: string;

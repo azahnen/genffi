@@ -179,7 +179,8 @@ What the generated method does:
   Running it inline also means an argument that fails to marshal throws where the call was
   written, rather than inside a future.
 - **`_Await` runs on `Ffi.ASYNC`**, with its own confined arena for the out-parameters —
-  allocated on the awaiting thread, which is where they are read.
+  allocated on the awaiting thread, which is where they are read. An `_Await` with no
+  out-parameters needs no arena and gets none.
 
 `Ffi.ASYNC` is a cached pool of **daemon** threads named `genffi-await`, so an operation
 nobody awaits can never hold the JVM open. Deliberately not virtual threads: a blocking
@@ -224,8 +225,12 @@ You do not manage any. For the record, what the generated code does:
 - A returned **array** frees each element that owns memory and then the one backing
   allocation.
 
-One confined arena per call is an allocation per call. Measurable in a hot loop; not yet
-optimized.
+A call that needs native memory opens one confined arena and closes it on return — an
+allocation per call, measurable in a hot loop and not yet optimized. A call that needs
+none opens no arena at all: all-scalar arguments (numbers, booleans, enum ordinals, handle
+indices) with no out-parameter to allocate means the downcall runs in a plain `try`. The
+emitter decides this from the method body it has just written, so an arena is never opened
+unused and never missing.
 
 ---
 

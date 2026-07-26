@@ -64,6 +64,12 @@ const validators: { [key: string]: ValidateFunction } = {
         
   'Command/CloseStore': getSchema("#/definitions/Command/CloseStore"),
         
+  'Event/Head': getSchema("#/definitions/Event/Head"),
+        
+  'Event/Started': getSchema("#/definitions/Event/Started"),
+        
+  'Event/Stopped': getSchema("#/definitions/Event/Stopped"),
+        
 };
 
         
@@ -76,6 +82,12 @@ export const validateCommandBase = (data: any) => validate(validators['Command/B
 export const validateCommandOpenStore = (data: any) => validate(validators['Command/OpenStore'], data, 'Command.OpenStore');
               
 export const validateCommandCloseStore = (data: any) => validate(validators['Command/CloseStore'], data, 'Command.CloseStore');
+              
+export const validateEventHead = (data: any) => validate(validators['Event/Head'], data, 'Event.Head');
+              
+export const validateEventStarted = (data: any) => validate(validators['Event/Started'], data, 'Event.Started');
+              
+export const validateEventStopped = (data: any) => validate(validators['Event/Stopped'], data, 'Event.Stopped');
               
 export const validateCommand = (data: { kind: string }) => {
             

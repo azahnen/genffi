@@ -465,7 +465,9 @@ public final class Session implements AutoCloseable {
 
     closed = true;
 
-    try (Arena arena = Arena.ofConfined()) {
+    // No arena: a closer takes the handle index and nothing else, so there is nothing to
+    // marshal and no out-parameter to allocate (#65).
+    try {
       Ffi.Registry_Close$MH.invokeExact(handle);
     } catch (Throwable t) {
       throw Ffi.rethrow(t);

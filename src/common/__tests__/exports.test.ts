@@ -14,8 +14,7 @@ import { generateCgoWrapper, typeToCgo } from "../../go/cgo.ts";
  * the first time while writing Go. Two readings of one rule set drift, so this suite is
  * what stops them: every descriptor is rendered back into the Go signature it claims to
  * describe, and that string has to appear verbatim in what the CGo wrapper actually
- * emitted — for every fixture in the repository, including the ones that pin known-broken
- * output.
+ * emitted — for every fixture in the repository.
  *
  * If this fails after a change to `src/go/cgo.ts` or `src/common/lang.ts`, the descriptor
  * is now lying to the Java target about the shape of the boundary. Fix `exports.ts`, not
@@ -30,11 +29,13 @@ const sources = [
   "src/go/__tests__/nested.fixtures.ts",
   "src/go/__tests__/int.fixtures.ts",
   "src/go/__tests__/fold.fixtures.ts",
-  // R1 violated on purpose (#50): the chain comes out empty in Go, and has to come out
-  // empty here too, or the two disagree about a shape that ships.
+  // A fold declared above its producer. Both readings go through `foldOrder`, so both
+  // record the full chain — a descriptor that disagreed here would hand the Java binding
+  // a signature the Go side does not export (#50).
   "src/go/__tests__/fold-order.fixtures.ts",
   "src/common/__tests__/inheritance.fixtures.ts",
   "src/common/__tests__/enum-param.fixtures.ts",
+  "src/go/__tests__/enum-int.fixtures.ts",
   // Async, where one method is two exports — the descriptor pair and the emitted pair have
   // to agree about which half carries the parameters and which carries the out-parameters.
   "src/common/__tests__/async.fixtures.ts",

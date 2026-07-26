@@ -253,8 +253,6 @@ const ${key} ${toType(entry)} = ${getValue(entry, "", false, key)}`;
 const generateEnums =
   (enums: Defs): Generator =>
   (_name: string, pkg: string): string => {
-    const _toType = (entry: Definition) => getType(entry, getLanguageType);
-
     let code = `
 package ${pkg}  
         `;
