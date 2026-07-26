@@ -19,7 +19,6 @@ Configure it with [`java.api`](configuration.md#java):
 
 ```ts
 java: {
-  basePath: "gen/java",
   pkg: "com.example.model",       // GenModel records, as before
   api: {},                        // GenApi binding, in com.example.model.api
 },

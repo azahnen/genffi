@@ -15,10 +15,9 @@ const fixture = (name: string) => `src/common/__tests__/${name}.fixtures.ts`;
 const goCfg = (source: string): Cfg => ({
   source,
   go: {
-    basePath: "out",
-    pkg: "example",
+    path: "out",
+    pkgPrefix: "example",
     module: "example.com/mod",
-    filePrefixes: {},
     api: {},
   },
 });
@@ -55,28 +54,28 @@ describe("validateCfg", () => {
     ).toEqual(["CFG004"]);
   });
 
-  // Reported together rather than one per run: a config with several holes should say
-  // so once.
-  it("should collect every missing basePath at once", () => {
-    const codes = validateCfg({
-      source: "examples/model.ts",
-      schema: { basePath: "" },
-      ts: { basePath: "" },
-      java: { basePath: "", pkg: "x" },
-    }).map((d) => d.code);
-
-    expect(codes.filter((c) => c === "CFG005")).toHaveLength(3);
+  // A target with no `path` is not a hole to report — it falls back to its own key, so
+  // this is the zero-configuration layout rather than a mistake. It is what replaced
+  // CFG005, which required a `basePath` on every target.
+  it("should accept every target without a path", () => {
+    expect(
+      validateCfg({
+        source: "examples/model.ts",
+        schema: {},
+        ts: {},
+        java: { pkg: "x" },
+        go: { module: "m", api: {} },
+      }),
+    ).toEqual([]);
   });
 
   it("should require java.pkg and go.module", () => {
     const codes = validateCfg({
       source: "examples/model.ts",
-      java: { basePath: "out", pkg: "" },
+      java: { path: "out", pkg: "" },
       go: {
-        basePath: "out",
-        pkg: "",
+        path: "out",
         module: "",
-        filePrefixes: {},
         api: {},
       },
     }).map((d) => d.code);
@@ -85,29 +84,42 @@ describe("validateCfg", () => {
     expect(codes).toContain("CFG007");
   });
 
+  // Every Go generator hangs off a sub-target, so unlike `java` — whose model half comes
+  // from the key alone — a bare `go` block is a complete-looking config that writes
+  // nothing at all.
+  it("should reject a go target that selects no generator", () => {
+    expect(
+      validateCfg({
+        source: "examples/model.ts",
+        go: { path: "out", pkgPrefix: "example", module: "m" },
+      }).map((d) => d.code),
+    ).toEqual(["CFG011"]);
+  });
+
   // Both are only read inside `if (go.api)`, so without it they generate nothing and
   // say nothing.
   it("should reject go.cgo or go.impl without go.api", () => {
     const codes = validateCfg({
       source: "examples/model.ts",
       go: {
-        basePath: "out",
-        pkg: "",
+        path: "out",
         module: "m",
-        filePrefixes: {},
         cgo: {},
         impl: {},
       },
     }).map((d) => d.code);
 
     expect(codes.filter((c) => c === "CFG008")).toHaveLength(2);
+    // `cgo` and `impl` are sub-targets, so the block is not empty — CFG011 would be a
+    // second, misleading complaint about the same config.
+    expect(codes).not.toContain("CFG011");
   });
 
   // The emitted validator imports the schema target's output at runtime, so a `ts`
   // target on its own can only ever produce a file that fails to resolve (#52).
   it("should reject ts without schema", () => {
     expect(
-      validateCfg({ source: "examples/model.ts", ts: { basePath: "out" } }).map(
+      validateCfg({ source: "examples/model.ts", ts: { path: "out" } }).map(
         (d) => d.code,
       ),
     ).toEqual(["CFG009"]);
@@ -115,8 +127,8 @@ describe("validateCfg", () => {
     expect(
       validateCfg({
         source: "examples/model.ts",
-        ts: { basePath: "out" },
-        schema: { basePath: "out/schema" },
+        ts: { path: "out" },
+        schema: { path: "out/schema" },
       }),
     ).toEqual([]);
   });
@@ -129,7 +141,7 @@ describe("validateCfg", () => {
       validateCfg({
         source: "examples/model.ts",
         java: {
-          basePath: "out",
+          path: "out",
           pkg: "com.example.model",
           api: apiPkg === undefined ? {} : { pkg: apiPkg },
         },
@@ -143,22 +155,20 @@ describe("validateCfg", () => {
     expect(shared("com.example.model.ffi")).toEqual([]);
   });
 
-  // `pkg: ""` means "no package prefix", which is what the real downstream consumer
-  // uses. It must never be mistaken for a missing value.
-  it("should accept an empty go.pkg", () => {
-    expect(
-      validateCfg({
-        source: "examples/model.ts",
-        go: {
-          basePath: "out",
-          pkg: "",
-          module: "m",
-          filePrefixes: {},
-          api: {},
-        },
-      }),
-    ).toEqual([]);
-  });
+  // "No package prefix" is what the real downstream consumer uses, and it must never be
+  // mistaken for a missing value. It used to be spelled `pkg: ""`; omitting the optional
+  // `pkgPrefix` now says the same thing, and `""` still has to mean it too.
+  it.each([undefined, ""])(
+    "should accept a go.pkgPrefix of %o",
+    (pkgPrefix) => {
+      expect(
+        validateCfg({
+          source: "examples/model.ts",
+          go: { path: "out", pkgPrefix, module: "m", api: {} },
+        }),
+      ).toEqual([]);
+    },
+  );
 });
 
 describe("validateApi", () => {
@@ -182,7 +192,7 @@ describe("validateApi", () => {
     expect(
       validateApi(generateApi(source), {
         source,
-        schema: { basePath: "out" },
+        schema: { path: "out" },
       }),
     ).toEqual([]);
   });
@@ -194,7 +204,7 @@ describe("validateApi", () => {
       { code: "API001" },
     ]);
     expect(
-      validateApi(generateApi(source), { source, schema: { basePath: "o" } }),
+      validateApi(generateApi(source), { source, schema: { path: "o" } }),
     ).toEqual([]);
   });
 
@@ -240,7 +250,7 @@ describe("validateApi", () => {
       const source = fixture("bad-async");
       const promised = validateApi(generateApi(source), {
         source,
-        schema: { basePath: "o" },
+        schema: { path: "o" },
       }).filter((d) => d.message.includes("Promise"));
 
       expect(promised.length).toBeGreaterThan(0);
@@ -253,7 +263,7 @@ describe("validateApi", () => {
       const source = fixture("async");
 
       expect(
-        validateApi(generateApi(source), { source, schema: { basePath: "o" } }),
+        validateApi(generateApi(source), { source, schema: { path: "o" } }),
       ).toEqual([]);
     });
   });
@@ -313,7 +323,7 @@ describe("validateJavaNames", () => {
 
   const javaCfg: Cfg = {
     source,
-    java: { basePath: "out", pkg: "com.example", api: {} },
+    java: { path: "out", pkg: "com.example", api: {} },
   };
 
   it("should report every position a reserved name can occupy", () => {
@@ -351,7 +361,7 @@ describe("validateJavaNames", () => {
     expect(
       validateApi(api, {
         source,
-        java: { basePath: "out", pkg: "com.example" },
+        java: { path: "out", pkg: "com.example" },
       }),
     ).toEqual([]);
   });
@@ -395,7 +405,7 @@ describe("validateTsDiagnostics", () => {
 describe("validateModel", () => {
   const modelCfg = (source: string): Cfg => ({
     source,
-    java: { basePath: "out", pkg: "x" },
+    java: { path: "out", pkg: "x" },
   });
 
   it("should report nothing when no model target is configured", () => {
@@ -404,13 +414,7 @@ describe("validateModel", () => {
         { obj: { definitions: {} }, namespaces: [] },
         {
           source: "x.ts",
-          go: {
-            basePath: "o",
-            pkg: "",
-            module: "m",
-            filePrefixes: {},
-            api: {},
-          },
+          go: { path: "o", module: "m", api: {} },
         },
       ),
     ).toEqual([]);
@@ -469,7 +473,7 @@ describe("validateModel", () => {
     expect(
       validateModel(
         { obj: { definitions: { Config: { A: {} } } }, namespaces: ["Config"] },
-        { source: "x.ts", ts: { basePath: "out" } },
+        { source: "x.ts", ts: { path: "out" } },
       ),
     ).toEqual([]);
   });
@@ -481,7 +485,7 @@ describe("validateModel", () => {
           obj: { definitions: { Command: { OpenStore: { properties: {} } } } },
           namespaces: ["Command"],
         },
-        { source: "x.ts", ts: { basePath: "out" } },
+        { source: "x.ts", ts: { path: "out" } },
       ).map((d) => d.code),
     ).toEqual(["MDL004"]);
   });
@@ -503,7 +507,7 @@ describe("validateModel", () => {
           },
           namespaces: ["Command"],
         },
-        { source: "x.ts", ts: { basePath: "out" } },
+        { source: "x.ts", ts: { path: "out" } },
       ).map((d) => d.code),
     ).toEqual(["MDL005"]);
   });

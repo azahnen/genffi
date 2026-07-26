@@ -146,7 +146,7 @@ They are limitations of the target, not of your model:
 
 - it imports `{ … } from "../index.ts"`, a barrel genffi never generates
 - it imports `./schema.json` relative to the `ts` output directory, while the `schema`
-  target writes wherever `schema.basePath` points
+  target writes wherever the `schema` target's own path points
 
 See [known-limitations](known-limitations.md). The JSON Schema, Java and Go outputs for
 the command pattern are unaffected.

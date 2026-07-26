@@ -126,6 +126,30 @@ export const generateApi = (source: string): ApiType =>
   analyzeSource(source).api;
 
 /**
+ * The options both passes build their `ts.Program` with. Shared rather than repeated,
+ * because the two have to agree: they read the same file, and an option that changes
+ * what typechecks in one changes what the other emits from it.
+ *
+ * `skipLibCheck` is not a style preference. The moment a definitions file imports
+ * anything from genffi — `import type { Cfg }`, so that the config next to the
+ * declarations is typed — the program pulls in `build/index.d.ts`, and through the
+ * re-exported `Definition` it pulls in the whole of `typescript.d.ts`. Without
+ * `skipLibCheck` that file is typechecked against the default ES5 lib and produces
+ * several hundred `Cannot find name 'Map'` errors: `buildGenerator` returns null and the
+ * run dies as `Failed to create schema generator`, with nothing pointing at the import
+ * that caused it. Worse, whether it happens at all depends on the working directory the
+ * driver is run from, so it surfaces intermittently.
+ *
+ * `moduleResolution` is deliberately left at the default. genffi resolves as node10,
+ * through the top-level `types` field, and asking for `bundler` here would look for a
+ * `types` condition in `exports` instead.
+ */
+export const compilerOptions: ts.CompilerOptions = {
+  strictNullChecks: true,
+  skipLibCheck: true,
+};
+
+/**
  * The extraction plus the TypeScript diagnostics for the same program. Neither pass
  * used to look at them, so a definitions file that does not typecheck produced
  * silently degraded output — an unresolved type prints as `any` or as the bare
@@ -135,11 +159,6 @@ export const generateApi = (source: string): ApiType =>
 export const analyzeSource = (
   source: string,
 ): { api: ApiType; diagnostics: ts.Diagnostic[] } => {
-  // optionally pass ts compiler options
-  const compilerOptions = {
-    strictNullChecks: true,
-  };
-
   const program = TJS.getProgramFromFiles(
     [source],
     compilerOptions,

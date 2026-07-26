@@ -75,6 +75,7 @@
     "storeconfig",
     "subinterface",
     "temurin",
+    "transpiles",
     "tsdoc",
     "tsdown",
     "tsgolint",

@@ -1,39 +1,31 @@
 /**
- * Runnable example: a data model and nothing else.
- * Generates from ./examples/data-model.ts into ./examples/gen-data.
+ * genffi config for the **model only** example — a data model with no FFI boundary.
  *
  * Run with:  npm run example:data
  *
  * No `go.api` / `go.cgo` / `go.impl` and no `java.api`, because `data-model.ts` declares
- * no `GenApi` — there is no boundary to bind. That is the point of this example rather
- * than an oversight; see docs/use-cases.md ("A6 — Model only").
+ * no `GenApi`. That is the point of this example rather than an oversight; see
+ * docs/use-cases.md ("A6 — Model only").
  *
- * It is also the one driver that uses the three Java naming/extension knobs, which are
- * otherwise only exercised by the unit tests.
+ * It is also the config that shows why a genffi config is a TypeScript module and not a
+ * JSON file: `hooks` and `additionalClasses` below are *functions*, and no data format
+ * can hold them.
  */
-import { generate } from "../build/index.js";
+import type { Config } from "../build/index.js";
 
 /** Collected by the hooks below, and read by the `additionalClasses` thunk after. */
-const namespaces = [];
-const emitted = [];
+const namespaces: string[] = [];
+const emitted: string[] = [];
 
-generate({
-  source: "./examples/data-model.ts",
+export default {
+  source: "./data-model.ts",
+  outDir: "./gen-data",
   verbose: true,
-  strict: true,
 
-  schema: {
-    basePath: "./examples/gen-data/schema",
-    label: "Data JSON Schema",
-  },
-
-  ts: {
-    basePath: "./examples/gen-data/ts",
-    label: "Data TS validators",
-  },
+  schema: { label: "Data JSON Schema" },
+  ts: { label: "Data TS validators" },
 
   java: {
-    basePath: "./examples/gen-data/java",
     pkg: "com.example.data",
 
     // `Config.Store` becomes `StoreConfig`, and the suffix follows the type through
@@ -58,9 +50,9 @@ generate({
       {
         name: "ModelIndex",
         pkg: "com.example.data",
-        codeOrGenerator: (name, pkg) => `package ${pkg};
+        codeOrGenerator: (name: string, pkg: string) => `package ${pkg};
 
-/** Everything genffi generated from data-model.ts, collected by the hooks in the driver. */
+/** Everything genffi generated from data-model.ts, collected by the hooks in the config. */
 public interface ${name} {
   java.util.List<String> NAMESPACES = java.util.List.of(
 ${namespaces.map((ns) => `      "${ns}"`).join(",\n")});
@@ -74,10 +66,8 @@ ${emitted.map((type) => `      "${type}"`).join(",\n")});
   },
 
   go: {
-    basePath: "./examples/gen-data/go",
-    pkg: "example",
+    pkgPrefix: "example",
     module: "github.com/example/config",
-    filePrefixes: {},
-    model: { pkg: "model" },
+    model: {},
   },
-});
+} satisfies Config;

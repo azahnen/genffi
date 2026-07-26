@@ -102,10 +102,8 @@ describe("an unbranded marker alias", () => {
     const diagnostics = validateApi(unbranded, {
       source: "x.ts",
       go: {
-        basePath: "out",
-        pkg: "",
+        path: "out",
         module: "m",
-        filePrefixes: {},
         api: {},
       },
     });

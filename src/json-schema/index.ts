@@ -1,5 +1,6 @@
 import * as TJS from "typescript-json-schema";
 
+import { compilerOptions } from "../common/api.js";
 import { GENERATED } from "../common/generated.js";
 import type { Result } from "../common/io.js";
 
@@ -44,12 +45,11 @@ const generate = (source: string) => {
     //constAsEnum: true,
   };
 
-  // optionally pass ts compiler options
-  const compilerOptions = {
-    strictNullChecks: true,
-  };
-
-  const program = TJS.getProgramFromFiles([source], compilerOptions, "./");
+  const program = TJS.getProgramFromFiles(
+    [source],
+    compilerOptions as TJS.CompilerOptions,
+    "./",
+  );
 
   const generator = TJS.buildGenerator(program, settings);
 

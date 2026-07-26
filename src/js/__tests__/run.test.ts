@@ -47,8 +47,8 @@ afterAll(() => rmSync(root, { recursive: true, force: true }));
 // wrong. Running the file is what proves the path it derived actually resolves.
 generate({
   source: "src/js/__tests__/validators.fixtures.ts",
-  schema: { basePath: join(root, "schema") },
-  ts: { basePath: join(root, "ts") },
+  schema: { path: join(root, "schema") },
+  ts: { path: join(root, "ts") },
 });
 
 writeFileSync(join(root, "package.json"), `{ "type": "module" }\n`);

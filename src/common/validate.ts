@@ -73,28 +73,16 @@ export const validateCfg = (cfg: Cfg): Diagnostic[] => {
     }
   }
 
-  const targets: [string, { basePath?: string } | undefined][] = [
-    ["schema", schema],
-    ["ts", tsCfg],
-    ["java", java],
-    ["go", go],
-  ];
+  // CFG005 — "`<target>.basePath` is required" — was retired when `basePath` became the
+  // optional `path`, defaulting to the target's own key. There is no longer a way to
+  // configure a target with nowhere to write. The code is not reused.
 
-  if (targets.every(([, target]) => !target)) {
+  if (![schema, tsCfg, java, go].some(Boolean)) {
     diagnostics.push({
       code: "CFG004",
       message:
         "nothing to generate — configure at least one of `schema`, `ts`, `java`, `go`.",
     });
-  }
-
-  for (const [name, target] of targets) {
-    if (target && !target.basePath) {
-      diagnostics.push({
-        code: "CFG005",
-        message: `\`${name}.basePath\` is required — it is the directory the generated files are written to.`,
-      });
-    }
   }
 
   // The emitted `validate.ts` reads the schema at runtime — `import schema from
@@ -133,6 +121,18 @@ export const validateCfg = (cfg: Cfg): Diagnostic[] => {
       code: "CFG007",
       message:
         "`go.module` is required — it is interpolated into the generated imports.",
+    });
+  }
+
+  // Unlike `java`, which emits its model half from the presence of the key alone, every
+  // Go generator hangs off a sub-target. A `go` block with none of them is therefore a
+  // complete, valid-looking configuration that writes no files and says nothing — the
+  // one shape where "enabled by key presence" reads as a promise genffi does not keep.
+  if (go && !go.model && !go.api && !go.cgo && !go.impl) {
+    diagnostics.push({
+      code: "CFG011",
+      message:
+        "`go` is configured but selects no generator, so nothing would be written — add at least one of `model`, `api`, `cgo`, `impl` (an empty object is enough, e.g. `api: {}`), or drop `go`.",
     });
   }
 

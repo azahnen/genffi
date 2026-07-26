@@ -18,9 +18,15 @@
  * Run `npm run example:fold` to generate into ./examples/gen-fold, which — unlike the
  * other two output directories — is committed, so the docs can point at real code.
  *
+ * It is also the one example in **single-file mode**: the config lives at the bottom of
+ * this file rather than beside it, so `genffi examples/fold-model.ts` is the whole
+ * setup. The other three keep a `*.config.ts` next to them, which is the form to reach
+ * for when one definitions file feeds more than one output tree.
+ *
  * Every rule this file is careful about is noted at the line that depends on it, and
  * stated normatively in docs/api-contract.md.
  */
+import type { Config } from "../build/index.js";
 
 export namespace GenApi {
   export enum Encoding {
@@ -136,3 +142,27 @@ export namespace GenApi {
     put: (content: Uint8Array) => void;
   }
 }
+
+/**
+ * Single-file mode: `source` is omitted, so it defaults to this file. Only the Go
+ * targets are configured, and that is the point of the example rather than an oversight
+ * — there is no `GenModel` here, so the schema, Java, TS-validator and Go-model
+ * generators would all emit nothing. See docs/use-cases.md ("API-only").
+ *
+ * `go.path` is `.` because this example's committed tree puts the Go packages directly
+ * under `gen-fold/` rather than under the `gen-fold/go/` a target's default path would
+ * give it.
+ */
+export default {
+  outDir: "./gen-fold",
+  verbose: true,
+
+  go: {
+    path: ".",
+    pkgPrefix: "example",
+    module: "github.com/example/blobstore",
+    api: {},
+    cgo: {},
+    impl: {},
+  },
+} satisfies Config;

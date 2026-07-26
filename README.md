@@ -273,54 +273,85 @@ it drifts from what the generators produce.
 
 ## Usage
 
-genffi is a library. Call `generate(cfg)` from a build script (see
-`scripts/example.ts` for the working version):
+Write a config next to your definitions file and run `genffi`:
+
+```ts
+// genffi.config.ts
+import type { Config } from "genffi";
+
+export default {
+  source: "./defs.ts",
+  outDir: "./gen",
+
+  // Each target's directory defaults to its own key: gen/schema, gen/ts, gen/java,
+  // gen/go. Presence of the key is what enables the generator — `{}` means "on, with
+  // the defaults", and omitting it means off.
+  schema: {},
+  ts: {},
+  java: { pkg: "com.example.model", api: {} },
+
+  go: {
+    pkgPrefix: "example",
+    module: "github.com/example/blobstore",
+    model: {},
+    api: {},
+    cgo: {}, // the C shared-library wrapper
+    impl: {}, // stubs to implement
+  },
+} satisfies Config;
+```
+
+```bash
+npx genffi                      # ./genffi.config.ts
+npx genffi --dry-run --verbose  # what would change, without writing
+```
+
+`--strict` is **on by default** in the CLI, so a problem with the input stops the run
+rather than generating from it. Paths in the config are resolved against the config
+file's own directory, so it works from anywhere.
+
+The config can also live at the bottom of the definitions file itself, in which case
+`source` defaults to that file and `genffi defs.ts` is the whole setup — see
+[`docs/cli.md`](./docs/cli.md) and [`examples/fold-model.ts`](./examples/fold-model.ts).
+
+It is a TypeScript module rather than JSON because `java.hooks` and
+`java.additionalClasses` are functions; genffi transpiles it with the `typescript` it
+already ships.
+
+### As a library
+
+`generate()` is still exported, and is the right call when the config has to be
+computed or when generation is one step of a larger script:
 
 ```ts
 import { generate } from "genffi";
 
-const { diagnostics } = generate({
-  source: "./examples/model.ts",
-  verbose: true,
-  strict: true, // abort on a problem with the input instead of generating from it
-
-  schema: { basePath: "./gen/schema" },
-
-  java: {
-    basePath: "./gen/java",
-    pkg: "com.example.model",
-    classSuffixes: [],
-  },
-
-  go: {
-    basePath: "./gen/go",
-    pkg: "example",
-    module: "github.com/example/blobstore",
-    filePrefixes: {},
-    model: { pkg: "model" },
-    api: { pkg: "api" },
-    cgo: { pkg: "internal/clib" }, // generates the C shared-library wrapper
-    impl: { pkg: "impl" }, // generates stubs to implement
-  },
-
-  ts: { basePath: "./gen/ts" },
+const { diagnostics, files } = generate({
+  source: "./defs.ts",
+  strict: true /* … */,
 });
 ```
 
+It takes the same object, with two differences: `source` is required, and `strict`
+defaults to `false` so that a new rule can never break an existing build.
+
 ### Config reference
 
-| Field     | Type                                                             | Notes                                                                                                        |
-| --------- | ---------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
-| `source`  | `string`                                                         | Path to the `.ts` file containing your `GenApi`/`GenModel` definitions.                                      |
-| `strict`  | `boolean?`                                                       | Abort on a problem with the input. Off by default, and off behaves exactly as genffi always has.             |
-| `verbose` | `boolean?`                                                       | Log per-file `UPDATED` / `NO CHANGES`.                                                                       |
-| `schema`  | `{ basePath, label? }?`                                          | Emit JSON Schema.                                                                                            |
-| `ts`      | `{ basePath, label? }?`                                          | Emit Ajv validators.                                                                                         |
-| `java`    | `{ basePath, pkg, classSuffixes?, additionalClasses?, hooks? }?` | Emit Java. `hooks` and `additionalClasses` allow project-specific extension.                                 |
-| `go`      | `GoCfg?`                                                         | Emit Go. Sub-keys `model` / `api` / `cgo` / `impl` each toggle their generator; `cgo` and `impl` need `api`. |
+| Field     | Type                                                          | Notes                                                                                                        |
+| --------- | ------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
+| `source`  | `string`                                                      | The `.ts` file containing your `GenApi`/`GenModel` definitions. In a config file, defaults to that file.     |
+| `outDir`  | `string?`                                                     | Root every target's `path` is resolved against. Default `.`.                                                 |
+| `strict`  | `boolean?`                                                    | Abort on a problem with the input. Default `false` for `generate()`, `true` for the CLI.                     |
+| `verbose` | `boolean?`                                                    | Log per-file `UPDATED` / `NO CHANGES`.                                                                       |
+| `dryRun`  | `boolean?`                                                    | Compare against disk and report, but write nothing.                                                          |
+| `schema`  | `{ path?, label? }?`                                          | Emit JSON Schema.                                                                                            |
+| `ts`      | `{ path?, label? }?`                                          | Emit Ajv validators.                                                                                         |
+| `java`    | `{ pkg, path?, classSuffixes?, additionalClasses?, hooks? }?` | Emit Java. `hooks` and `additionalClasses` allow project-specific extension.                                 |
+| `go`      | `GoCfg?`                                                      | Emit Go. Sub-keys `model` / `api` / `cgo` / `impl` each toggle their generator; `cgo` and `impl` need `api`. |
 
-`generate()` returns `{ diagnostics }` — everything wrong with the input, whether or
-not `strict` acted on it. Generated files are written only when their content changes.
+`generate()` returns `{ diagnostics, files }` — everything wrong with the input whether
+or not `strict` acted on it, and every file produced, marked `written` or `unchanged`.
+Files are written only when their content changes.
 
 Full reference, including path composition and the sub-target defaults:
 [`docs/configuration.md`](./docs/configuration.md). Diagnostic codes:
@@ -402,13 +433,14 @@ src/
 docs/                 # the normative input contract — see Documentation, above
 examples/
   model.ts            # full-API pattern definitions
+  model.config.ts     #   its config (npm run example)
   command-model.ts    # command-handler pattern definitions
-  fold-model.ts       # handles + multi-level folds, API-only
-  gen-fold/           # its generated output — committed, unlike the other two
-scripts/
-  example.ts          # generate(cfg) for the full-API example (npm run example)
-  example-command.ts  # generate(cfg) for the command example (npm run example:command)
-  example-fold.ts     # generate(cfg) for the fold example (npm run example:fold)
+  command.config.ts   #   its config (npm run example:command)
+  data-model.ts       # model-only definitions, no FFI
+  data.config.ts      #   its config — hooks and additionalClasses (npm run example:data)
+  fold-model.ts       # handles + multi-level folds, API-only — config included, in the
+                      #   file itself (npm run example:fold)
+  gen-fold/           # its generated output — committed, unlike the other three
 ```
 
 ## Known gaps

@@ -2,8 +2,8 @@
 
 The [README](../README.md) is the overview: what genffi is for, what each target
 produces, and how to get something generated. **These documents are the contract** —
-the exact rules a definitions file and a `generate()` config must satisfy, including
-the ones that are conventions rather than syntax.
+the exact rules a definitions file and a genffi config must satisfy, including the ones
+that are conventions rather than syntax.
 
 If the README and these documents disagree, these documents are right. Please open an
 issue.
@@ -16,6 +16,7 @@ issue.
 | [Examples](../examples/README.md)         | Which file do I read first, what does each one show, and how do I run it?            |
 | [`GenApi` contract](api-contract.md)      | What may I write in the API namespace, and what does each tag generate?              |
 | [`GenModel` contract](model-contract.md)  | What may I write in the model namespace, and what does each keyword mean per target? |
+| [CLI](cli.md)                             | How do I run genffi, and where does the config file go?                              |
 | [Configuration](configuration.md)         | What does each `Cfg` field do, what depends on what, and where does the output land? |
 | [Validation](validation.md)               | What does this diagnostic code mean, and how do I fix it?                            |
 | [Memory ownership](memory-ownership.md)   | I am writing the binding on the other side of the FFI. What do I have to free?       |

@@ -35,13 +35,14 @@ reused, so it is safe to match on.
 2. Fix, or decide each finding is acceptable for now.
 3. Turn `strict` on so it cannot regress.
 
-genffi's own `scripts/example*.ts` all run with `strict: true`.
+The CLI has `strict` **on by default**, so this migration only applies to `generate()`
+callers — and genffi's own examples all run strict.
 
 ## Stages
 
 Checks run in stages, and under `strict` the first failing stage stops the run.
-Within a stage everything is collected — a config with four missing `basePath`s reports
-all four at once.
+Within a stage everything is collected — a config with four problems reports all four at
+once.
 
 1. **configuration** — the `Cfg` object. Nothing downstream is meaningful if the source
    path is wrong.
@@ -58,15 +59,19 @@ all four at once.
 | `CFG002` | `source` is not a `.ts` file.                                                                                                                          |
 | `CFG003` | `source` does not exist. Paths resolve against the current working directory, which the message reports.                                               |
 | `CFG004` | No target configured — at least one of `schema`, `ts`, `java`, `go`.                                                                                   |
-| `CFG005` | A configured target has no `basePath`.                                                                                                                 |
+| `CFG005` | _Retired._ It required a `basePath` on every target; `path` replaced it and defaults to the target's own key, so the shape it reported cannot occur.   |
 | `CFG006` | `java` has no `pkg`.                                                                                                                                   |
 | `CFG007` | `go` has no `module`.                                                                                                                                  |
 | `CFG008` | `go.cgo` or `go.impl` without `go.api`. Both are only read when `api` is set, so today this configuration silently generates nothing for either.       |
 | `CFG009` | `ts` without `schema`. The generated validators import the emitted `schema.json` at runtime, and nothing else writes it.                               |
 | `CFG010` | `java.api.pkg` set equal to `java.pkg`. A `GenModel` and a `GenApi` type of the same name would write the same file, the second overwriting the first. |
+| `CFG011` | `go` is configured but selects no generator. Unlike `java`, every Go target hangs off a sub-key, so a bare `go` block writes nothing at all.           |
 
-`go.pkg: ""` is **valid** — it means "no package prefix" and is what the real
-downstream consumer uses. It is never reported.
+A retired code is **not reused**. The row stays so that an old build log naming it can
+still be looked up.
+
+`go.pkgPrefix` may be omitted or `""` — both mean "no package prefix", which is what the
+real downstream consumer uses. Neither is ever reported.
 
 ## TypeScript
 

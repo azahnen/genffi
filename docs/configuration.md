@@ -1,28 +1,41 @@
 # Configuration
 
-The full reference for the object passed to `generate()`. The
+The full reference for the configuration object — the same object whether you write it
+in a config file for the [CLI](cli.md) or pass it to `generate()` yourself. The
 [README's table](../README.md#config-reference) is the short version.
+
+```ts
+import type { Config } from "genffi";
+
+export default {
+  source: "./defs.ts",
+  outDir: "./gen",
+
+  schema: {},
+  ts: {},
+  java: { pkg: "com.example.model" },
+  go: {
+    pkgPrefix: "example",
+    module: "github.com/example/blobstore",
+    model: {},
+    api: {},
+    cgo: {},
+    impl: {},
+  },
+} satisfies Config;
+```
+
+That config writes `gen/schema`, `gen/ts`, `gen/java` and `gen/go` — every target's
+directory defaults to its own key, and every sub-package name above is its default too.
+The equivalent library call is the same object with `strict` and `verbose` spelled out,
+since those default differently there:
 
 ```ts
 import { generate } from "genffi";
 
-const { diagnostics } = generate({
+const { diagnostics, files } = generate({
   source: "./defs.ts",
-  strict: true,
-  verbose: true,
-  schema: { basePath: "./gen/schema" },
-  ts: { basePath: "./gen/ts" },
-  java: { basePath: "./gen/java", pkg: "com.example.model" },
-  go: {
-    basePath: "./gen/go",
-    pkg: "example",
-    module: "github.com/example/blobstore",
-    filePrefixes: {},
-    model: { pkg: "model" },
-    api: { pkg: "api" },
-    cgo: { pkg: "internal/clib" },
-    impl: { pkg: "impl" },
-  },
+  strict: true /* … */,
 });
 ```
 
@@ -30,18 +43,42 @@ const { diagnostics } = generate({
 
 ## Top level
 
-| Field     | Type       | Notes                                                                                                                                                                                                                                                        |
-| --------- | ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `source`  | `string`   | **Required.** Path to the one `.ts` file declaring `GenApi` / `GenModel`. Resolved against `process.cwd()`, so it depends on where the driver is run from, not where it lives. A single file — imports are not followed for the model pass. **(CFG001–003)** |
-| `strict`  | `boolean?` | Abort on the first stage that finds a problem. Default `false`. See [validation](validation.md).                                                                                                                                                             |
-| `verbose` | `boolean?` | Print a per-file `UPDATED` / `NO CHANGES` line under each target's label.                                                                                                                                                                                    |
-| `schema`  | `GenCfg?`  | JSON Schema.                                                                                                                                                                                                                                                 |
-| `ts`      | `GenCfg?`  | Ajv validators.                                                                                                                                                                                                                                              |
-| `java`    | `JavaCfg?` | Records, interfaces, `Identifiers` — and, with `java.api`, the FFM binding.                                                                                                                                                                                  |
-| `go`      | `GoCfg?`   | See below.                                                                                                                                                                                                                                                   |
+| Field     | Type       | Notes                                                                                                                                                                                                                                             |
+| --------- | ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `source`  | `string`   | **Required by `generate()`**; optional in a config file, where it defaults to the config module itself. Path to the one `.ts` file declaring `GenApi` / `GenModel`. A single file — imports are not followed for the model pass. **(CFG001–003)** |
+| `outDir`  | `string?`  | Root every target's `path` is resolved against. Default `.`.                                                                                                                                                                                      |
+| `strict`  | `boolean?` | Abort on the first stage that finds a problem. Default `false` for `generate()`, **`true` for the CLI**. See [validation](validation.md).                                                                                                         |
+| `verbose` | `boolean?` | Print a per-file `UPDATED` / `NO CHANGES` line under each target's label.                                                                                                                                                                         |
+| `dryRun`  | `boolean?` | Run every generator and compare against disk, but write nothing. The returned `files` still report what _would_ change.                                                                                                                           |
+| `schema`  | `GenCfg?`  | JSON Schema.                                                                                                                                                                                                                                      |
+| `ts`      | `GenCfg?`  | Ajv validators.                                                                                                                                                                                                                                   |
+| `java`    | `JavaCfg?` | Records, interfaces, `Identifiers` — and, with `java.api`, the FFM binding.                                                                                                                                                                       |
+| `go`      | `GoCfg?`   | See below.                                                                                                                                                                                                                                        |
 
-`generate()` returns `{ diagnostics }`. Every target is `GenCfg = { basePath, label? }`
-at minimum; `label` is a display name used in the `verbose` output and nothing else.
+Every target is `GenCfg = { path?, label? }` at minimum. `label` is a display name used
+in the `verbose` output and nothing else.
+
+### Where paths resolve
+
+`path` is resolved against `outDir`, and an absolute `path` ignores `outDir` entirely.
+What `outDir` and `source` themselves resolve against depends on who is calling:
+
+| Called by                | `source` / `outDir` are relative to                                         |
+| ------------------------ | --------------------------------------------------------------------------- |
+| `generate()`             | `process.cwd()`                                                             |
+| the CLI, from the config | the **config file's own directory**, so a config works from anywhere        |
+| the CLI, from a flag     | `process.cwd()` — `--source` was typed at a shell and completed against one |
+
+### What `generate()` returns
+
+```ts
+{ diagnostics: Diagnostic[], files: { path, target, status }[] }
+```
+
+`diagnostics` is everything wrong with the input, whether or not `strict` acted on it.
+`files` is every file the run produced, each `written` or `unchanged` — the comparison
+happens either way, because a file whose content has not changed is not rewritten.
+`target` names the sub-target that emitted it (`go.cgo`, `java.api`, …).
 
 ### Generators are selected by key _presence_
 
@@ -49,24 +86,35 @@ at minimum; `label` is a display name used in the `verbose` output and nothing e
 default package name. Omitting the key — or commenting it out — disables it. There are
 no boolean switches, and an empty object is not "off".
 
-**At least one target must be configured (CFG004)**, and each configured target needs a
-`basePath` **(CFG005)**.
+**At least one target must be configured (CFG004)**, and because every Go generator hangs
+off a sub-key, **a `go` block must select at least one of them (CFG011)**.
 
 ---
 
 ## `go`
 
-| Field          | Type                     | Notes                                                                                                                            |
-| -------------- | ------------------------ | -------------------------------------------------------------------------------------------------------------------------------- |
-| `basePath`     | `string`                 | **Required.** Root for every Go file.                                                                                            |
-| `module`       | `string`                 | **Required.** Your Go module path; interpolated into the generated imports. **(CFG007)**                                         |
-| `pkg`          | `string`                 | Prefix prepended to each sub-target's package. **`""` is valid and means "no prefix"** — generate straight into the module root. |
-| `filePrefixes` | `Record<string, string>` | Namespace → filename prefix, e.g. `{ Command: "cmd-" }`. **Only affects the `model` target**; harmless but inert without it.     |
-| `label`        | `string?`                | Display name for `verbose`.                                                                                                      |
-| `model`        | `GoPkgCfg?`              | Structs, constructors, consts, enums. From `GenModel`. Default pkg `model`.                                                      |
-| `api`          | `GoPkgCfg?`              | Go interface definitions. From `GenApi`. Default pkg `api`.                                                                      |
-| `cgo`          | `GoCgoCfg?`              | The `//export`ed C-ABI wrapper, plus the `Makefile` that links it. Default pkg `internal/clib`.                                  |
-| `impl`         | `GoPkgCfg?`              | Implementation stubs that `panic("not implemented yet")`. Default pkg `impl`.                                                    |
+| Field       | Type          | Notes                                                                                                      |
+| ----------- | ------------- | ---------------------------------------------------------------------------------------------------------- |
+| `module`    | `string`      | **Required.** Your Go module path; interpolated into the generated imports. **(CFG007)**                   |
+| `path`      | `string?`     | Root for every Go file, under `outDir`. Default `go`.                                                      |
+| `pkgPrefix` | `string?`     | Prepended to each sub-target's package. Omit it — or use `""` — to generate straight into the module root. |
+| `label`     | `string?`     | Display name for `verbose`.                                                                                |
+| `model`     | `GoModelCfg?` | Structs, constructors, consts, enums. From `GenModel`. Default pkg `model`.                                |
+| `api`       | `GoPkgCfg?`   | Go interface definitions. From `GenApi`. Default pkg `api`.                                                |
+| `cgo`       | `GoCgoCfg?`   | The `//export`ed C-ABI wrapper, plus the `Makefile` that links it. Default pkg `internal/clib`.            |
+| `impl`      | `GoPkgCfg?`   | Implementation stubs that `panic("not implemented yet")`. Default pkg `impl`.                              |
+
+### `model.filePrefixes`
+
+`GoModelCfg` is `GoPkgCfg` plus one field:
+
+| Field          | Type                      | Notes                                                    |
+| -------------- | ------------------------- | -------------------------------------------------------- |
+| `filePrefixes` | `Record<string, string>?` | Namespace → filename prefix, e.g. `{ Command: "cmd-" }`. |
+
+It sits on `model` because the model emitter is the only thing that reads it. At the
+outer level it was a _required_ field that three of the four sub-targets ignored, so
+every config carried a `filePrefixes: {}` that did nothing.
 
 ### `cgo` and `impl` require `api` **(CFG008)**
 
@@ -91,10 +139,11 @@ the two sides cannot drift apart. See [the Java binding](java-binding.md#buildin
 ### Path composition
 
 ```
-<basePath>/<pkg>/<subPkg with dots → slashes>/<filename>.go
+<outDir>/<go.path>/<pkgPrefix>/<subPkg with dots → slashes>/<filename>.go
 ```
 
-- `pkg` and the sub-target `pkg` are joined with `/`; `pkg: ""` drops the segment.
+- `pkgPrefix` and the sub-target `pkg` are joined with `/`; an omitted or empty
+  `pkgPrefix` drops the segment.
 - Dots in a package name become directory separators.
 - **Filenames are lowercased**, and prefixed via `filePrefixes` when the namespace
   matches. Two model types differing only in case therefore collide on one file.
@@ -119,14 +168,14 @@ gen/go/example/impl/gen.go
 
 | Field               | Type               | Notes                                                                                     |
 | ------------------- | ------------------ | ----------------------------------------------------------------------------------------- |
-| `basePath`          | `string`           | **Required.**                                                                             |
 | `pkg`               | `string`           | **Required.** Java package for the emitted types. **(CFG006)**                            |
+| `path`              | `string?`          | Root for every Java file, under `outDir`. Default `java`.                                 |
 | `classSuffixes`     | `string[]?`        | Namespaces whose name is appended to each class, so `Command.Open` becomes `OpenCommand`. |
 | `additionalClasses` | `ClassGenerators?` | Extra generators appended to the output.                                                  |
 | `hooks`             | `Hooks?`           | `onNamespace` / `onClass` for project-specific extension.                                 |
 | `api`               | `JavaApiCfg?`      | The `GenApi`-driven FFM binding. From `GenApi`, unlike everything above it.               |
 
-Output goes to `<basePath>/<pkg as directories>/<Type>.java`.
+Output goes to `<outDir>/<java.path>/<pkg as directories>/<Type>.java`.
 
 ### `java.api` — the FFM binding
 
@@ -151,17 +200,17 @@ runtime.
 
 ## `ts`
 
-`GenCfg` only — `basePath` and `label`. One `validate.ts` is written to `basePath`.
+`GenCfg` only — `path` (default `ts`) and `label`. One `validate.ts` is written there.
 
 **`ts` requires `schema` (CFG009).** The emitted validators read the schema at runtime,
 so the schema target has to write it. The import specifier is computed from the two
-`basePath`s, which means the directories may sit anywhere relative to each other:
+resolved directories, which means they may sit anywhere relative to each other:
 
-| `schema.basePath` | `ts.basePath` | emitted import            |
-| ----------------- | ------------- | ------------------------- |
-| `gen/schema`      | `gen/ts`      | `"../schema/schema.json"` |
-| `gen`             | `gen`         | `"./schema.json"`         |
-| `gen/ts/schema`   | `gen/ts`      | `"./schema/schema.json"`  |
+| `schema` resolves to | `ts` resolves to | emitted import            |
+| -------------------- | ---------------- | ------------------------- |
+| `gen/schema`         | `gen/ts`         | `"../schema/schema.json"` |
+| `gen`                | `gen`            | `"./schema.json"`         |
+| `gen/ts/schema`      | `gen/ts`         | `"./schema/schema.json"`  |
 
 ---
 
@@ -208,4 +257,3 @@ Two deliberate exceptions:
 - **`GoApiCfg` is exported from the package but referenced nowhere.** `GoCfg.api` is a
   plain `GoPkgCfg`; the `cgo` / `cgoPkg` fields on `GoApiCfg` are vestigial. Do not
   treat it as part of the API.
-- `go.filePrefixes` is required by the type but inert unless `go.model` is set.

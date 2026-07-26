@@ -18,16 +18,18 @@ afterAll(() => {
   rmSync(out, { recursive: true, force: true });
 });
 
+// Exercises `outDir` with every target left on its default `path`, which is the layout
+// the examples and the docs lead with — and the one that would silently stop being
+// covered if the tests kept spelling each directory out.
 const cfg = (dir: string, source = "examples/model.ts"): Cfg => ({
   source,
-  schema: { basePath: `${out}/${dir}/schema` },
-  ts: { basePath: `${out}/${dir}/ts` },
-  java: { basePath: `${out}/${dir}/java`, pkg: "com.example.model", api: {} },
+  outDir: `${out}/${dir}`,
+  schema: {},
+  ts: {},
+  java: { pkg: "com.example.model", api: {} },
   go: {
-    basePath: `${out}/${dir}/go`,
-    pkg: "example",
+    pkgPrefix: "example",
     module: "github.com/example/blobstore",
-    filePrefixes: {},
     model: { pkg: "model" },
     api: { pkg: "api" },
     cgo: { pkg: "internal/clib" },
@@ -81,10 +83,80 @@ describe("generate", () => {
   it("should leave a target's directory absent when it is not configured", () => {
     generate({
       source: "examples/model.ts",
-      schema: { basePath: `${out}/schema-only/schema` },
+      outDir: `${out}/schema-only`,
+      schema: {},
     });
 
     expect(tree("schema-only")).toEqual(["schema-only/schema/schema.json"]);
+  });
+
+  // The whole point of the returned list: `write()` has always known which files it
+  // changed, and until now nothing could ask.
+  it("should report every file it produced, with its status", () => {
+    const first = generate({
+      source: "examples/model.ts",
+      outDir: `${out}/reported`,
+      schema: {},
+    });
+
+    expect(first.files).toEqual([
+      {
+        path: `${out}/reported/schema/schema.json`,
+        status: "written",
+        target: "schema",
+      },
+    ]);
+
+    // Same input, same bytes — so the second run reports the file and touches nothing.
+    expect(
+      generate({
+        source: "examples/model.ts",
+        outDir: `${out}/reported`,
+        schema: {},
+      }).files,
+    ).toEqual([
+      {
+        path: `${out}/reported/schema/schema.json`,
+        status: "unchanged",
+        target: "schema",
+      },
+    ]);
+  });
+
+  it("should name the sub-target that produced each file", () => {
+    const { files } = generate(cfg("targets"));
+
+    expect([...new Set(files.map((f) => f.target))].sort()).toEqual([
+      "go.api",
+      "go.cgo",
+      "go.impl",
+      "go.model",
+      "java",
+      "java.api",
+      "schema",
+      "ts",
+    ]);
+  });
+});
+
+// `dryRun` has to answer the same question a real run does — which files would change —
+// without leaving anything behind. A dry run that reported "unchanged" because it had
+// written the file on a previous line would be worse than useless.
+describe("dryRun", () => {
+  it("should report what it would write, and write nothing", () => {
+    const { files } = generate({ ...cfg("dry"), dryRun: true });
+
+    expect(files.length).toBeGreaterThan(20);
+    expect(files.every((f) => f.status === "written")).toBe(true);
+    expect(existsSync(join(out, "dry"))).toBe(false);
+  });
+
+  // Against a tree that is already up to date it must say so, rather than claiming every
+  // file as a change.
+  it("should report unchanged against an existing tree", () => {
+    const { files } = generate({ ...cfg("all"), dryRun: true });
+
+    expect(files.every((f) => f.status === "unchanged")).toBe(true);
   });
 });
 
@@ -145,11 +217,10 @@ describe("write", () => {
 describe("strict", () => {
   const apiProblem = (dir: string): Cfg => ({
     source: "src/json-schema/__tests__/model-only.fixtures.ts",
+    outDir: `${out}/${dir}`,
     go: {
-      basePath: `${out}/${dir}/go`,
-      pkg: "example",
+      pkgPrefix: "example",
       module: "github.com/example/blobstore",
-      filePrefixes: {},
       api: { pkg: "api" },
     },
   });
@@ -170,14 +241,17 @@ describe("strict", () => {
   });
 
   // A configuration problem is fatal before any generator runs, so nothing is written
-  // even with `strict` off — there is nowhere to write it to.
+  // even with `strict` off — the input was never read.
   it("should return early on a bad config without writing", () => {
-    const { diagnostics } = generate({
+    const { diagnostics, files } = generate({
       source: "examples/model.ts",
-      schema: { basePath: "" },
+      outDir: `${out}/empty-go`,
+      go: { module: "github.com/example/blobstore" },
     });
 
-    expect(diagnostics.map((d) => d.code)).toEqual(["CFG005"]);
+    expect(diagnostics.map((d) => d.code)).toEqual(["CFG011"]);
+    expect(files).toEqual([]);
+    expect(existsSync(join(out, "empty-go"))).toBe(false);
   });
 });
 
@@ -248,11 +322,10 @@ describe("the generated banner", () => {
 describe("a source that does not typecheck", () => {
   const badTs = (dir: string): Cfg => ({
     source: "src/common/__tests__/type-error.fixtures.ts",
+    outDir: `${out}/${dir}`,
     go: {
-      basePath: `${out}/${dir}/go`,
-      pkg: "example",
+      pkgPrefix: "example",
       module: "github.com/example/blobstore",
-      filePrefixes: {},
       api: { pkg: "api" },
     },
   });
@@ -313,8 +386,8 @@ describe("the emitted validator's imports", () => {
     (_what, tsDir, schemaDir, expected) => {
       generate({
         source: "examples/model.ts",
-        ts: { basePath: join(out, tsDir) },
-        schema: { basePath: join(out, schemaDir) },
+        ts: { path: join(out, tsDir) },
+        schema: { path: join(out, schemaDir) },
       });
 
       expect(importsOf(tsDir)).toEqual(["ajv", expected]);
