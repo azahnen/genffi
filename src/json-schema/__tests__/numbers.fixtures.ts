@@ -3,9 +3,9 @@
  *
  * `typescript-json-schema` has no JSON Schema mapping for `bigint` and falls back
  * to `type: "number"`, which would silently cost precision above 2^53 — and would
- * disagree with `Ts2xApi`, where `bigint` becomes `int64`.
+ * disagree with `GenApi`, where `bigint` becomes `int64`.
  */
-namespace Ts2xModel {
+namespace GenModel {
   export namespace Config {
     export type Numbers = {
       plain: number;

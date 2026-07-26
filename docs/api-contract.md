@@ -1,25 +1,25 @@
-# The `Ts2xApi` contract
+# The `GenApi` contract
 
 Everything genffi turns into an FFI boundary. Drives the Go API interfaces, the CGo
 shared-library wrapper, and the Go implementation stubs.
 
-For the narrative introduction see [README § Defining an API](../README.md#defining-an-api-ts2xapi).
+For the narrative introduction see [README § Defining an API](../README.md#defining-an-api-genapi).
 This document is the exact rule set.
 
 ---
 
 ## 1. Recognition
 
-The namespace is spelled **`Ts2xApi`** — capital `T`, lowercase `s`, digit `2`,
-lowercase `x`, capital `A`. Not `TS2xApi`, not `TSx2Api`. It is matched as a literal
-string prefix against each declaration's fully-qualified name, so a misspelling is not
-an error, it is silence: nothing is extracted and an empty FFI is generated.
+The namespace is spelled **`GenApi`** — capital `G`, lowercase `en`, capital `A`. Not
+`GenAPI`, not `GenFfiApi`. It is matched as a literal string prefix against each
+declaration's fully-qualified name, so a misspelling is not an error, it is silence:
+nothing is extracted and an empty FFI is generated.
 
 - Declarations **MUST** be `export`ed from the namespace.
-- `namespace Ts2xApi { … }` and `export namespace Ts2xApi { … }` **both** work. The
+- `namespace GenApi { … }` and `export namespace GenApi { … }` **both** work. The
   fully-qualified name has its `"file".` prefix stripped before matching, so whether
   the file is a module or a script makes no difference. genffi's own examples use both.
-- The namespace **MAY** be nested (`Ts2xApi.Inner.Thing`) — unlike `Ts2xModel`, the API
+- The namespace **MAY** be nested (`GenApi.Inner.Thing`) — unlike `GenModel`, the API
   pass applies no depth rule. Nesting has no meaning, so there is no reason to.
 - `cfg.source` is **one** file. Types imported from elsewhere are not extracted.
 
@@ -38,7 +38,7 @@ be treated as a refactor: it reclassifies the type as an FFI interface, and its 
 
 Anything else in the namespace is ignored.
 
-> `Enforced by:` `src/common/api.ts` (`inspect`, the three `startsWith("Ts2xApi.")`
+> `Enforced by:` `src/common/api.ts` (`inspect`, the three `startsWith("GenApi.")`
 > branches) · `src/common/__tests__/api.test.ts`,
 > `src/common/__tests__/inheritance.fixtures.ts`
 
@@ -97,7 +97,7 @@ a file size or timestamp declared `number` silently becomes a `double`.
 ### `int` is a marker alias you declare **(API012)**
 
 TypeScript has one numeric type, so there is no built-in spelling for a 32-bit integer.
-genffi recognizes one by name, and it **MUST** be declared inside `Ts2xApi` exactly like
+genffi recognizes one by name, and it **MUST** be declared inside `GenApi` exactly like
 this:
 
 ```ts
@@ -146,7 +146,7 @@ by element.
 
 A capitalized name that is not a basic type is taken to be a custom type, and **MUST**
 resolve to an `export type`, `export enum` or `export interface` declared inside
-`Ts2xApi` **(API004)**.
+`GenApi` **(API004)**.
 
 Nothing but the capitalization is checked before the emitters run, which is why an
 unknown capitalized name used to reach the generated C verbatim. A lowercase unknown
@@ -293,7 +293,7 @@ boundary at all — not a compile error, just a missing capability.
 
 ### R4 — `extends` flattens, and interacts with R3
 
-`extends` between `Ts2xApi` interfaces does not produce Go interface embedding. The
+`extends` between `GenApi` interfaces does not produce Go interface embedding. The
 subinterface re-emits every inherited member under its own name, so `BlobWriter_Path`
 and `BlobReader_Path` become two separate C exports for one implementation. Own members
 come first, inherited after.

@@ -6,7 +6,7 @@
  * runs a single source-order pass — see the order-dependent enum resolution
  * item in TODO.md.
  */
-namespace Ts2xApi {
+namespace GenApi {
   export enum SourceType {
     FS = "FS",
     GIT = "GIT",

@@ -12,7 +12,7 @@
  * Pinned rather than left unspecified, so that the day the ordering dependency is
  * removed, the test says so instead of quietly passing.
  */
-export namespace Ts2xApi {
+export namespace GenApi {
   /** @fold */
   export interface Peek {
     value: () => string;

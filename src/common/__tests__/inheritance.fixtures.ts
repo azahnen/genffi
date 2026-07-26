@@ -1,5 +1,5 @@
 /**
- * Fixture for `interface B extends A` under `Ts2xApi`, and for the `export namespace`
+ * Fixture for `interface B extends A` under `GenApi`, and for the `export namespace`
  * form.
  *
  * The extraction reads `nodeType.getProperties()`, which returns inherited members, so
@@ -12,7 +12,7 @@
  * the other fixtures are not. It must not matter: the namespace is matched on the
  * fully-qualified name after `getFullyQualifiedName` strips the `"file".` prefix.
  */
-export namespace Ts2xApi {
+export namespace GenApi {
   /** @singleton */
   export interface Reader {
     read: () => string;

@@ -117,7 +117,7 @@ export const generate = (cfg: Cfg): GenerateResult => {
   const diagnostics: Diagnostic[] = [];
 
   // Staged, because each stage's rules assume the previous one held: there is no point
-  // reporting an empty `Ts2xApi` when the path does not exist, or an unknown type when
+  // reporting an empty `GenApi` when the path does not exist, or an unknown type when
   // the file does not typecheck. Within a stage everything is collected, so a config
   // with four missing `basePath`s reports all four.
   const stage = (found: Diagnostic[], what: string) => {

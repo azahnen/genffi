@@ -7,7 +7,7 @@
  *   - `extra: Extra`          hoists Extra's body into `__type_1`
  *   - `stores: StoreConfig[]` inlines StoreConfig's body as `items`
  */
-namespace Ts2xModel {
+namespace GenModel {
   export namespace Enums {
     export enum LogLevel {
       DEBUG = "DEBUG",

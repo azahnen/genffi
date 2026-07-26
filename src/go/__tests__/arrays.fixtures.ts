@@ -17,7 +17,7 @@
  * `Registry` is a `@singleton` so the emitted functions have no handle or fold chain in
  * front of them; the array handling is then the only thing the assertions see.
  */
-export namespace Ts2xApi {
+export namespace GenApi {
   export type Source = {
     src: string;
   };

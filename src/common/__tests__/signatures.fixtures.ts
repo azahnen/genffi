@@ -16,7 +16,7 @@
  * The tests pin all three. They are a contract, not an accident, and they are what
  * will tell you which mode moved when the parser is replaced.
  */
-namespace Ts2xApi {
+namespace GenApi {
   export type Cfg = {
     label: string;
   };

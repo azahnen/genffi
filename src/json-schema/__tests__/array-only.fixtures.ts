@@ -5,7 +5,7 @@
  * reference hoists the body and the array position becomes a ref to the hoisted
  * anonymous definition instead.
  */
-namespace Ts2xModel {
+namespace GenModel {
   export namespace Config {
     /** Configuration for a single blob store. */
     export type StoreConfig = {

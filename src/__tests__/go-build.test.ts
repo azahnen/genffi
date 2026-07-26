@@ -84,7 +84,7 @@ type Case = {
   /** directory name under the temp root, and the test's label */
   name: string;
   source: string;
-  /** also generate the Go **model** target, i.e. the source declares a `Ts2xModel` */
+  /** also generate the Go **model** target, i.e. the source declares a `GenModel` */
   model?: boolean;
 };
 

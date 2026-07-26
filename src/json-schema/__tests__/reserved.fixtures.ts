@@ -9,7 +9,7 @@
  * `Data` is here as the control: a namespace with no special meaning, which must come
  * through as an ordinary data namespace.
  */
-namespace Ts2xModel {
+namespace GenModel {
   export namespace Enums {
     export enum LogLevel {
       DEBUG = "DEBUG",

@@ -30,15 +30,15 @@ const { diagnostics } = generate({
 
 ## Top level
 
-| Field     | Type       | Notes                                                                                                                                                                                                                                                          |
-| --------- | ---------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `source`  | `string`   | **Required.** Path to the one `.ts` file declaring `Ts2xApi` / `Ts2xModel`. Resolved against `process.cwd()`, so it depends on where the driver is run from, not where it lives. A single file — imports are not followed for the model pass. **(CFG001–003)** |
-| `strict`  | `boolean?` | Abort on the first stage that finds a problem. Default `false`. See [validation](validation.md).                                                                                                                                                               |
-| `verbose` | `boolean?` | Print a per-file `UPDATED` / `NO CHANGES` line under each target's label.                                                                                                                                                                                      |
-| `schema`  | `GenCfg?`  | JSON Schema.                                                                                                                                                                                                                                                   |
-| `ts`      | `GenCfg?`  | Ajv validators.                                                                                                                                                                                                                                                |
-| `java`    | `JavaCfg?` | Records, interfaces, `Identifiers`.                                                                                                                                                                                                                            |
-| `go`      | `GoCfg?`   | See below.                                                                                                                                                                                                                                                     |
+| Field     | Type       | Notes                                                                                                                                                                                                                                                        |
+| --------- | ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `source`  | `string`   | **Required.** Path to the one `.ts` file declaring `GenApi` / `GenModel`. Resolved against `process.cwd()`, so it depends on where the driver is run from, not where it lives. A single file — imports are not followed for the model pass. **(CFG001–003)** |
+| `strict`  | `boolean?` | Abort on the first stage that finds a problem. Default `false`. See [validation](validation.md).                                                                                                                                                             |
+| `verbose` | `boolean?` | Print a per-file `UPDATED` / `NO CHANGES` line under each target's label.                                                                                                                                                                                    |
+| `schema`  | `GenCfg?`  | JSON Schema.                                                                                                                                                                                                                                                 |
+| `ts`      | `GenCfg?`  | Ajv validators.                                                                                                                                                                                                                                              |
+| `java`    | `JavaCfg?` | Records, interfaces, `Identifiers`.                                                                                                                                                                                                                          |
+| `go`      | `GoCfg?`   | See below.                                                                                                                                                                                                                                                   |
 
 `generate()` returns `{ diagnostics }`. Every target is `GenCfg = { basePath, label? }`
 at minimum; `label` is a display name used in the `verbose` output and nothing else.
@@ -63,8 +63,8 @@ no boolean switches, and an empty object is not "off".
 | `pkg`          | `string`                 | Prefix prepended to each sub-target's package. **`""` is valid and means "no prefix"** — generate straight into the module root. |
 | `filePrefixes` | `Record<string, string>` | Namespace → filename prefix, e.g. `{ Command: "cmd-" }`. **Only affects the `model` target**; harmless but inert without it.     |
 | `label`        | `string?`                | Display name for `verbose`.                                                                                                      |
-| `model`        | `GoPkgCfg?`              | Structs, constructors, consts, enums. From `Ts2xModel`. Default pkg `model`.                                                     |
-| `api`          | `GoPkgCfg?`              | Go interface definitions. From `Ts2xApi`. Default pkg `api`.                                                                     |
+| `model`        | `GoPkgCfg?`              | Structs, constructors, consts, enums. From `GenModel`. Default pkg `model`.                                                      |
+| `api`          | `GoPkgCfg?`              | Go interface definitions. From `GenApi`. Default pkg `api`.                                                                      |
 | `cgo`          | `GoPkgCfg?`              | The `//export`ed C-ABI wrapper. Default pkg `internal/clib`.                                                                     |
 | `impl`         | `GoPkgCfg?`              | Implementation stubs that `panic("not implemented yet")`. Default pkg `impl`.                                                    |
 

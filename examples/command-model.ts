@@ -5,8 +5,8 @@
  * collapses to a SINGLE byte-in / byte-out function. All the domain richness moves
  * into the data model as a discriminated union of commands, carried as JSON.
  *
- *   - `Ts2xApi`   — one `@singleton` with `execute: (Uint8Array) => Uint8Array`.
- *   - `Ts2xModel` — a namespace named exactly `Command`, holding a `Base` union type
+ *   - `GenApi`   — one `@singleton` with `execute: (Uint8Array) => Uint8Array`.
+ *   - `GenModel` — a namespace named exactly `Command`, holding a `Base` union type
  *                   plus one concrete type per command. This drives JSON Schema, DTOs,
  *                   and (because the namespace is named `Command`) a `validateCommand`
  *                   dispatcher in the generated TS validators.
@@ -22,10 +22,10 @@
  */
 
 // ---------------------------------------------------------------------------
-// API surface (Ts2xApi) — a single byte-in / byte-out function
+// API surface (GenApi) — a single byte-in / byte-out function
 // ---------------------------------------------------------------------------
 
-namespace Ts2xApi {
+namespace GenApi {
   /**
    * The whole FFI surface: one function. `command` and the return value are
    * JSON-encoded `Command` objects.
@@ -37,10 +37,10 @@ namespace Ts2xApi {
 }
 
 // ---------------------------------------------------------------------------
-// Command model (Ts2xModel.Command) — the discriminated union carried as JSON
+// Command model (GenModel.Command) — the discriminated union carried as JSON
 // ---------------------------------------------------------------------------
 
-namespace Ts2xModel {
+namespace GenModel {
   export namespace Command {
     /**
      * The base type of the command union. Every concrete command carries the

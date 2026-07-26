@@ -21,7 +21,7 @@ definition.
 This README is the overview. **[`docs/`](./docs) is the contract** — the exact rules a
 definitions file and a config must satisfy, including the conventions that are not
 visible in the syntax:
-[`Ts2xApi`](./docs/api-contract.md) · [`Ts2xModel`](./docs/model-contract.md) ·
+[`GenApi`](./docs/api-contract.md) · [`GenModel`](./docs/model-contract.md) ·
 [use cases](./docs/use-cases.md) · [configuration](./docs/configuration.md) ·
 [validation](./docs/validation.md) ·
 [FFI memory ownership](./docs/memory-ownership.md) ·
@@ -34,27 +34,27 @@ visible in the syntax:
 `generate(cfg)` runs **two independent extraction passes** over your source `.ts`
 file, because behavior and data are described differently:
 
-| Pass      | Source construct                 | Mechanism                | Drives                                     |
-| --------- | -------------------------------- | ------------------------ | ------------------------------------------ |
-| **Model** | `Ts2xModel.*` types/enums/consts | `typescript-json-schema` | JSON Schema, Java, Go model, TS validators |
-| **API**   | `Ts2xApi.*` interfaces           | TS compiler AST walk     | Go api, CGo wrapper, Go stubs              |
+| Pass      | Source construct                | Mechanism                | Drives                                     |
+| --------- | ------------------------------- | ------------------------ | ------------------------------------------ |
+| **Model** | `GenModel.*` types/enums/consts | `typescript-json-schema` | JSON Schema, Java, Go model, TS validators |
+| **API**   | `GenApi.*` interfaces           | TS compiler AST walk     | Go api, CGo wrapper, Go stubs              |
 
 Everything you want generated must live under one of two namespaces:
 
-- **`Ts2xModel`** — your data types (records, enums, constants, config objects).
-- **`Ts2xApi`** — your behavioral interfaces (services and their methods).
+- **`GenModel`** — your data types (records, enums, constants, config objects).
+- **`GenApi`** — your behavioral interfaces (services and their methods).
 
 Types and namespaces outside these prefixes are ignored.
 
 ---
 
-## Defining an API (`Ts2xApi`)
+## Defining an API (`GenApi`)
 
 An API is a set of interfaces whose methods become FFI-exported functions. Method
 semantics are controlled with **JSDoc annotations** on the interface or method.
 
 ```ts
-namespace Ts2xApi {
+namespace GenApi {
   /** @singleton */
   interface CommandHandler {
     execute: (command: Uint8Array) => Uint8Array;
@@ -124,7 +124,7 @@ Type mapping (API path):
 | `T[]`        | `[]T`     | `*T` (+ a `<name>_length` field) |
 
 > `int` has no TypeScript spelling of its own — declare the branded marker alias
-> `export type int = number & { readonly __int: unique symbol };` inside `Ts2xApi` once
+> `export type int = number & { readonly __int: unique symbol };` inside `GenApi` once
 > per file. The brand is required: a plain `type int = number` resolves back to `number`
 > and is reported as **API012**.
 
@@ -135,7 +135,7 @@ Type mapping (API path):
 
 ---
 
-## Defining a data model (`Ts2xModel`)
+## Defining a data model (`GenModel`)
 
 Model types generate JSON Schema, Java records/interfaces, Go structs, and TS
 validators. Polymorphism, constants, defaults, and hidden fields are expressed with
@@ -153,7 +153,7 @@ Constants and enums are collected into dedicated `Consts` / `Enums` namespaces a
 rendered per target (e.g. a Java `Identifiers` interface, Go `const` blocks).
 
 > A model type **must be nested exactly one namespace deep** —
-> `Ts2xModel.<Ns>.<Type>`. A type declared directly under `Ts2xModel` still reaches the
+> `GenModel.<Ns>.<Type>`. A type declared directly under `GenModel` still reaches the
 > JSON Schema, but the Java and Go model targets emit nothing for it. Full rules:
 > [`docs/model-contract.md`](./docs/model-contract.md).
 
@@ -181,7 +181,7 @@ pipeline**, not separate modes — you choose by how you write your definitions.
 
 ### 1. Full API generation
 
-Model a rich, strongly-typed surface as `Ts2xApi` interfaces. Each method becomes its
+Model a rich, strongly-typed surface as `GenApi` interfaces. Each method becomes its
 own FFI-exported function, with structs, enums, handles, and errors marshaled across
 the C ABI. Use this when you want the boundary itself to be typed and granular.
 
@@ -194,14 +194,14 @@ domain richness into the **data model** as a discriminated union of commands car
 as JSON:
 
 ```ts
-namespace Ts2xApi {
+namespace GenApi {
   /** @singleton */
   export interface CommandHandler {
     execute: (command: Uint8Array) => Uint8Array; // the entire FFI surface
   }
 }
 
-namespace Ts2xModel {
+namespace GenModel {
   export namespace Command {
     // the name MUST be "Command"
     /**
@@ -291,7 +291,7 @@ const { diagnostics } = generate({
 
 | Field     | Type                                                             | Notes                                                                                                        |
 | --------- | ---------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
-| `source`  | `string`                                                         | Path to the `.ts` file containing your `Ts2xApi`/`Ts2xModel` definitions.                                    |
+| `source`  | `string`                                                         | Path to the `.ts` file containing your `GenApi`/`GenModel` definitions.                                      |
 | `strict`  | `boolean?`                                                       | Abort on a problem with the input. Off by default, and off behaves exactly as genffi always has.             |
 | `verbose` | `boolean?`                                                       | Log per-file `UPDATED` / `NO CHANGES`.                                                                       |
 | `schema`  | `{ basePath, label? }?`                                          | Emit JSON Schema.                                                                                            |
@@ -373,7 +373,7 @@ src/
   index.ts            # generate(cfg) entrypoint + config types
   common/             # shared: type model (api.ts), lang mapping, schema helpers,
                       #   io, input validation (validate.ts)
-  json-schema/        # JSON Schema extraction (Ts2xModel)
+  json-schema/        # JSON Schema extraction (GenModel)
   go/                 # model, api, cgo wrapper, stubs, lang/type mappings
   java/               # records, interfaces, identifiers
   js/                 # validators + (experimental) napi wrapper

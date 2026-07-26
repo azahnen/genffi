@@ -10,7 +10,7 @@
  * an enum. The hand-made fixture that *did* show the broken output
  * (`src/__tests__/fixtures.ts`) never sees a compiler.
  */
-export namespace Ts2xApi {
+export namespace GenApi {
   export type Source = {
     src: string;
   };

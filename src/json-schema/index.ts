@@ -58,9 +58,9 @@ const generate = (source: string) => {
 
   const symbols = generator
     .getMainFileSymbols(program)
-    .filter((s) => s.startsWith("Ts2xModel."));
+    .filter((s) => s.startsWith("GenModel."));
   //.getUserSymbols()
-  //.filter((s) => !s.endsWith("_1") && s.startsWith("Ts2xModel."));
+  //.filter((s) => !s.endsWith("_1") && s.startsWith("GenModel."));
 
   const schema = generator.getSchemaForSymbols(symbols, true, true);
 
@@ -89,7 +89,7 @@ const fix = (schema: TJS.Definition, namespaces: string[]) => {
   });
 
   for (const [key, value] of Object.entries(definitions)) {
-    const key2 = key.replace("Ts2xModel.", "");
+    const key2 = key.replace("GenModel.", "");
     handleKey(key2, value, newDefinitions, namespaces);
   }
 
@@ -101,7 +101,7 @@ const fix = (schema: TJS.Definition, namespaces: string[]) => {
 
   const parsed = JSON.parse(
     JSON.stringify(newSchema)
-      .replaceAll("Ts2xModel.", "")
+      .replaceAll("GenModel.", "")
       .replaceAll(new RegExp(`(${namespaces.join("|")})\\.`, "g"), "$1/")
       .replaceAll("_1", ""),
   );
@@ -116,7 +116,7 @@ const fix = (schema: TJS.Definition, namespaces: string[]) => {
 // `typescript-json-schema` has no JSON Schema equivalent for `bigint` and settles
 // on `type: "number"`, so a field the author declared as an arbitrary-precision
 // integer would silently land as `float64` / `Double` and lose precision above
-// 2^53 — while the very same `bigint` in `Ts2xApi` correctly becomes `int64` /
+// 2^53 — while the very same `bigint` in `GenApi` correctly becomes `int64` /
 // `C.longlong`. Rewrite it to a standards-shaped 64-bit integer so the keyword
 // means the same thing in both pipelines.
 //

@@ -150,7 +150,7 @@ describe("validateApi", () => {
     }
   });
 
-  it("should report an absent Ts2xApi only when a go.api target wants one", () => {
+  it("should report an absent GenApi only when a go.api target wants one", () => {
     const source = "src/json-schema/__tests__/model-only.fixtures.ts";
 
     expect(validateApi(generateApi(source), goCfg(source))).toMatchObject([
@@ -249,7 +249,7 @@ describe("validateModel", () => {
     ).toEqual([]);
   });
 
-  it("should report an absent Ts2xModel when a model target wants one", () => {
+  it("should report an absent GenModel when a model target wants one", () => {
     expect(
       validateModel(
         { obj: { definitions: {} }, namespaces: [] },
@@ -292,7 +292,7 @@ describe("validateModel", () => {
     );
 
     expect(diagnostics.map((d) => d.code)).toEqual(["MDL003"]);
-    expect(diagnostics[0].message).toContain("`Ts2xModel.Command.Bad`");
+    expect(diagnostics[0].message).toContain("`GenModel.Command.Bad`");
   });
 
   // A `ts` target with no Command namespace is the ordinary case — validators are

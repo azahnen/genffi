@@ -14,7 +14,7 @@
  * `Counters` is a `@singleton` so nothing but the integer handling shows up in the
  * emitted signatures.
  */
-export namespace Ts2xApi {
+export namespace GenApi {
   export type int = number & { readonly __int: unique symbol };
 
   /** `int` beside the two numeric types it has to stay distinct from. */

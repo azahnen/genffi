@@ -21,7 +21,7 @@
  * here becomes `StoreConfig` in Java — the downstream naming convention, and the only
  * thing that exercises `getName`.
  */
-namespace Ts2xModel {
+namespace GenModel {
   export namespace Enums {
     export enum LogLevel {
       DEBUG = "DEBUG",

@@ -1,16 +1,16 @@
-# The `Ts2xModel` contract
+# The `GenModel` contract
 
 Everything genffi turns into data types. Drives the JSON Schema, Java records and
 interfaces, the Go model, and the TypeScript (Ajv) validators.
 
 For the narrative introduction see
-[README § Defining a data model](../README.md#defining-a-data-model-ts2xmodel).
+[README § Defining a data model](../README.md#defining-a-data-model-genmodel).
 
 ---
 
 ## 1. Recognition
 
-The namespace is spelled **`Ts2xModel`** and, like `Ts2xApi`, is matched as a literal
+The namespace is spelled **`GenModel`** and, like `GenApi`, is matched as a literal
 string prefix — a misspelling generates an empty schema rather than an error.
 
 - Only symbols in **the file named by `cfg.source`** are collected. Model types
@@ -22,15 +22,15 @@ string prefix — a misspelling generates an empty schema rather than an error.
 A model type **MUST** be nested **exactly one namespace deep**:
 
 ```ts
-namespace Ts2xModel {
+namespace GenModel {
   export namespace Config {      // <- required
     export type StoreConfig = { … };
   }
 }
 ```
 
-Namespace membership is decided by counting dotted parts: `Ts2xModel.<Ns>.<Type>` has
-three, so it is a member of `<Ns>`. A type declared directly under `Ts2xModel` has only
+Namespace membership is decided by counting dotted parts: `GenModel.<Ns>.<Type>` has
+three, so it is a member of `<Ns>`. A type declared directly under `GenModel` has only
 two.
 
 The failure is quiet rather than loud. The depth-2 type **does** appear in
@@ -51,7 +51,7 @@ instead of a record or struct per member. Use them for that; do not use them for
 ordinary data types.
 
 One asymmetry to know about: the **TypeScript validators do not exclude them**, so a
-`Ts2xModel.Enums.LogLevel` still produces a `validateEnumsLogLevel` export.
+`GenModel.Enums.LogLevel` still produces a `validateEnumsLogLevel` export.
 
 > `Enforced by:` `src/common/schema.ts` (`constsNs`, `enumsNs`), `src/index.ts`
 > (the `dataNs` filter) · `src/json-schema/__tests__/reserved.fixtures.ts`
@@ -60,7 +60,7 @@ One asymmetry to know about: the **TypeScript validators do not exclude them**, 
 
 ## 2. Annotations
 
-Written as JSDoc tags on the type or property. Unlike the `Ts2xApi` tags these are
+Written as JSDoc tags on the type or property. Unlike the `GenApi` tags these are
 carried through the JSON Schema as extra keywords, so they are visible to every
 downstream target.
 
@@ -75,9 +75,9 @@ downstream target.
 
 Plus the `typescript-json-schema` natives, of which the useful one is:
 
-| Keyword             | Meaning                                                                                                                                             |
-| ------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `@TJS-type integer` | A 32-bit integer — `int` in Go, `Integer` in Java. **This is how the model pipeline expresses a plain int**, and it has no equivalent in `Ts2xApi`. |
+| Keyword             | Meaning                                                                                                                                            |
+| ------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `@TJS-type integer` | A 32-bit integer — `int` in Go, `Integer` in Java. **This is how the model pipeline expresses a plain int**, and it has no equivalent in `GenApi`. |
 
 ### Defaults
 
@@ -90,7 +90,7 @@ Java `List.of(…)`.
 
 `typescript-json-schema` has no JSON Schema mapping for `bigint` and settles on
 `type: "number"`, which would make a 64-bit integer a lossy `double` in Go and Java —
-while the very same `bigint` in `Ts2xApi` correctly becomes `int64`. genffi rewrites it
+while the very same `bigint` in `GenApi` correctly becomes `int64`. genffi rewrites it
 to `{"type": "integer", "format": "int64"}` so the keyword means the same thing in both
 pipelines.
 
@@ -108,7 +108,7 @@ To get a discriminated union across every target:
 2. give every concrete type a `const`-valued property of that name
 
 ```ts
-namespace Ts2xModel {
+namespace GenModel {
   export namespace Command {
     /**
      * @interface

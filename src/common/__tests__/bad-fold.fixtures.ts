@@ -9,7 +9,7 @@
  * to hang off, and mixing them with the untagged/undeclared cases would make it hard
  * to tell which diagnostic came from where.
  */
-namespace Ts2xApi {
+namespace GenApi {
   /**
    * FOLD003 — declared before `Root`, which produces it.
    * @fold

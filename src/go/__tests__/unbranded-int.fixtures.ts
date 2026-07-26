@@ -5,7 +5,7 @@
  * for a declaration that says something else. Nothing downstream can detect it, which
  * is why the *declaration* is checked (API012).
  */
-export namespace Ts2xApi {
+export namespace GenApi {
   export type int = number;
 
   /** @singleton */

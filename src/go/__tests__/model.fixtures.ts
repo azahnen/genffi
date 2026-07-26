@@ -15,7 +15,7 @@
  *   `Union`            — an `@interface` over a *union*, which arrives as `anyOf` and
  *                        takes the embedded-pointers branch instead
  */
-namespace Ts2xModel {
+namespace GenModel {
   export namespace Enums {
     export enum LogLevel {
       DEBUG = "DEBUG",

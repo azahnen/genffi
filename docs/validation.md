@@ -46,7 +46,7 @@ all four at once.
 1. **configuration** — the `Cfg` object. Nothing downstream is meaningful if the source
    path is wrong.
 2. **TypeScript** — the compiler's own diagnostics for the source file.
-3. **input** — the `Ts2xApi` and `Ts2xModel` rules, together.
+3. **input** — the `GenApi` and `GenModel` rules, together.
 
 ---
 
@@ -78,14 +78,14 @@ typecheck produced silently degraded output — an unresolved type name still pr
 still passes the "capitalized, so assume it is declared" test every custom type relies
 on.
 
-## `Ts2xApi`
+## `GenApi`
 
 | Code      | Meaning                                                                                                                                                                 | See                                                                                               |
 | --------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------- |
-| `API001`  | No `Ts2xApi` interfaces, but `go.api` is configured.                                                                                                                    | [contract §1](api-contract.md#1-recognition)                                                      |
+| `API001`  | No `GenApi` interfaces, but `go.api` is configured.                                                                                                                     | [contract §1](api-contract.md#1-recognition)                                                      |
 | `API002`  | A type that is a fragment of a signature genffi could not parse, or a parameter with no type at all. Means the _signature_ is unsupported, not the type.                | [§2](api-contract.md#2-method-signatures)                                                         |
 | `API003`  | A generic type.                                                                                                                                                         | [§3](api-contract.md#3-types)                                                                     |
-| `API004`  | A capitalized type that resolves to nothing declared in `Ts2xApi`.                                                                                                      | [§3](api-contract.md#custom-types)                                                                |
+| `API004`  | A capitalized type that resolves to nothing declared in `GenApi`.                                                                                                       | [§3](api-contract.md#custom-types)                                                                |
 | `API005`  | An interface with no lifecycle tag. The wrapper would call through a variable `InitLibrary` never declares.                                                             | [§4](api-contract.md#4-lifecycle-tags)                                                            |
 | `API006`  | An interface with more than one lifecycle tag.                                                                                                                          | [§4](api-contract.md#4-lifecycle-tags)                                                            |
 | `API007`  | A member absent from the generated FFI because its type is not a signature genffi can read. Usually a data property on a behavioral interface.                          | [§2](api-contract.md#2-method-signatures)                                                         |
@@ -100,18 +100,18 @@ on.
 | `FOLD003` | A `@fold` interface declared above the interface that produces it.                                                                                                      | [§5 R1](api-contract.md#r1--a-fold-must-be-declared-after-the-interface-that-produces-it-fold003) |
 | `FOLD004` | A parameter name repeated along a fold chain.                                                                                                                           | [§5 R2](api-contract.md#r2--parameter-names-must-be-unique-along-a-chain-fold004)                 |
 
-## `Ts2xModel`
+## `GenModel`
 
 Model rules only run when a model-consuming target (`schema`, `ts`, `java`,
 `go.model`) is configured.
 
-| Code     | Meaning                                                                                                                                         | See                                                |
-| -------- | ----------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------- |
-| `MDL001` | No `Ts2xModel` namespaces, but a model target is configured.                                                                                    | [contract §1](model-contract.md#1-recognition)     |
-| `MDL002` | A type declared directly under `Ts2xModel` rather than one namespace deep. It reaches the schema but generates no Java record and no Go struct. | [§1](model-contract.md#the-depth-rule-must-mdl002) |
-| `MDL003` | A type in a namespace whose `Base` declares `@discriminator`, but which has no such property.                                                   | [§3](model-contract.md#3-polymorphism)             |
-| `MDL004` | A `Command` namespace with no `Base` type, so the `validateCommand` dispatcher is silently omitted.                                             | [§4](model-contract.md#4-the-command-convention)   |
-| `MDL005` | A `Command.Base` not annotated `@discriminator`, so the dispatcher has no property to branch on and is silently omitted.                        | [§4](model-contract.md#4-the-command-convention)   |
+| Code     | Meaning                                                                                                                                        | See                                                |
+| -------- | ---------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------- |
+| `MDL001` | No `GenModel` namespaces, but a model target is configured.                                                                                    | [contract §1](model-contract.md#1-recognition)     |
+| `MDL002` | A type declared directly under `GenModel` rather than one namespace deep. It reaches the schema but generates no Java record and no Go struct. | [§1](model-contract.md#the-depth-rule-must-mdl002) |
+| `MDL003` | A type in a namespace whose `Base` declares `@discriminator`, but which has no such property.                                                  | [§3](model-contract.md#3-polymorphism)             |
+| `MDL004` | A `Command` namespace with no `Base` type, so the `validateCommand` dispatcher is silently omitted.                                            | [§4](model-contract.md#4-the-command-convention)   |
+| `MDL005` | A `Command.Base` not annotated `@discriminator`, so the dispatcher has no property to branch on and is silently omitted.                       | [§4](model-contract.md#4-the-command-convention)   |
 
 A `ts` target with **no** `Command` namespace is the ordinary case — validators are
 generated per model type and the dispatcher simply does not apply. That is not

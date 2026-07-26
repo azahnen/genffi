@@ -3,18 +3,18 @@
  *
  * Two namespaces are recognized by the generators:
  *
- *   - `Ts2xApi`   — behavioral interfaces + the value types (structs/enums) that
+ *   - `GenApi`   — behavioral interfaces + the value types (structs/enums) that
  *                   cross the FFI boundary. Drives: Go api, CGo wrapper, Go stubs.
- *   - `Ts2xModel` — the data model. Drives: JSON Schema, Java, Go model, TS validators.
+ *   - `GenModel` — the data model. Drives: JSON Schema, Java, Go model, TS validators.
  *
  * Run `npm run example` to generate code from this file into ./examples/gen.
  */
 
 // ---------------------------------------------------------------------------
-// API surface (Ts2xApi) — becomes the FFI-exported functions
+// API surface (GenApi) — becomes the FFI-exported functions
 // ---------------------------------------------------------------------------
 
-namespace Ts2xApi {
+namespace GenApi {
   /**
    * A 32-bit integer. TypeScript has only `number`, so genffi recognizes this alias by
    * name — but only when it is *branded* like this: a plain `type int = number`
@@ -96,10 +96,10 @@ namespace Ts2xApi {
 }
 
 // ---------------------------------------------------------------------------
-// Data model (Ts2xModel) — becomes DTOs / schema / validators
+// Data model (GenModel) — becomes DTOs / schema / validators
 // ---------------------------------------------------------------------------
 
-namespace Ts2xModel {
+namespace GenModel {
   export namespace Enums {
     export enum LogLevel {
       DEBUG = "DEBUG",

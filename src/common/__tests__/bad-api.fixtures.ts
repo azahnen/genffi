@@ -1,12 +1,12 @@
 /**
- * A definitions file that breaks as many `Ts2xApi` rules as can coexist in one file,
+ * A definitions file that breaks as many `GenApi` rules as can coexist in one file,
  * so `validate.test.ts` can assert the whole set of codes at once.
  *
  * Every interface here is named after what is wrong with it. It is not meant to be
  * generatable — several of these shapes produce Go that does not compile, which is
  * precisely why they are errors.
  */
-namespace Ts2xApi {
+namespace GenApi {
   export type Cfg = {
     /** API004 — `Missing` is declared nowhere. */
     ref: Missing;

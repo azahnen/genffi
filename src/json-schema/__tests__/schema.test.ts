@@ -74,7 +74,7 @@ describe("generateJsonSchema numeric types", () => {
 
   it("should map bigint to a 64-bit integer", () => {
     // TJS emits `type: "number"` for bigint, which would silently become
-    // float64 / Double and disagree with Ts2xApi's int64
+    // float64 / Double and disagree with GenApi's int64
     expect(props.big).toEqual({ type: "integer", format: "int64" });
     expect(props.bigs).toEqual({
       type: "array",

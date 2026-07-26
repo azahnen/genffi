@@ -5,7 +5,7 @@
  * Run with:  npm run example:fold
  *
  * Only the Go targets are configured, and that is the point of this example rather
- * than an oversight: `fold-model.ts` declares no `Ts2xModel` namespace, so there is no
+ * than an oversight: `fold-model.ts` declares no `GenModel` namespace, so there is no
  * data model for the schema, Java, TS-validator or Go-model generators to emit. Adding
  * them here would produce empty output. See docs/use-cases.md ("API-only").
  *

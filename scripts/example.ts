@@ -10,26 +10,26 @@ generate({
   verbose: true,
   strict: true,
 
-  // JSON Schema (from Ts2xModel)
+  // JSON Schema (from GenModel)
   schema: {
     basePath: "./examples/gen/schema",
     label: "Example JSON Schema",
   },
 
-  // TypeScript Ajv validators (from Ts2xModel)
+  // TypeScript Ajv validators (from GenModel)
   ts: {
     basePath: "./examples/gen/ts",
     label: "Example TS validators",
   },
 
-  // Java records + interfaces (from Ts2xModel)
+  // Java records + interfaces (from GenModel)
   java: {
     basePath: "./examples/gen/java",
     pkg: "com.example.model",
     classSuffixes: [],
   },
 
-  // Go: model (from Ts2xModel) + api/cgo/impl (from Ts2xApi)
+  // Go: model (from GenModel) + api/cgo/impl (from GenApi)
   go: {
     basePath: "./examples/gen/go",
     pkg: "example",

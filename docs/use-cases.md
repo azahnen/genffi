@@ -20,11 +20,11 @@ npm run example:fold     # handles + folds    → examples/gen-fold/  (committed
 ### P1 — Command bus
 
 One `@singleton` with a single byte-in / byte-out method. The entire FFI surface is one
-function that never changes shape; all the domain richness moves into `Ts2xModel` as a
+function that never changes shape; all the domain richness moves into `GenModel` as a
 discriminated union carried as JSON.
 
 ```ts
-namespace Ts2xApi {
+namespace GenApi {
   /** @singleton */
   export interface CommandHandler {
     execute: (command: Uint8Array) => Uint8Array;
@@ -43,7 +43,7 @@ as JSON than the boundary as C signatures. See
 
 ### P2 — Typed service
 
-Model the surface as `Ts2xApi` interfaces and let every method become its own C export,
+Model the surface as `GenApi` interfaces and let every method become its own C export,
 with structs and enums marshaled across the boundary.
 
 **Drives:** Go api / cgo / impl, plus whatever model you also declare.
@@ -101,7 +101,7 @@ the parameter names must differ down the chain.
 
 ### A4 — Interface inheritance
 
-`extends` between `Ts2xApi` interfaces **flattens**: the subinterface re-exports every
+`extends` between `GenApi` interfaces **flattens**: the subinterface re-exports every
 inherited member under its own name, so one implementation yields two sets of C
 exports.
 
@@ -114,7 +114,7 @@ which is which.
 
 ### A5 — API only
 
-`Ts2xApi` with **no `Ts2xModel`** — the Go targets and nothing else. There is no data
+`GenApi` with **no `GenModel`** — the Go targets and nothing else. There is no data
 model to generate, so `schema`, `java`, `ts` and `go.model` are simply not configured.
 
 **Shown by:** [`examples/fold-model.ts`](../examples/fold-model.ts) +
@@ -123,7 +123,7 @@ downstream consumer ships.
 
 ### A6 — Model only
 
-`Ts2xModel` with **no `Ts2xApi`** — JSON Schema, Java records, Go structs and Ajv
+`GenModel` with **no `GenApi`** — JSON Schema, Java records, Go structs and Ajv
 validators, with no FFI boundary at all. genffi as a plain DTO generator.
 
 **Pinned by:** `src/json-schema/__tests__/model-only.fixtures.ts`. No example ships this

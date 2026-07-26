@@ -55,7 +55,7 @@ export const validateCfg = (cfg: Cfg): Diagnostic[] => {
     diagnostics.push({
       code: "CFG001",
       message:
-        "`source` is required — the path to the .ts file declaring `Ts2xApi` / `Ts2xModel`.",
+        "`source` is required — the path to the .ts file declaring `GenApi` / `GenModel`.",
     });
   } else {
     if (!source.endsWith(".ts")) {
@@ -166,7 +166,7 @@ export const validateTsDiagnostics = (
   });
 
 // ---------------------------------------------------------------------------
-// Ts2xApi
+// GenApi
 // ---------------------------------------------------------------------------
 
 const elementOf = (type: string) =>
@@ -209,7 +209,7 @@ export const validateApi = (api: ApiType, cfg: Cfg): Diagnostic[] => {
     if (!marker.branded) {
       diagnostics.push({
         code: "API012",
-        message: `\`Ts2xApi.${marker.name}\` is declared as a plain alias, so it resolves back to \`number\` and every use of it silently becomes \`float64\`. Brand it: \`export type ${marker.name} = number & { readonly __${marker.name}: unique symbol };\`.`,
+        message: `\`GenApi.${marker.name}\` is declared as a plain alias, so it resolves back to \`number\` and every use of it silently becomes \`float64\`. Brand it: \`export type ${marker.name} = number & { readonly __${marker.name}: unique symbol };\`.`,
         ...at(marker.loc),
       });
     }
@@ -220,7 +220,7 @@ export const validateApi = (api: ApiType, cfg: Cfg): Diagnostic[] => {
       diagnostics.push({
         code: "API001",
         message:
-          "no `Ts2xApi` interfaces found — declare `namespace Ts2xApi { … }` containing the interfaces whose methods become FFI functions, or drop `go.api`.",
+          "no `GenApi` interfaces found — declare `namespace GenApi { … }` containing the interfaces whose methods become FFI functions, or drop `go.api`.",
       });
     }
 
@@ -266,7 +266,7 @@ export const validateApi = (api: ApiType, cfg: Cfg): Diagnostic[] => {
     if (element.includes("<")) {
       diagnostics.push({
         code: "API003",
-        message: `${where} has the generic type \`${type}\` — generics are not supported; declare a concrete \`export type\` inside \`Ts2xApi\` instead.`,
+        message: `${where} has the generic type \`${type}\` — generics are not supported; declare a concrete \`export type\` inside \`GenApi\` instead.`,
         ...at(loc),
       });
       return;
@@ -289,7 +289,7 @@ export const validateApi = (api: ApiType, cfg: Cfg): Diagnostic[] => {
     if (!basic.has(element) && !declared.has(element)) {
       diagnostics.push({
         code: "API004",
-        message: `${where} has the unknown type \`${type}\` — declare it as an \`export type\` or \`export enum\` inside \`Ts2xApi\`, or use one of ${basicTypes.join(", ")}.`,
+        message: `${where} has the unknown type \`${type}\` — declare it as an \`export type\` or \`export enum\` inside \`GenApi\`, or use one of ${basicTypes.join(", ")}.`,
         ...at(loc),
       });
     }
@@ -505,7 +505,7 @@ const validateFolds = (interfaces: InterfaceType[]): Diagnostic[] => {
 };
 
 // ---------------------------------------------------------------------------
-// Ts2xModel
+// GenModel
 // ---------------------------------------------------------------------------
 
 export const validateModel = (
@@ -528,13 +528,13 @@ export const validateModel = (
   if (schema.namespaces.length === 0) {
     diagnostics.push({
       code: "MDL001",
-      message: `no \`Ts2xModel\` namespaces found, but ${modelTargets.map((t) => `\`${t}\``).join(", ")} ${modelTargets.length === 1 ? "is" : "are"} configured — declare \`namespace Ts2xModel { export namespace <Ns> { … } }\`, or drop the target.`,
+      message: `no \`GenModel\` namespaces found, but ${modelTargets.map((t) => `\`${t}\``).join(", ")} ${modelTargets.length === 1 ? "is" : "are"} configured — declare \`namespace GenModel { export namespace <Ns> { … } }\`, or drop the target.`,
     });
 
     return diagnostics;
   }
 
-  // A type declared directly under `Ts2xModel` reaches `schema.json` but is not a
+  // A type declared directly under `GenModel` reaches `schema.json` but is not a
   // namespace member, and the Java and Go model generators only walk namespaces — so
   // it silently produces no record and no struct.
   for (const [key, value] of Object.entries(definitions)) {
@@ -548,7 +548,7 @@ export const validateModel = (
 
     diagnostics.push({
       code: "MDL002",
-      message: `\`Ts2xModel.${key}\` is not inside a namespace — it appears in the JSON Schema but the Java and Go model targets only emit namespace members, so nothing is generated for it. Wrap it: \`namespace Ts2xModel { export namespace <Ns> { export type ${key} = … } }\`.`,
+      message: `\`GenModel.${key}\` is not inside a namespace — it appears in the JSON Schema but the Java and Go model targets only emit namespace members, so nothing is generated for it. Wrap it: \`namespace GenModel { export namespace <Ns> { export type ${key} = … } }\`.`,
     });
   }
 
@@ -574,7 +574,7 @@ export const validateModel = (
       if (!Object.hasOwn(member.properties, discriminator)) {
         diagnostics.push({
           code: "MDL003",
-          message: `\`Ts2xModel.${ns}.${name}\` has no \`${discriminator}\` property, but \`${ns}.Base\` is annotated \`@discriminator ${discriminator}\` — polymorphic dispatch cannot tell it apart from its siblings.`,
+          message: `\`GenModel.${ns}.${name}\` has no \`${discriminator}\` property, but \`${ns}.Base\` is annotated \`@discriminator ${discriminator}\` — polymorphic dispatch cannot tell it apart from its siblings.`,
         });
       }
     }
@@ -587,7 +587,7 @@ export const validateModel = (
   if (cfg.ts && definitions.Command && !definitions.Command.Base) {
     diagnostics.push({
       code: "MDL004",
-      message: `\`Ts2xModel.Command\` has no \`Base\` type — the \`validateCommand\` dispatcher is only generated for a namespace named exactly \`Command\` holding a type named exactly \`Base\`, so it will be silently omitted. Found: ${
+      message: `\`GenModel.Command\` has no \`Base\` type — the \`validateCommand\` dispatcher is only generated for a namespace named exactly \`Command\` holding a type named exactly \`Base\`, so it will be silently omitted. Found: ${
         Object.keys(definitions.Command)
           .map((k) => `\`${k}\``)
           .join(", ") || "nothing"
@@ -605,7 +605,7 @@ export const validateModel = (
   ) {
     diagnostics.push({
       code: "MDL005",
-      message: `\`Ts2xModel.Command.Base\` is not annotated \`@discriminator <prop>\` — the \`validateCommand\` dispatcher tells the commands apart by that property, so it will be silently omitted. Annotate \`Base\` with the property every command carries, e.g. \`@discriminator kind\`.`,
+      message: `\`GenModel.Command.Base\` is not annotated \`@discriminator <prop>\` — the \`validateCommand\` dispatcher tells the commands apart by that property, so it will be silently omitted. Annotate \`Base\` with the property every command carries, e.g. \`@discriminator kind\`.`,
     });
   }
 

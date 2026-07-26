@@ -4,7 +4,7 @@
  * paths in `generateValidators` — the per-type `validate<Ns><Type>` exports and
  * the `validateCommand` dispatcher, which only fires for that namespace name.
  */
-namespace Ts2xModel {
+namespace GenModel {
   export namespace Enums {
     export enum LogLevel {
       DEBUG = "DEBUG",

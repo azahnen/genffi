@@ -7,12 +7,12 @@
  *
  *   - `export namespace` rather than a bare `namespace` — both work, because the
  *     namespace is matched on its fully-qualified name
- *   - **no `Ts2xModel` at all**: an API-only input, driving the Go targets and nothing
+ *   - **no `GenModel` at all**: an API-only input, driving the Go targets and nothing
  *     else. That is what the real downstream consumer ships.
  *   - a `@handle` object reached through a `@singleton` factory, and freed through a
  *     structural closer
  *   - a **two-level** `@fold` chain, where parameters accumulate down the chain
- *   - `extends` between `Ts2xApi` interfaces, and where it is and is not safe
+ *   - `extends` between `GenApi` interfaces, and where it is and is not safe
  *   - `@optional` accessors, alongside `@throws`
  *
  * Run `npm run example:fold` to generate into ./examples/gen-fold, which — unlike the
@@ -22,7 +22,7 @@
  * stated normatively in docs/api-contract.md.
  */
 
-export namespace Ts2xApi {
+export namespace GenApi {
   export enum Encoding {
     RAW = "RAW",
     GZIP = "GZIP",

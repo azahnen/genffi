@@ -171,7 +171,7 @@ const analyze = (program: ts.Program): ApiType => {
       const fullyQualifiedName = tc.getFullyQualifiedName(symbol);
       const typeName = fullyQualifiedName.replace(/".*"\./, "");
       const name = typeName;
-      if (name.startsWith("Ts2xApi.")) {
+      if (name.startsWith("GenApi.")) {
         const functions: FunctionType[] = [];
         const dropped: VarType[] = [];
 
@@ -197,7 +197,7 @@ const analyze = (program: ts.Program): ApiType => {
         const docTags = symbol.getJsDocTags(tc);
 
         interfaces.push({
-          name: name.replace("Ts2xApi.", ""),
+          name: name.replace("GenApi.", ""),
           singleton: docTags.some((tag) => tag.name === "singleton"),
           handle: docTags.some((tag) => tag.name === "handle"),
           fold: docTags.some((tag) => tag.name === "fold"),
@@ -213,14 +213,14 @@ const analyze = (program: ts.Program): ApiType => {
       const typeName = fullyQualifiedName.replace(/".*"\./, "");
       const name = typeName;
 
-      const local = name.replace("Ts2xApi.", "");
+      const local = name.replace("GenApi.", "");
 
       // A marker alias is a *type*, not a struct: `int` resolves to `number` plus a
       // phantom brand property, so emitting it would produce a bogus struct named
       // `int` whose fields are `Number`'s methods. Record whether the brand took —
       // an unbranded alias prints as `number` and is otherwise undetectable (#8).
       if (
-        name.startsWith("Ts2xApi.") &&
+        name.startsWith("GenApi.") &&
         markerTypes.includes(local as BasicType)
       ) {
         markers.push({
@@ -228,7 +228,7 @@ const analyze = (program: ts.Program): ApiType => {
           branded: tc.typeToString(nodeType) === local,
           loc: locOf(node),
         });
-      } else if (name.startsWith("Ts2xApi.")) {
+      } else if (name.startsWith("GenApi.")) {
         const props = nodeType
           .getProperties()
           .map((prop) => {
@@ -243,7 +243,7 @@ const analyze = (program: ts.Program): ApiType => {
           .filter((f) => f !== null);
 
         structs.push({
-          name: name.replace("Ts2xApi.", ""),
+          name: name.replace("GenApi.", ""),
           properties: props,
           loc: locOf(node),
         });
@@ -253,7 +253,7 @@ const analyze = (program: ts.Program): ApiType => {
       const fullyQualifiedName = tc.getFullyQualifiedName(symbol);
       const typeName = fullyQualifiedName.replace(/".*"\./, "");
       const name = typeName;
-      if (name.startsWith("Ts2xApi.")) {
+      if (name.startsWith("GenApi.")) {
         const props: VarType[] = [];
 
         for (const [key, value] of symbol.exports?.entries() || []) {
@@ -266,7 +266,7 @@ const analyze = (program: ts.Program): ApiType => {
         }
 
         enums.push({
-          name: name.replace("Ts2xApi.", ""),
+          name: name.replace("GenApi.", ""),
           properties: props,
           loc: locOf(node),
         });

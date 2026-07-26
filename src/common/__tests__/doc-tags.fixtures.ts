@@ -10,7 +10,7 @@
  * They are here because the extraction must report what the source says; rejecting
  * these shapes is validation's job, not the walk's.
  */
-namespace Ts2xApi {
+namespace GenApi {
   /** @singleton */
   export interface Tagged {
     plain: () => string;

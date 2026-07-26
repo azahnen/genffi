@@ -18,8 +18,8 @@ describe.each(examples)("examples/%s.ts", (name) => {
   const source = example(name);
 
   // Both passes run over every example on `npm run example*`, so a file that only one
-  // of them tolerates is a broken example. `fold-model` declares no `Ts2xModel` and
-  // `command-model` declares no `Ts2xApi` structs — neither may throw.
+  // of them tolerates is a broken example. `fold-model` declares no `GenModel` and
+  // `command-model` declares no `GenApi` structs — neither may throw.
   it("should survive both extraction passes", () => {
     expect(() => generateApi(source)).not.toThrow();
     expect(() => generateJsonSchema("test", source)).not.toThrow();
@@ -51,7 +51,7 @@ describe.each(examples)("examples/%s.ts", (name) => {
   });
 
   // The examples are outside `tsconfig.json`'s `include`, and they cannot simply be
-  // added to it: they declare a *global* `namespace Ts2xApi` in non-module files, so
+  // added to it: they declare a *global* `namespace GenApi` in non-module files, so
   // one project containing all three would report duplicate members. Checking each in
   // its own program is the isolation that makes it work at all.
   it("should typecheck on its own", () => {

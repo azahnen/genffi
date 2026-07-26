@@ -19,7 +19,7 @@
  *   R4  `BlobWriter extends BlobReader` flattens: the subinterface re-emits the parent's
  *       members under its own name, which is *why* R3 fires here.
  */
-export namespace Ts2xApi {
+export namespace GenApi {
   export type StoreCfg = {
     root: string;
   };

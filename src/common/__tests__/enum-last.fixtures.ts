@@ -6,7 +6,7 @@
  * if the `enum` flags are resolved during the walk instead of against the
  * finished registry.
  */
-namespace Ts2xApi {
+namespace GenApi {
   export type StoreSource = {
     src: string;
     typ: SourceType;

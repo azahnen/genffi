@@ -13,8 +13,8 @@ issue.
 | Document                                  | Answers                                                                              |
 | ----------------------------------------- | ------------------------------------------------------------------------------------ |
 | [Use cases](use-cases.md)                 | Which shape of input do I want, and which example shows it?                          |
-| [`Ts2xApi` contract](api-contract.md)     | What may I write in the API namespace, and what does each tag generate?              |
-| [`Ts2xModel` contract](model-contract.md) | What may I write in the model namespace, and what does each keyword mean per target? |
+| [`GenApi` contract](api-contract.md)      | What may I write in the API namespace, and what does each tag generate?              |
+| [`GenModel` contract](model-contract.md)  | What may I write in the model namespace, and what does each keyword mean per target? |
 | [Configuration](configuration.md)         | What does each `Cfg` field do, what depends on what, and where does the output land? |
 | [Validation](validation.md)               | What does this diagnostic code mean, and how do I fix it?                            |
 | [Memory ownership](memory-ownership.md)   | I am writing the binding on the other side of the FFI. What do I have to free?       |
