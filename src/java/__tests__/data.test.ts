@@ -254,26 +254,32 @@ describe("hooks", () => {
   });
 });
 
-// Both assertions pin *broken* output. Update them when the emitter is fixed rather
-// than adjusting the emitter to them.
-describe("known defects (#58, #59)", () => {
-  // #58. The comma is decided by `i <= Object.keys(properties).length - 1`, which counts
-  // the const properties the loop then skips — so it only lands correctly when every
-  // const comes first. `Ping` declares `kind` last and gets `record Ping(String at,)`,
-  // which is a syntax error: Java record headers take no trailing comma. Both the header
-  // and the canonical constructor are affected.
-  it("should emit a trailing comma when a const property is declared last", () => {
-    expect(componentsOf("Ping")).toBe("String at,");
-    expect(fileOf("Ping")).toContain("public Ping(\n  String at,\n) {");
+// The two defects that kept the generated Java from compiling until 2026-07-26. Kept as
+// named regression tests: both produced output that reads as correct at a glance, and
+// `src/__tests__/java-compile.test.ts` is the standing check.
+describe("regressions (#58, #59)", () => {
+  // #58. The comma used to be decided by an index running over *all* properties, const
+  // ones included, so it only landed correctly when every const came first. `Ping`
+  // declares `kind` last, and got `record Ping(String at,)` — a syntax error, in both the
+  // header and the canonical constructor.
+  it("should not emit a trailing comma when a const property is declared last", () => {
+    expect(componentsOf("Ping")).toBe("String at");
+    expect(fileOf("Ping")).toContain("public Ping(\n  String at\n) {");
+    expect(fileOf("Ping")).toContain('return "Ping";');
   });
 
-  // #59, the Java half of #56: the default is emitted as the bare JSON literal, so an
-  // `int` literal lands against a `Double` component. `enabled` is fine only because a
-  // boolean literal boxes to the component's own type.
-  it("should emit a numeric default untyped", () => {
+  // #59, the Java half of #56: the default was emitted as the bare JSON literal, so an
+  // `int` landed where the type variable has to be `Double` (javac: "inferred type does
+  // not conform to upper bounds"). `enabled` was fine only because a boolean literal
+  // boxes to the component's own type — which is why the suffix is added for numbers
+  // only.
+  it("should emit a numeric default as a literal of the component's type", () => {
     expect(componentsOf("DaemonConfig")).toContain("Double port");
     expect(fileOf("DaemonConfig")).toContain(
-      "this.port = java.util.Objects.requireNonNullElse(port,8080);",
+      "this.port = java.util.Objects.requireNonNullElse(port,8080d);",
+    );
+    expect(fileOf("StoreConfig")).toContain(
+      "this.enabled = java.util.Objects.requireNonNullElse(enabled,true);",
     );
   });
 });

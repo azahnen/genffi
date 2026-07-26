@@ -101,12 +101,16 @@ describe("valueToLang", () => {
     );
   });
 
-  it("should map array values correctly", () => {
-    expect(valueToLang(valueMapper, "boolean[]", "true", "prefix_")).toBe(
-      "prefix_bool(true)",
+  // `toArray` is reached for *every* element type, basic ones included. It used to be
+  // reached only for custom elements, because the element was resolved against the
+  // scalar mapping first and the array was silently dropped (#43) — these three cases
+  // returned `bool(true)` and `int(42)`, marshaling a whole slice as one scalar.
+  it("should map array values through toArray, whatever the element", () => {
+    expect(valueToLang(valueMapper, "boolean[]", "flags", "prefix_")).toBe(
+      "prefix_boolean[](flags)",
     );
-    expect(valueToLang(valueMapper, "number[]", "42", "prefix_")).toBe(
-      "prefix_int(42)",
+    expect(valueToLang(valueMapper, "number[]", "scores", "prefix_")).toBe(
+      "prefix_number[](scores)",
     );
     // The prefix must survive the array path too — it carries `return ` for
     // array-typed return values (#11).

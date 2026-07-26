@@ -44,9 +44,22 @@ export const langMapper = (
     !type.startsWith("[");
 
   return {
+    // The package qualifier belongs on the *element*, so it has to go through
+    // `toCustom` rather than in front of the rendered type: an array of a custom type
+    // came out as `api.[]Source` instead of `[]api.Source`, which is a syntax error —
+    // and one only the implementation stubs could hit, since they are the only caller
+    // that passes `apiPkg`.
     type: (type: string, apiPkg?: string) =>
-      (apiPkg && isCustom(type) ? `${apiPkg}.` : "") +
-      typeToLang(type, typeMapper),
+      typeToLang(
+        type,
+        apiPkg
+          ? {
+              ...typeMapper,
+              toCustom: (custom: string) =>
+                `${apiPkg}.${(typeMapper.toCustom ?? ((t: string) => t))(custom)}`,
+            }
+          : typeMapper,
+      ),
     value: (type: string, value: string, prefix = "") =>
       valueToLang(valueMapper, type, value, prefix),
     isCustom,
@@ -161,10 +174,15 @@ export const valueToLang = (
     }
   }
 
-  const mappedType = Object.hasOwn(mapping, typ)
-    ? mapping[typ as BasicType](value)
-    : isArray
-      ? toArray(typ, value)
+  // Array-ness is decided *first*. Resolving the element against the scalar mapping
+  // before considering it dropped the array entirely, so a `string[]` was handed whole
+  // to `C.CString` while the declared type said `**C.char` — the value mapper and
+  // `typeToLang` above disagreed about the same type, and only custom-element arrays
+  // ever reached `toArray` (#43).
+  const mappedType = isArray
+    ? toArray(typ, value)
+    : Object.hasOwn(mapping, typ)
+      ? mapping[typ as BasicType](value)
       : toCustom(typ, value);
 
   return type === "void" ? mappedType : `${prefix}${mappedType}`;

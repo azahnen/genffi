@@ -30,7 +30,8 @@ soon as the call returns.
 | `*C.char` from a `string` return     | `FreeString(p)`                                                                                              |
 | `*C.char` from a `Uint8Array` return | `FreeBytes(p)`                                                                                               |
 | a struct — `C.StoreCfg`, …           | the generated `Free<Struct>(&value)`                                                                         |
-| an array of structs                  | the owning struct's `Free<Struct>`, which frees the elements and then the array                              |
+| an array inside a struct             | the owning struct's `Free<Struct>`, which frees the elements and then the array                              |
+| an array _returned_ — any element    | free each element, then `free()` the array itself — see below                                                |
 | `bool`, `number`, `bigint`, an enum  | nothing — they are values, not pointers                                                                      |
 | an `int64` handle                    | nothing to free; call the interface's [closer](api-contract.md#the-closer) when you are done with the object |
 
@@ -53,6 +54,25 @@ func FreeStoreCfg(fromC *C.StoreCfg) {
 
 > `Enforced by:` `src/go/cgo.ts` (`freeUtil`, `structFreer`, `freeValue`) ·
 > [`examples/gen-fold/…/clib.go`](../examples/gen-fold/example/internal/clib/main/clib.go)
+
+### A returned array
+
+An array that is a struct _field_ is freed by that struct's `Free<Struct>`. An array
+that is a **return value** has no generated freer, because there is no struct to hang
+one off — so you release it yourself, in two steps. It is a single `malloc` for the
+backing storage plus one allocation per element:
+
+```c
+size_t len = 0;
+char** names = Registry_Names(&len);
+for (size_t i = 0; i < len; i++) {
+  FreeString(names[i]);   // a struct element: Free<Struct>(&items[i])
+}
+free(names);              // the backing array, one malloc
+```
+
+Elements that are values rather than pointers — `double`, `long long`, `short`, an
+enum — own nothing, so only the `free(array)` applies.
 
 ---
 
@@ -99,14 +119,12 @@ dereferences a nil interface.
 
 ## Not safe yet
 
-**Do not put arrays of _basic_ types — `string[]`, `number[]`, … — across the
-boundary.** The declared C signature and the marshaling code disagree with each other:
-the type mapper produces `**C.char` for a `string[]`, but the value mapper routes the
-element type through the scalar path and emits a single `C.CString` for the whole
-slice. The generic `CStringSlice` / `GoStringSlice` helpers exist in every generated
-file and have **no callers**.
-
-Arrays of _custom_ structs work correctly and are what `examples/model.ts` exercises.
+**`Uint8Array[]` cannot cross.** Every array carries one length for the whole array,
+which is enough for elements that are fixed-width or NUL-terminated. `Uint8Array`
+elements are neither — each needs its own extent, and the C shape has nowhere to put it.
+Reported as **API011** rather than emitted. Arrays of every other type, basic and custom
+alike, are marshaled element by element and are exercised by
+`src/__tests__/go-build.test.ts`.
 
 See [known-limitations](known-limitations.md).
 

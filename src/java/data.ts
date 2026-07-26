@@ -37,6 +37,27 @@ const getLanguageTypeJava = (type: DataType, innerType?: string): string => {
   }
 };
 
+/**
+ * A `@default` as a Java literal of the component's own type. `getDefault` is
+ * language-neutral and renders the bare JSON value, so `@default 8080` against a
+ * `Double` used to emit `requireNonNullElse(port, 8080)` — an `int` where the type
+ * variable has to be `Double`, which does not compile (#59). Boolean and string
+ * defaults already box to the right type; only the two numeric widths need the suffix.
+ */
+const javaDefault = (entry: Definition, key: string, type: string): string => {
+  const value = getDefault(entry, key);
+
+  if (typeof entry.default !== "number") {
+    return value;
+  }
+
+  return type === "Long"
+    ? `${value}L`
+    : type === "Double"
+      ? `${value}d`
+      : value;
+};
+
 export const generateDataRecord =
   (schema: Definition, suffixNs: string[] = [], intface?: string): Generator =>
   (name: string, pkg: string): string => {
@@ -45,47 +66,28 @@ export const generateDataRecord =
     const toType = (entry: Definition) =>
       getType(entry, getLanguageTypeJava, suffixNs, identifiersPrefix);
 
+    // A const property is a fixed accessor rather than a record component, so the
+    // component list is the *remainder*. Built as a list and joined, because deriving
+    // the separator from a running index over all properties put a trailing comma after
+    // the last component whenever a const came after it (#58).
+    const components = props.filter(([, entry]) => !isConst(entry));
+    const parameters = (indent: string) =>
+      components
+        .map(([key, entry]) => `\n${indent}${toType(entry)} ${key}`)
+        .join(",");
+
     let code = `
 package ${pkg};
 
-public record ${name}(`;
-    let i = 0;
-    for (const [key, entry] of props) {
-      i++;
-      if (isConst(entry)) {
-        continue;
-      }
-      const comma = i <= Object.keys(properties).length - 1 ? "," : "";
-      code += `
-    ${toType(entry)} ${key}${comma}`;
-    }
-
-    code += `
+public record ${name}(${parameters("    ")}
   )${intface ? ` implements ${intface}` : ""} {
 
-public ${name}(`;
-    let j = 0;
-    for (const [key, entry] of props) {
-      j++;
-      if (isConst(entry)) {
-        continue;
-      }
-      const comma = j <= Object.keys(properties).length - 1 ? "," : "";
-      code += `
-  ${toType(entry)} ${key}${comma}`;
-    }
-
-    code += `
+public ${name}(${parameters("  ")}
 ) {`;
-    for (const [key, entry] of props) {
-      if (isConst(entry)) {
-        /*code += `
-  this.${key} = ${getValue(entry)};`;*/
-        continue;
-      }
+    for (const [key, entry] of components) {
       if (Object.hasOwn(entry, "default")) {
         code += `
-  this.${key} = java.util.Objects.requireNonNullElse(${key},${getDefault(entry, key)});`;
+  this.${key} = java.util.Objects.requireNonNullElse(${key},${javaDefault(entry, key, toType(entry))});`;
       } else {
         code += `
   this.${key} = ${key};`;
@@ -110,74 +112,6 @@ public ${toType(entry)} ${key}() {
 }
 
 `;
-
-    return code;
-  };
-
-export const generateDataClass =
-  (schema: Definition, suffixNs: string[] = [], intface?: string): Generator =>
-  (name: string, pkg: string): string => {
-    const properties = schema.properties || {};
-    const props = defs(properties);
-    const toType = (entry: Definition) =>
-      getType(entry, getLanguageTypeJava, suffixNs, identifiersPrefix);
-
-    let code = `
-package ${pkg};
-
-public class ${name}${intface ? ` implements ${intface}` : ""} {
-  `;
-    for (const [key, entry] of props) {
-      code += `
-private final ${toType(entry)} ${key};`;
-    }
-
-    code += `
-
-public ${name}(`;
-    let i = 0;
-    for (const [key, entry] of props) {
-      i++;
-      if (isConst(entry)) {
-        continue;
-      }
-      const comma = i <= Object.keys(properties).length - 1 ? "," : "";
-      code += `
-  ${toType(entry)} ${key}${comma}`;
-    }
-
-    code += `
-) {`;
-    for (const [key, entry] of props) {
-      if (isConst(entry)) {
-        code += `
-  this.${key} = ${getValue(entry, identifiersPrefix, false, key)};`;
-        continue;
-      }
-      if (Object.hasOwn(entry, "default")) {
-        code += `
-  this.${key} = java.util.Objects.requireNonNullElse(${key},${getDefault(entry, key)});`;
-      } else {
-        code += `
-  this.${key} = ${key};`;
-      }
-    }
-
-    code += `
-}
-  `;
-    for (const [key, entry] of props) {
-      code += `
-public ${toType(entry)} ${key}() {
-  return ${key};
-}
-  `;
-    }
-
-    code += `
-}
-
-  `;
 
     return code;
   };

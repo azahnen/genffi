@@ -42,23 +42,19 @@ _internal #8_
 
 ## Marshaling
 
-### Arrays of basic types do not work across the boundary
+### `Uint8Array[]` cannot cross the boundary
 
-**Symptom.** A `string[]` or `number[]` parameter, return value or struct field emits Go
-that does not compile: `cannot use result (variable of type []string) as string value in
-argument to (_Cfunc_CString)`, and one more error per position for the return type.
+**Symptom.** Generation reports **API011** for an array of `Uint8Array` in any position.
 
-**Cause.** The type mapper and the value mapper disagree. `typeToCgo("string[]")`
-correctly gives `**C.char`, but the value mapper resolves the _element_ type against
-the scalar mapping first, so array-ness is dropped and a whole `[]string` is handed to
-`C.CString`. The generic `CStringSlice` / `GoStringSlice` helpers are emitted into every
-file and have no callers at all. Pinned by `src/go/__tests__/arrays.test.ts`, whose
-fixture emits nine such errors and none on the custom-element path.
+**Cause.** Deliberate. An array carries one `_length` for the whole array, which is
+enough for elements that are fixed-width or NUL-terminated. `Uint8Array` elements are
+neither: each needs its own extent and there is nowhere in the C shape to put it. The
+emitted form would truncate at the first null byte, so it is refused instead.
 
-**Workaround.** Use an array of a custom struct — those work — or carry the list inside
-a JSON payload.
+**Workaround.** Wrap the elements in an `export type` with an explicit length field, or
+concatenate them into one `Uint8Array`.
 
-_internal #43, #20_
+_internal #43_
 
 ### A falsy or non-string `const` breaks the generated code
 
@@ -82,68 +78,6 @@ no way to write a Go composite literal or a Java `List.of(…)`. The error messa
 contract.
 
 _internal #46_
-
----
-
-## Go model target
-
-### A model type referenced from another model type does not resolve
-
-**Symptom.** The generated Go does not compile: `undefined: StoreConfig`.
-
-**Cause.** The struct is _declared_ with only its first letter uppercased
-(`Storeconfig`) but _referenced_ with its original casing (`StoreConfig`), so a
-cross-type reference never finds its target.
-
-**Workaround.** None. Affects any model with a `$ref` between types.
-
-_internal #55_
-
-### A numeric `@default` is emitted with the wrong Go type
-
-**Symptom.** `cannot use ptr(8080) (value of type *int) as *float64 value`.
-
-**Cause.** The default literal is emitted untyped, so Go infers `int`, while the field
-is `float64` (every TypeScript `number` is).
-
-**Workaround.** None short of editing the generated constructor.
-
-_internal #56_
-
-> Both of the above predate this documentation and are independent of the FFI path. The
-> Go **api**, **cgo** and **impl** targets compile cleanly — see
-> `src/__tests__/examples.test.ts`.
-
----
-
-## Java target
-
-### A `const` property declared last emits a trailing comma
-
-**Symptom.** The record does not compile: `public record Ping(String at,)`.
-
-**Cause.** A `const` property becomes a fixed accessor rather than a record component,
-but the emitter decides where the parameter list ends by counting _all_ properties — so
-the comma is only placed correctly when every const comes first. Affects both the record
-header and the canonical constructor.
-
-**Workaround.** Declare the discriminator (or any other `const`) before the ordinary
-properties. Every example in this repository happens to.
-
-_internal #58_
-
-### A numeric `@default` is emitted with the wrong Java type
-
-**Symptom.** `java.util.Objects.requireNonNullElse(port, 8080)` against a `Double`
-component — an `int` literal where the type variable resolves to `Double`.
-
-**Cause.** The same untyped-literal problem as the Go model target above: the default is
-written out as the bare JSON literal. A boolean default is fine only because it boxes to
-the component's own type.
-
-**Workaround.** None short of editing the generated constructor.
-
-_internal #59, and #56_
 
 ---
 
@@ -221,17 +155,19 @@ that opens and closes many handles grows a slice of nils.
 It currently emits a copy of the Go CGo wrapper rather than real Node bindings. Do not
 use it.
 
-### Nothing compiles the generated Go in CI
+### The generated code is compiled, but not run
 
-`src/__tests__/examples.test.ts` checks that the committed
-[`examples/gen-fold/`](../examples/gen-fold) matches what the generators produce, and
-the Go in it has been compiled and vetted by hand — but there is no Go toolchain in CI,
-so a future change could emit non-compiling Go and only the drift gate would notice
-that _something_ changed, not that it broke.
-
-If you are changing an emitter, build the output yourself:
+`src/__tests__/go-build.test.ts` and `src/__tests__/java-compile.test.ts` generate into
+a temporary directory and hand the result to `go build` and `javac`. Both skip when the
+toolchain is missing, so `npm test` works without either; CI installs both and sets
+`GENFFI_REQUIRE_COMPILERS=1`, which turns the skip into a failure.
 
 ```bash
-npm run example:fold
-cd examples/gen-fold && go build ./...   # needs a stub clib.NewInit()
+node --run test:compilers   # JAVA_HOME, or a javac 17+ on PATH
 ```
+
+What they do **not** do is exercise the library from C. Two narrow runtime checks exist
+— the slice helpers are round-tripped in Go, and the Java `@default`s are asserted after
+construction — but nothing loads the built shared library and calls an export, so the
+handle table, the out-parameters and the free functions are verified by reading, not by
+running.

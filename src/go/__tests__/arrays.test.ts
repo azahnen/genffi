@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { generateApi } from "../../common/api.ts";
 import { generateGoApi } from "../api.ts";
 import { generateCgoWrapper } from "../cgo.ts";
+import { generateGoStubs } from "../stubs.ts";
 
 // resolved against the repo root, which is vitest's root
 const api = generateApi("src/go/__tests__/arrays.fixtures.ts");
@@ -61,6 +62,27 @@ describe("arrays in the Go api target", () => {
   });
 });
 
+// Only the implementation stubs qualify a type with the api package, and until the Go
+// build test existed nothing noticed that the qualifier went in front of the *rendered*
+// type: an array of a custom type came out as `api.[]Source`, a syntax error. It belongs
+// on the element.
+describe("arrays in the Go implementation stubs", () => {
+  const impl = generateGoStubs(
+    "arrays",
+    api,
+    "impl",
+    "api",
+    "example.com/mod",
+    [],
+  ).files[0].content;
+
+  it("should qualify the element, not the array", () => {
+    expect(impl).toContain("func (s *Registry) Sources() []api.Source");
+    expect(impl).toContain("func (s *Registry) Catalog() api.Catalog");
+    expect(impl).toContain("func (s *Registry) Names() []string");
+  });
+});
+
 describe("arrays of custom types across the boundary", () => {
   it("should map both directions through the generic slice helpers", () => {
     expect(bodyOf("Registry_Sources")).toContain(
@@ -74,15 +96,13 @@ describe("arrays of custom types across the boundary", () => {
   });
 });
 
-// #43/#20. Every assertion here pins *broken* output — update them when the element
-// converters land, do not reflex-fix them. The declared types are correct and the
-// marshaling code contradicts them, which is the whole finding: `typeToCgo` consults
-// array-ness, `valueToLang` resolves the element against the scalar mapping first and
-// drops it. Measured, not inferred: building the emitted package (a `go.mod` plus a stub
-// `clib.NewInit()`) fails with 9 errors, all of them at these lines and none of them on
-// the `Source[]` path above.
-describe("arrays of basic types across the boundary (broken, #43)", () => {
-  it("should declare the C side correctly", () => {
+// #43/#20. Until 2026-07-26 every assertion in this block pinned *broken* output: the
+// declared C types were right and the marshaling contradicted them, because
+// `valueToLang` resolved the element against the scalar mapping before it considered
+// array-ness. Building this fixture's output then gave 9 compile errors; it now builds
+// clean — `src/__tests__/go-build.test.ts` is the standing check.
+describe("arrays of basic types across the boundary", () => {
+  it("should declare the C side with a length companion", () => {
     expect(clib).toContain("char** names; size_t names_length");
     expect(signatureOf("Registry_Names")).toBe("clen *C.size_t");
     expect(clib).toContain("func Registry_Names(clen *C.size_t) **C.char");
@@ -92,47 +112,60 @@ describe("arrays of basic types across the boundary (broken, #43)", () => {
     );
   });
 
-  // `C.CString` takes a `string`, is handed a `[]string`, and returns a `*C.char` where
-  // the signature promises `**C.char` — two type errors on one line.
-  it("should hand a whole slice to the scalar converter on return", () => {
-    expect(bodyOf("Registry_Names")).toContain("return C.CString(result)");
-    expect(bodyOf("Registry_Scores")).toContain("return C.double(result)");
-  });
-
-  // The `_length` companion is declared, so the extent *is* carried; the converter just
-  // never reads it. `GoMapSlice` would need it, `C.GoString` has nowhere to put it.
-  it("should ignore the length companion on the way in", () => {
-    expect(bodyOf("Registry_Select")).toContain(
-      "registry.Select(C.GoString(names))",
+  // The element converter is named per element type, and the name has to match the
+  // declared C type: `CElemString` returns `*C.char`, so `CMapSlice` returns `**C.char`.
+  it("should map a return value element by element", () => {
+    expect(bodyOf("Registry_Names")).toContain(
+      "return CMapSlice(result, CElemString)",
     );
-    expect(bodyOf("Registry_Select")).not.toContain("names_length");
+    expect(bodyOf("Registry_Scores")).toContain(
+      "return CMapSlice(result, CElemFloat64)",
+    );
   });
 
-  it("should drop array-ness on both directions of a struct field", () => {
-    expect(clib).toContain("Names: C.GoString(fromC.names)");
-    expect(clib).toContain("names: C.CString(fromGo.Names)");
-    // …while the length companion beside it is written correctly
+  it("should read the length companion on the way in", () => {
+    expect(bodyOf("Registry_Select")).toContain(
+      "registry.Select(GoMapSlice(names, int(names_length), GoElemString))",
+    );
+  });
+
+  it("should map both directions of a struct field", () => {
+    expect(clib).toContain(
+      "Names: GoMapSlice(fromC.names, int(fromC.names_length), GoElemString)",
+    );
+    expect(clib).toContain("names: CMapSlice(fromGo.Names, CElemString)");
     expect(clib).toContain("names_length: C.size_t(len(fromGo.Names))");
   });
 
-  // The freer *does* branch on array-ness (`freeValue` in `src/go/cgo.ts`), so it walks
-  // a `**C.char` that the marshaler never produced. Free and marshal disagree about the
-  // same field — worth pinning, because fixing #43 makes this side right by accident and
-  // a regression here would be silent.
-  it("should free the field as an array it was never marshaled as", () => {
+  // `freeValue` always branched on array-ness, so the free side was already right while
+  // the marshaling was not — the two agree again now. Each element is a `C.CString`,
+  // hence freed individually before the backing array.
+  it("should free the elements before the array that holds them", () => {
     expect(bodyOf("FreeCatalog")).toContain(
       "for _, e := range unsafe.Slice(fromC.names, int(fromC.names_length))",
     );
   });
 
-  // The reason #20 exists. Both helpers are emitted into every generated file and are
-  // reachable from nothing — `valueToLang` never routes a basic element to them. One
-  // occurrence each is the definition itself, so one is the same as none.
-  it("should emit the bespoke string-slice helpers with no call sites", () => {
-    expect(clib).toContain("func GoStringSlice(array **C.char, length int)");
-    expect(occurrences("GoStringSlice")).toBe(1);
-    expect(clib).toContain("func CStringSlice(array []string) **C.char");
-    expect(occurrences("CStringSlice")).toBe(1);
+  // One converter per basic element type, all four emitted unconditionally. They replace
+  // `GoStringSlice` / `CStringSlice` (#20), which were emitted into every file and called
+  // from none, because a basic element never reached `toArray` to name them.
+  it("should emit the element converters and no bespoke slice helpers", () => {
+    for (const helper of [
+      "func GoElemString(fromC **C.char) string",
+      "func CElemString(fromGo string) *C.char",
+      "func GoElemFloat64(fromC *C.double) float64",
+      "func CElemFloat64(fromGo float64) C.double",
+      "func GoElemInt64(fromC *C.longlong) int64",
+      "func CElemInt64(fromGo int64) C.longlong",
+      "func GoElemBool(fromC *C.short) bool",
+      "func CElemBool(fromGo bool) C.short",
+    ]) {
+      expect(clib).toContain(helper);
+    }
+    expect(occurrences("StringSlice")).toBe(0);
+    // used: the definition plus one call site per direction
+    expect(occurrences("GoElemString")).toBe(3);
+    expect(occurrences("CElemString")).toBe(3);
   });
 
   it("should match the snapshot", () => {

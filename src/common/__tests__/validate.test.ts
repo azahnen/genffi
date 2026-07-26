@@ -155,6 +155,7 @@ describe("validateApi", () => {
       ["API007", "a member dropped by the parser"],
       ["API008", "void in parameter position"],
       ["API009", "a parameter shadowing a generated local"],
+      ["API011", "an array of Uint8Array"],
       ["HDL001", "a handle nothing returns"],
       ["FOLD002", "a fold nothing returns"],
     ])("should report %s for %s", (code) => {

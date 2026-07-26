@@ -45,6 +45,12 @@ namespace Ts2xApi {
 
     /** API009 — a parameter named after a generated local. */
     shadowed: (handle: string) => void;
+
+    /**
+     * API011 — an array whose elements each need their own length. Arrays of every
+     * other type work; this one has nowhere to put the per-element extent.
+     */
+    chunks: (parts: Uint8Array[]) => void;
   }
 
   /**

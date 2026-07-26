@@ -5,20 +5,20 @@ exports[`the generated package > should match the snapshot 1`] = `
 
 package model
 
-type Storeconfig struct {
+type StoreConfig struct {
   Src string \`json:"src"\`
   Enabled bool \`json:"enabled"\`
   Level LogLevel \`json:"level"\`
 }
 
-func NewStoreconfig(
+func NewStoreConfig(
   src string,
   enabled *bool,
   level LogLevel,
-) *Storeconfig {
-  if enabled == nil { enabled = ptr(true) }
+) *StoreConfig {
+  if enabled == nil { enabled = ptr[bool](true) }
 
-  return &Storeconfig{
+  return &StoreConfig{
     Src: src,
     Enabled: *enabled,
     Level: level,
@@ -28,7 +28,7 @@ func NewStoreconfig(
 
 package model
 
-type Daemonconfig struct {
+type DaemonConfig struct {
   Host string \`json:"host"\`
   Port float64 \`json:"port"\`
   Capacity int64 \`json:"capacity"\`
@@ -37,17 +37,17 @@ type Daemonconfig struct {
   Stores []StoreConfig \`json:"stores"\`
 }
 
-func NewDaemonconfig(
+func NewDaemonConfig(
   host string,
   port *float64,
   capacity int64,
   tags []string,
   primary StoreConfig,
   stores []StoreConfig,
-) *Daemonconfig {
-  if port == nil { port = ptr(8080) }
+) *DaemonConfig {
+  if port == nil { port = ptr[float64](8080) }
 
-  return &Daemonconfig{
+  return &DaemonConfig{
     Host: host,
     Port: *port,
     Capacity: capacity,
@@ -67,20 +67,20 @@ type Base interface {
 
 package model
 
-type Openstore struct {
+type OpenStore struct {
   Kind string \`json:"kind"\`
   Src string \`json:"src"\`
 }
 
-func (self *Openstore) IsBase() bool {
+func (self *OpenStore) IsBase() bool {
   return true
 }
 
-func NewOpenstore(
+func NewOpenStore(
   src string,
 ) Base {
 
-  return &Openstore{
+  return &OpenStore{
     Kind: "OpenStore",
     Src: src,
   }

@@ -9,7 +9,9 @@
   "private": true,
   "exports": "./build/index.js",
   "types": "./build/index.d.ts",
-  "files": ["build"],
+  "files": [
+    "build"
+  ],
   "engines": {
     "node": ">=22.18.0"
   },
@@ -33,6 +35,7 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "test:coverage": "vitest run --coverage",
+    "test:compilers": "vitest run src/__tests__/go-build.test.ts src/__tests__/java-compile.test.ts",
     "snap": "vitest run --update",
     "spell:check": "cspell \"{README.md,CODE_OF_CONDUCT.md,CONTRIBUTING.md,docs/**/*.md,.github/*.md,src/**/*.ts,examples/*.ts,scripts/*.ts}\"",
     "cz": "cz",

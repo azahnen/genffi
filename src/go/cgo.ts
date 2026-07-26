@@ -141,30 +141,6 @@ ${body}`;
   };
 
 const util = `
-//TODO: replace with GoMapSlice
-func GoStringSlice(array **C.char, length int) []string {
-	slice := make([]string, 0, length)
-	for _, v := range unsafe.Slice(array, length) {
-		slice = append(slice, C.GoString(v))
-	}
-	return slice
-}
-
-//TODO: replace with CMapSlice
-// The result is C-allocated and owned by the caller, who must release it with
-// the generated Free* functions.
-func CStringSlice(array []string) **C.char {
-	if len(array) == 0 {
-		return nil
-	}
-	target := (**C.char)(C.malloc(C.size_t(len(array)) * C.size_t(unsafe.Sizeof((*C.char)(nil)))))
-	slice := unsafe.Slice(target, len(array))
-	for i, v := range array {
-		slice[i] = C.CString(v)
-	}
-	return target
-}
-      
 func CBool(flag bool) C.short {
 	if flag {
 		return C.short(1)
@@ -194,6 +170,26 @@ func CMapSlice[T, U any](source []T, f func(T) U) *U {
 	}
 	return target
 }
+
+// Per-element converters for arrays of basic types. GoMapSlice and CMapSlice are handed
+// one converter per element, and only custom types have one generated for them
+// (GoSource / CSource); these serve the basic elements. Each C-allocated string in a
+// returned array is owned by the caller, exactly as a bare string return is.
+func GoElemString(fromC **C.char) string { return C.GoString(*fromC) }
+
+func CElemString(fromGo string) *C.char { return C.CString(fromGo) }
+
+func GoElemFloat64(fromC *C.double) float64 { return float64(*fromC) }
+
+func CElemFloat64(fromGo float64) C.double { return C.double(fromGo) }
+
+func GoElemInt64(fromC *C.longlong) int64 { return int64(*fromC) }
+
+func CElemInt64(fromGo int64) C.longlong { return C.longlong(fromGo) }
+
+func GoElemBool(fromC *C.short) bool { return *fromC == 1 }
+
+func CElemBool(fromGo bool) C.short { return CBool(fromGo) }
 `;
 
 const freeUtil = `

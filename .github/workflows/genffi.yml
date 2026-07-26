@@ -60,9 +60,36 @@ jobs:
       - name: ⚡ Tests
         run: node --run test:coverage
 
+  # The generated code is fed to a real compiler. Its own job rather than a step in the
+  # Node matrix above: the result does not depend on the Node version, and the toolchains
+  # would be installed three times for the same answer. GENFFI_REQUIRE_COMPILERS turns the
+  # tests' "no toolchain, skip" fallback into a failure, so a broken setup step cannot
+  # leave this check silently green.
+  codegen:
+    name: 🧱 Generated code compiles
+    runs-on: ubuntu-latest
+    env:
+      GENFFI_REQUIRE_COMPILERS: "1"
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          cache: "npm"
+      - uses: actions/setup-go@v6
+        with:
+          go-version: stable
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "21"
+      - run: npm ci
+      - name: 🧱 Compile the generated Go and Java
+        run: node --run test:compilers
+
   build-and-release:
     name: 🚀 Build & release
-    needs: [quality, audit, test]
+    needs: [quality, audit, test, codegen]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7

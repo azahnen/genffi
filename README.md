@@ -107,8 +107,9 @@ compile.
 ### Supported types
 
 Basic: `boolean`, `number`, `bigint`, `string`, `Uint8Array`, `void`.
-Arrays of the basic types (`string[]`, `number[]`, …). Custom (capitalized) types
-referencing other model/API structs and enums.
+Arrays of the basic types (`string[]`, `number[]`, …) except `Uint8Array[]`, whose
+elements would each need their own length. Custom (capitalized) types referencing other
+model/API structs and enums.
 
 Type mapping (API path):
 
@@ -385,7 +386,7 @@ scripts/
 ## Known gaps
 
 The extraction front-end and the JS/N-API target have rough edges — regex-based
-signature parsing, arrays of basic types, and the incomplete napi target among them.
+signature parsing and the incomplete napi target among them.
 See [Known limitations](./docs/known-limitations.md) for the consumer-facing list, with
 symptoms and workarounds.
 

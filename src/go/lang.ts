@@ -14,6 +14,23 @@ const typeMapperGo: TypeMapper = {
   toArray: (type: string) => `[]${type}`,
 };
 
+/**
+ * The per-element converter `GoMapSlice` / `CMapSlice` is handed for an array of
+ * `type`. A custom element names the converter the struct and enum mappers generate for
+ * it (`GoSource` / `CSource`); a *basic* element has none to name — which is why arrays
+ * of basic types never worked (#43) — so it names one of the fixed `…Elem…` helpers in
+ * `util`, spelled after the Go type rather than the TypeScript one.
+ */
+const elementNames: Record<string, string> = {
+  boolean: "ElemBool",
+  number: "ElemFloat64",
+  bigint: "ElemInt64",
+  string: "ElemString",
+};
+
+const elementConverter = (prefix: "Go" | "C", type: string): string =>
+  `${prefix}${elementNames[type] ?? type}`;
+
 const valueMapperGo: ValueMapper = {
   boolean: (value) => `bool(${value} == 1)`,
   number: (value) => `float64(${value})`,
@@ -23,8 +40,7 @@ const valueMapperGo: ValueMapper = {
     `C.GoBytes(unsafe.Pointer(${value}), C.int(${value}_length))`,
   void: (value) => value,
   toArray: (type: string, value: string) =>
-    `GoMapSlice(${value}, int(${value}_length), Go${type})`,
-  //return `[]api.${type.substring(0, type.length - 2)}{} /*TODO*/`;
+    `GoMapSlice(${value}, int(${value}_length), ${elementConverter("Go", type)})`,
   toCustom: (type: string, value: string) => `Go${type}(&${value})`,
 };
 
@@ -48,7 +64,8 @@ const valueMapperCgo: ValueMapper = {
   string: (value) => `C.CString(${value})`,
   Uint8Array: (value) => `(*C.char)(C.CBytes(${value}))`,
   void: (value) => value,
-  toArray: (type: string, value: string) => `CMapSlice(${value}, C${type})`,
+  toArray: (type: string, value: string) =>
+    `CMapSlice(${value}, ${elementConverter("C", type)})`,
   toCustom: (type: string, value: string) => `C${type}(${value})`,
 };
 

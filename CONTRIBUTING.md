@@ -39,12 +39,12 @@ with an `Enforced by:` line naming the source and the test that pin it. If you c
 one of those, update the rule and its test in the same commit.
 
 If you change a code generator, also run `npm run example:fold` — the output of that
-example is committed and a test fails if it drifts. There is no Go toolchain in CI, so
-compiling the result is on you:
+example is committed and a test fails if it drifts.
 
-```bash
-cd examples/gen-fold && go build ./...   # needs a stub clib.NewInit()
-```
+The generated Go and Java are compiled by `node --run test:compilers`, which needs a Go
+toolchain and a JDK 17+ (`JAVA_HOME`, or `javac` on `PATH`). Both suites _skip_ when the
+toolchain is absent, so `npm test` stays usable without them — CI installs both and sets
+`GENFFI_REQUIRE_COMPILERS=1` to turn the skip into a failure.
 
 `TODO.md` is a local working backlog and is deliberately not tracked; the
 consumer-facing subset lives in [`docs/known-limitations.md`](./docs/known-limitations.md).

@@ -46,11 +46,11 @@ public String kind() {
 package com.example.model;
 
 public record Ping(
-    String at,
+    String at
   ) implements Base {
 
 public Ping(
-  String at,
+  String at
 ) {
   this.at = at;
 }
@@ -143,7 +143,7 @@ public DaemonConfig(
   java.util.List<StoreConfig> stores
 ) {
   this.host = host;
-  this.port = java.util.Objects.requireNonNullElse(port,8080);
+  this.port = java.util.Objects.requireNonNullElse(port,8080d);
   this.workers = workers;
   this.capacity = capacity;
   this.debug = debug;

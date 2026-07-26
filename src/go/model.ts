@@ -15,7 +15,7 @@ import {
   isConst,
   isEnum,
 } from "../common/schema.js";
-import { generateFile, getName } from "./shared.js";
+import { generateFile } from "./shared.js";
 
 export const generateGoModel = (
   name: string,
@@ -42,7 +42,7 @@ export const generateGoModel = (
 
     for (const [key, def] of Object.entries(entries)) {
       if (dataNs.includes(ns) && def?.interface) {
-        const intface = getName(key, ns);
+        const intface = key;
 
         if (!def.anyOf) {
           nsInterface = intface;
@@ -150,8 +150,12 @@ func New${name}(`;
 
     for (const [key, entry] of props) {
       if (Object.hasOwn(entry, "default")) {
+        // Instantiated explicitly rather than left to inference: `ptr(8080)` infers
+        // `*int` against a `*float64` field, because every TypeScript `number` is a
+        // `float64` (#56). `ptr[T]` converts the untyped constant instead, and works the
+        // same way for a named type — `ptr[LogLevel]("DEBUG")`.
         code += `
-  if ${key} == nil { ${key} = ptr(${getDefault(entry, key)}) }`;
+  if ${key} == nil { ${key} = ptr[${toType(entry)}](${getDefault(entry, key)}) }`;
       }
     }
 

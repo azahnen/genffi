@@ -63,7 +63,7 @@ describe("generateGoModel", () => {
 
 describe("generateDataStruct", () => {
   it("should map every shape and tag it with the JSON name", () => {
-    expect(fieldsOf("daemonconfig", "Daemonconfig")).toEqual([
+    expect(fieldsOf("daemonconfig", "DaemonConfig")).toEqual([
       'Host string `json:"host"`',
       'Port float64 `json:"port"`',
       'Capacity int64 `json:"capacity"`',
@@ -74,7 +74,7 @@ describe("generateDataStruct", () => {
   });
 
   it("should reference an enum by its Go type name", () => {
-    expect(fieldsOf("storeconfig", "Storeconfig")).toContain(
+    expect(fieldsOf("storeconfig", "StoreConfig")).toContain(
       'Level LogLevel `json:"level"`',
     );
   });
@@ -84,17 +84,17 @@ describe("generateDataStruct", () => {
   it("should take a @default as a pointer and fill it in", () => {
     expect(fileOf("storeconfig")).toContain("enabled *bool,");
     expect(fileOf("storeconfig")).toContain(
-      "if enabled == nil { enabled = ptr(true) }",
+      "if enabled == nil { enabled = ptr[bool](true) }",
     );
     expect(fileOf("storeconfig")).toContain("Enabled: *enabled,");
-    expect(fieldsOf("storeconfig", "Storeconfig")).toContain(
+    expect(fieldsOf("storeconfig", "StoreConfig")).toContain(
       'Enabled bool `json:"enabled"`',
     );
   });
 
   it("should set a const property in the literal instead of taking it", () => {
     expect(fileOf("openstore")).toContain(
-      "func NewOpenstore(\n  src string,\n)",
+      "func NewOpenStore(\n  src string,\n)",
     );
     expect(fileOf("openstore")).toContain('Kind: "OpenStore",');
   });
@@ -113,7 +113,7 @@ describe("generateInterface", () => {
       "type Base interface {\n  IsBase() bool\n}",
     );
     expect(fileOf("openstore")).toContain(
-      "func (self *Openstore) IsBase() bool {\n  return true\n}",
+      "func (self *OpenStore) IsBase() bool {\n  return true\n}",
     );
     expect(fileOf("openstore")).toContain(") Base {");
   });
@@ -143,30 +143,32 @@ describe("generateConsts and generateEnums", () => {
   });
 });
 
-// Both assertions pin *broken* output — update them when the emitter is fixed rather
-// than adjusting the emitter to them. Measured, not inferred: building the emitted
-// package fails with exactly these five errors, four of the first kind and one of the
-// second.
-describe("known defects (#55, #56)", () => {
-  // #55. `generateFile` lowercases the whole name before handing it to the generator,
-  // which then re-capitalizes only the first letter — so the struct is *declared*
-  // `Storeconfig` while every `$ref` to it renders the schema's own casing,
-  // `StoreConfig`. Enums escape it because `generateEnums` reads its keys directly.
-  it("should declare a struct under a different name than it is referenced by", () => {
-    expect(fileOf("storeconfig")).toContain("type Storeconfig struct");
-    expect(fileOf("storeconfig")).not.toContain("type StoreConfig struct");
-    expect(fieldsOf("daemonconfig", "Daemonconfig")).toContain(
+// The two defects that made `examples/gen/` fail `go build` until 2026-07-26. Kept as
+// named regression tests rather than folded into the assertions above, because both were
+// invisible to a string-comparing snapshot — the output looked perfectly plausible.
+// `src/__tests__/go-build.test.ts` is the standing check.
+describe("regressions (#55, #56)", () => {
+  // #55. `generateFile` lowercases for the *file* name, and used to hand the lowercased
+  // name to the generator as well — so the struct was declared `Storeconfig` while every
+  // `$ref` to it rendered the schema's own casing and did not resolve.
+  it("should declare a struct under the name it is referenced by", () => {
+    expect(fileOf("storeconfig")).toContain("type StoreConfig struct");
+    expect(fieldsOf("daemonconfig", "DaemonConfig")).toContain(
       'Primary StoreConfig `json:"primary"`',
+    );
+    // the lowercasing is still the file naming convention, just not the type's
+    expect(result.files.map((file) => file.path)).toContain(
+      "example/model/storeconfig.go",
     );
   });
 
-  // #56. The default literal is emitted untyped, so `ptr(8080)` is a `*int` assigned to
-  // a `*float64` — every TypeScript `number` is `float64`. The boolean above is fine only
-  // because `ptr(true)` infers the field's own type.
-  it("should emit a numeric default with the wrong pointer type", () => {
+  // #56. `ptr(8080)` infers `*int` against a `*float64` field — every TypeScript `number`
+  // is a `float64`. Instantiating `ptr` explicitly converts the untyped constant instead,
+  // and does the same job for a named type.
+  it("should instantiate ptr with the field's own type", () => {
     expect(fileOf("daemonconfig")).toContain("port *float64,");
     expect(fileOf("daemonconfig")).toContain(
-      "if port == nil { port = ptr(8080) }",
+      "if port == nil { port = ptr[float64](8080) }",
     );
   });
 });

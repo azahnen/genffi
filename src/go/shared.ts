@@ -22,7 +22,11 @@ export const generateFile = (
 ) => {
   const dir = pkg.replaceAll(".", "/");
   const file = getName(name, ns, filePrefixes);
-  const code = generate(getName(name), lastElem(pkg));
+  // `getName` lowercases, which is a *file naming* convention — Go source files are
+  // conventionally all-lowercase. It used to be applied to the declared name too, so a
+  // `StoreConfig` was declared `Storeconfig` while every reference to it kept the
+  // original casing and did not resolve (#55). The generator gets the name as declared.
+  const code = generate(name, lastElem(pkg));
 
   return { path: `${dir}/${file}.go`, content: code };
 };

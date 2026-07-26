@@ -246,6 +246,20 @@ export const validateApi = (api: ApiType, cfg: Cfg): Diagnostic[] => {
       return;
     }
 
+    // Every other array carries one `_length` for the whole array, which is enough
+    // because every element is fixed-width or NUL-terminated. `Uint8Array` elements are
+    // neither: each one needs its own extent, and there is nowhere in the C shape to put
+    // it. Reported rather than emitted, because the emitted form would silently truncate
+    // at the first NUL.
+    if (type.endsWith("[]") && element === "Uint8Array") {
+      diagnostics.push({
+        code: "API011",
+        message: `${where} has the type \`${type}\` — an array of \`Uint8Array\` cannot cross the boundary, because the C shape carries one length for the whole array and each element would need its own. Wrap the elements in an \`export type\` with an explicit length field, or concatenate them into a single \`Uint8Array\`.`,
+        ...at(loc),
+      });
+      return;
+    }
+
     if (!basic.has(element) && !declared.has(element)) {
       diagnostics.push({
         code: "API004",

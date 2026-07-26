@@ -108,6 +108,11 @@ so a payload containing null bytes survives:
 - as a return — a `clen *C.size_t` out-parameter
 - as a struct field — a `<name>_length` companion field
 
+One length covers the whole array, which works because every element is either
+fixed-width or NUL-terminated. `Uint8Array` elements are neither, so `Uint8Array[]` is
+an error **(API011)**; every other element type, basic or custom, is marshaled element
+by element.
+
 > `Enforced by:` `src/common/lang.ts` (`needsLength`) ·
 > `src/go/__tests__/bridge.test.ts`
 
