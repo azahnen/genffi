@@ -1,0 +1,169 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`the generated package > should match the snapshot 1`] = `
+"----- com/example/model/OpenStore.java
+
+package com.example.model;
+
+public record OpenStore(
+    String src
+  ) implements Base {
+
+public OpenStore(
+  String src
+) {
+  this.src = src;
+}
+  
+public String kind() {
+  return "OpenStore";
+}
+
+}
+
+----- com/example/model/CloseStore.java
+
+package com.example.model;
+
+public record CloseStore(
+    Double id
+  ) implements Base {
+
+public CloseStore(
+  Double id
+) {
+  this.id = id;
+}
+  
+public String kind() {
+  return "CloseStore";
+}
+
+}
+
+----- com/example/model/Ping.java
+
+package com.example.model;
+
+public record Ping(
+    String at,
+  ) implements Base {
+
+public Ping(
+  String at,
+) {
+  this.at = at;
+}
+  
+public String kind() {
+  return "Ping";
+}
+
+}
+
+----- com/example/model/Base.java
+
+package com.example.model;
+  
+import shadow.com.fasterxml.jackson.annotation.JsonSubTypes;
+import shadow.com.fasterxml.jackson.annotation.JsonTypeInfo;
+
+@JsonTypeInfo(use = JsonTypeInfo.Id.NAME, include = JsonTypeInfo.As.EXISTING_PROPERTY, property = "kind", visible = true)
+@JsonSubTypes({
+          @JsonSubTypes.Type(value = OpenStore.class, name = "OpenStore"),
+          @JsonSubTypes.Type(value = CloseStore.class, name = "CloseStore"),
+          @JsonSubTypes.Type(value = Ping.class, name = "Ping"),
+})
+public interface Base {
+  
+String kind();
+  
+}
+  ----- com/example/model/StoreConfig.java
+
+package com.example.model;
+
+public record StoreConfig(
+    String src,
+    Boolean enabled,
+    java.util.Optional<String> label,
+    java.util.Optional<Identifiers.LogLevel> fallback,
+    Identifiers.LogLevel level
+  ) {
+
+public StoreConfig(
+  String src,
+  Boolean enabled,
+  java.util.Optional<String> label,
+  java.util.Optional<Identifiers.LogLevel> fallback,
+  Identifiers.LogLevel level
+) {
+  this.src = src;
+  this.enabled = java.util.Objects.requireNonNullElse(enabled,true);
+  this.label = label;
+  this.fallback = fallback;
+  this.level = level;
+}
+  
+public String version() {
+  return Identifiers.Version;
+}
+
+public String secret() {
+  return null;
+}
+
+}
+
+----- com/example/model/DaemonConfig.java
+
+package com.example.model;
+
+public record DaemonConfig(
+    String host,
+    Double port,
+    Integer workers,
+    Long capacity,
+    Boolean debug,
+    java.util.List<String> tags,
+    java.util.Map<String, Object> labels,
+    StoreConfig primary,
+    java.util.List<StoreConfig> stores
+  ) {
+
+public DaemonConfig(
+  String host,
+  Double port,
+  Integer workers,
+  Long capacity,
+  Boolean debug,
+  java.util.List<String> tags,
+  java.util.Map<String, Object> labels,
+  StoreConfig primary,
+  java.util.List<StoreConfig> stores
+) {
+  this.host = host;
+  this.port = java.util.Objects.requireNonNullElse(port,8080);
+  this.workers = workers;
+  this.capacity = capacity;
+  this.debug = debug;
+  this.tags = tags;
+  this.labels = labels;
+  this.primary = primary;
+  this.stores = stores;
+}
+  
+}
+
+----- com/example/model/Identifiers.java
+
+package com.example.model;
+
+public interface Identifiers {
+    
+  String Version = "1";
+
+  enum LogLevel { DEBUG, ERROR };
+}
+"
+`;

@@ -1,0 +1,149 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`the generated package > should match the snapshot 1`] = `
+"----- example/model/storeconfig.go
+
+package model
+
+type Storeconfig struct {
+  Src string \`json:"src"\`
+  Enabled bool \`json:"enabled"\`
+  Level LogLevel \`json:"level"\`
+}
+
+func NewStoreconfig(
+  src string,
+  enabled *bool,
+  level LogLevel,
+) *Storeconfig {
+  if enabled == nil { enabled = ptr(true) }
+
+  return &Storeconfig{
+    Src: src,
+    Enabled: *enabled,
+    Level: level,
+  }
+}
+  ----- example/model/daemonconfig.go
+
+package model
+
+type Daemonconfig struct {
+  Host string \`json:"host"\`
+  Port float64 \`json:"port"\`
+  Capacity int64 \`json:"capacity"\`
+  Tags []string \`json:"tags"\`
+  Primary StoreConfig \`json:"primary"\`
+  Stores []StoreConfig \`json:"stores"\`
+}
+
+func NewDaemonconfig(
+  host string,
+  port *float64,
+  capacity int64,
+  tags []string,
+  primary StoreConfig,
+  stores []StoreConfig,
+) *Daemonconfig {
+  if port == nil { port = ptr(8080) }
+
+  return &Daemonconfig{
+    Host: host,
+    Port: *port,
+    Capacity: capacity,
+    Tags: tags,
+    Primary: primary,
+    Stores: stores,
+  }
+}
+  ----- example/model/base.go
+
+package model  
+    
+type Base interface {
+  IsBase() bool
+}
+    ----- example/model/openstore.go
+
+package model
+
+type Openstore struct {
+  Kind string \`json:"kind"\`
+  Src string \`json:"src"\`
+}
+
+func (self *Openstore) IsBase() bool {
+  return true
+}
+
+func NewOpenstore(
+  src string,
+) Base {
+
+  return &Openstore{
+    Kind: "OpenStore",
+    Src: src,
+  }
+}
+  ----- example/model/either.go
+
+package model  
+    
+type Either struct {
+  *Left
+  *Right
+}
+    ----- example/model/left.go
+
+package model
+
+type Left struct {
+  L string \`json:"l"\`
+}
+
+func NewLeft(
+  l string,
+) *Left {
+
+  return &Left{
+    L: l,
+  }
+}
+  ----- example/model/right.go
+
+package model
+
+type Right struct {
+  R string \`json:"r"\`
+}
+
+func NewRight(
+  r string,
+) *Right {
+
+  return &Right{
+    R: r,
+  }
+}
+  ----- example/model/consts.go
+
+package model
+      
+const Version string = "1"
+  ----- example/model/enums.go
+
+package model  
+        
+type LogLevel string
+  
+const (
+  LogLevelDEBUG LogLevel = "DEBUG"
+  LogLevelERROR LogLevel = "ERROR"
+)
+    ----- example/model/util.go
+
+package model  
+
+func ptr[T any](t T) *T { return &t }
+      "
+`;

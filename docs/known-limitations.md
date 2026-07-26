@@ -44,14 +44,16 @@ _internal #8_
 
 ### Arrays of basic types do not work across the boundary
 
-**Symptom.** A `string[]` or `number[]` parameter, return value or struct field
-produces Go that compiles but marshals wrongly.
+**Symptom.** A `string[]` or `number[]` parameter, return value or struct field emits Go
+that does not compile: `cannot use result (variable of type []string) as string value in
+argument to (_Cfunc_CString)`, and one more error per position for the return type.
 
 **Cause.** The type mapper and the value mapper disagree. `typeToCgo("string[]")`
 correctly gives `**C.char`, but the value mapper resolves the _element_ type against
 the scalar mapping first, so array-ness is dropped and a whole `[]string` is handed to
 `C.CString`. The generic `CStringSlice` / `GoStringSlice` helpers are emitted into every
-file and have no callers at all.
+file and have no callers at all. Pinned by `src/go/__tests__/arrays.test.ts`, whose
+fixture emits nine such errors and none on the custom-element path.
 
 **Workaround.** Use an array of a custom struct — those work — or carry the list inside
 a JSON payload.
@@ -111,6 +113,37 @@ _internal #56_
 > Both of the above predate this documentation and are independent of the FFI path. The
 > Go **api**, **cgo** and **impl** targets compile cleanly — see
 > `src/__tests__/examples.test.ts`.
+
+---
+
+## Java target
+
+### A `const` property declared last emits a trailing comma
+
+**Symptom.** The record does not compile: `public record Ping(String at,)`.
+
+**Cause.** A `const` property becomes a fixed accessor rather than a record component,
+but the emitter decides where the parameter list ends by counting _all_ properties — so
+the comma is only placed correctly when every const comes first. Affects both the record
+header and the canonical constructor.
+
+**Workaround.** Declare the discriminator (or any other `const`) before the ordinary
+properties. Every example in this repository happens to.
+
+_internal #58_
+
+### A numeric `@default` is emitted with the wrong Java type
+
+**Symptom.** `java.util.Objects.requireNonNullElse(port, 8080)` against a `Double`
+component — an `int` literal where the type variable resolves to `Double`.
+
+**Cause.** The same untyped-literal problem as the Go model target above: the default is
+written out as the bare JSON literal. A boolean default is fine only because it boxes to
+the component's own type.
+
+**Workaround.** None short of editing the generated constructor.
+
+_internal #59, and #56_
 
 ---
 

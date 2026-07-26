@@ -1,0 +1,211 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`arrays of basic types across the boundary (broken, #43) > should match the snapshot 1`] = `
+"package main
+
+/*
+#include <string.h>
+#include <stdlib.h>
+
+
+typedef struct Source {
+  char* src;
+} Source;
+	
+
+typedef struct Catalog {
+  char** names; size_t names_length;
+  Source* sources; size_t sources_length;
+} Catalog;
+	
+*/
+import "C"
+import "unsafe"
+import api "example.com/mod/api"
+import clib "example.com/mod/clib"
+
+func main() {}
+
+//=== INIT ===
+
+var registry api.Registry
+	
+
+
+
+type cInit interface {
+	Registry() api.Registry
+}
+
+//export InitLibrary
+func InitLibrary() {
+	var init cInit = clib.NewInit()
+
+	registry = init.Registry()
+}
+
+
+//=== Registry ===
+
+//export Registry_Names
+	func Registry_Names(clen *C.size_t) **C.char {
+		result := registry.Names()
+  *clen = C.size_t(len(result))
+  return C.CString(result)
+	}
+
+//export Registry_Scores
+	func Registry_Scores(clen *C.size_t) *C.double {
+		result := registry.Scores()
+  *clen = C.size_t(len(result))
+  return C.double(result)
+	}
+
+//export Registry_Sources
+	func Registry_Sources(clen *C.size_t) *C.Source {
+		result := registry.Sources()
+  *clen = C.size_t(len(result))
+  return CMapSlice(result, CSource)
+	}
+
+//export Registry_Select
+	func Registry_Select(names **C.char, names_length C.size_t)  {
+		registry.Select(C.GoString(names))
+	}
+
+//export Registry_Catalog
+	func Registry_Catalog() C.Catalog {
+		return CCatalog(registry.Catalog())
+	}
+
+
+//=== ENUMS ===
+
+
+
+//=== STRUCTS ===
+
+
+func GoSource(fromC *C.Source) api.Source {
+	return api.Source{
+		Src: C.GoString(fromC.src),
+	}
+}
+
+func CSource(fromGo api.Source) C.Source {
+	return C.Source{
+		src: C.CString(fromGo.Src),
+	}
+}
+	
+
+func GoCatalog(fromC *C.Catalog) api.Catalog {
+	return api.Catalog{
+		Names: C.GoString(fromC.names),
+  Sources: GoMapSlice(fromC.sources, int(fromC.sources_length), GoSource),
+	}
+}
+
+func CCatalog(fromGo api.Catalog) C.Catalog {
+	return C.Catalog{
+		names: C.CString(fromGo.Names),
+  names_length: C.size_t(len(fromGo.Names)),
+  sources: CMapSlice(fromGo.Sources, CSource),
+  sources_length: C.size_t(len(fromGo.Sources)),
+	}
+}
+	
+
+//=== FREE ===
+
+
+//export FreeString
+func FreeString(str *C.char) {
+	C.free(unsafe.Pointer(str))
+}
+
+//export FreeBytes
+func FreeBytes(bytes *C.char) {
+	C.free(unsafe.Pointer(bytes))
+}
+
+
+
+//export FreeSource
+func FreeSource(fromC *C.Source) {
+  C.free(unsafe.Pointer(fromC.src))
+}
+	
+
+//export FreeCatalog
+func FreeCatalog(fromC *C.Catalog) {
+  for _, e := range unsafe.Slice(fromC.names, int(fromC.names_length)) {
+    C.free(unsafe.Pointer(e))
+  }
+  C.free(unsafe.Pointer(fromC.names))
+  for _, e := range unsafe.Slice(fromC.sources, int(fromC.sources_length)) {
+    FreeSource(&e)
+  }
+  C.free(unsafe.Pointer(fromC.sources))
+}
+	
+
+//=== UTIL ===
+
+
+//TODO: replace with GoMapSlice
+func GoStringSlice(array **C.char, length int) []string {
+	slice := make([]string, 0, length)
+	for _, v := range unsafe.Slice(array, length) {
+		slice = append(slice, C.GoString(v))
+	}
+	return slice
+}
+
+//TODO: replace with CMapSlice
+// The result is C-allocated and owned by the caller, who must release it with
+// the generated Free* functions.
+func CStringSlice(array []string) **C.char {
+	if len(array) == 0 {
+		return nil
+	}
+	target := (**C.char)(C.malloc(C.size_t(len(array)) * C.size_t(unsafe.Sizeof((*C.char)(nil)))))
+	slice := unsafe.Slice(target, len(array))
+	for i, v := range array {
+		slice[i] = C.CString(v)
+	}
+	return target
+}
+      
+func CBool(flag bool) C.short {
+	if flag {
+		return C.short(1)
+	}
+	return C.short(0)
+}
+
+func GoMapSlice[T, U any](source *T, length int, f func(*T) U) []U {
+	target := make([]U, 0, length)
+	for _, t := range unsafe.Slice(source, length) {
+		target = append(target, f(&t))
+	}
+	return target
+}
+
+// The result is C-allocated and owned by the caller, who must release it with
+// the generated Free* functions.
+func CMapSlice[T, U any](source []T, f func(T) U) *U {
+	if len(source) == 0 {
+		return nil
+	}
+	var zero U
+	target := (*U)(C.malloc(C.size_t(len(source)) * C.size_t(unsafe.Sizeof(zero))))
+	slice := unsafe.Slice(target, len(source))
+	for i, t := range source {
+		slice[i] = f(t)
+	}
+	return target
+}
+
+    "
+`;
