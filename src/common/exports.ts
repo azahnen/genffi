@@ -1,0 +1,153 @@
+import type { ApiType, FunctionType, Type, VarType } from "./api.ts";
+import { needsLength } from "./lang.ts";
+import { firstLetterUpperCase } from "./schema.ts";
+
+/**
+ * The C ABI as data, independent of any emitter.
+ *
+ * `bridgeToLang` (`lang.ts`) already works this out — which parameters an export takes,
+ * in which order, and what it returns — but it does so *while* writing Go, so the answer
+ * only ever exists as rendered Go source. The Java binding needs the same answer twice,
+ * as structure: once for the `FunctionDescriptor` handed to the FFM linker, and once for
+ * the signature of the wrapper method that calls it.
+ *
+ * So this is a second reading of the same rules rather than a refactor of the first —
+ * deliberately, because `bridgeToLang` is also where the one known fold-ordering defect
+ * lives (#50) and rewriting it would churn every Go snapshot. The two are pinned together
+ * by `__tests__/exports.test.ts`, which renders every descriptor back to a Go signature
+ * and requires it to appear verbatim in what the CGo wrapper emitted.
+ */
+
+/** One parameter of an exported C function, in declaration order. */
+export type ExportParam =
+  /** The `int64` index into a `@handle` table — `of` names the interface it indexes. */
+  | { kind: "handle"; of: string }
+  /** A parameter written in the source. Carries a `<name>_length` if `needsLength`. */
+  | { kind: "value"; v: VarType }
+  /** `clen *C.size_t` — the extent of a length-carrying return. */
+  | { kind: "clen" }
+  /** `cok *C.short` — `@optional` presence, written on both branches. */
+  | { kind: "cok" }
+  /** `cerr **C.char` — `@throws`, a caller-owned string when non-NULL. */
+  | { kind: "cerr" };
+
+export type ExportReturn =
+  | { kind: "void" }
+  /** A factory: returns the `int64` index of a newly registered `@handle`. */
+  | { kind: "handle"; of: string }
+  | { kind: "value"; type: Type };
+
+export type CExport = {
+  /** The flat C symbol, `<Interface>_<Method>`. */
+  symbol: string;
+  /** The interface that declared the method. */
+  iface: string;
+  func: FunctionType;
+  params: ExportParam[];
+  returns: ExportReturn;
+  /**
+   * Set when this export is a [closer](../../docs/api-contract.md#the-closer): its single
+   * declared parameter has been replaced by the handle index, and calling it releases the
+   * named `@handle` type's slot.
+   */
+  closes?: string;
+};
+
+/** How a `@fold` type is reached from the root handle. */
+export type FoldChain = {
+  /** The interface whose method produces it — first in declaration order wins. */
+  producer: string;
+  /** That interface's method. Not exported: it has no C-representable return. */
+  method: string;
+  /** Every parameter the chain needs, the root handle included. */
+  params: ExportParam[];
+};
+
+export type Exports = {
+  exports: CExport[];
+  /** Keyed by folded type name, as `special.folded` is. */
+  folds: Record<string, FoldChain>;
+};
+
+export const exportsOf = (api: ApiType): Exports => {
+  const handles = new Set(
+    api.interfaces.filter((i) => i.handle).map((i) => i.name),
+  );
+  const folds = new Set(
+    api.interfaces.filter((i) => i.fold).map((i) => i.name),
+  );
+
+  const chains: Record<string, FoldChain> = {};
+  const exports: CExport[] = [];
+
+  // Declaration order, exactly as `bridgeToLang` walks it. A `@fold` declared above its
+  // producer therefore comes out with an empty chain here too — the same shape #50
+  // produces in Go, rather than a quietly better one that would disagree with it.
+  for (const i of api.interfaces) {
+    for (const f of i.functions) {
+      const own: ExportParam[] = i.handle
+        ? [{ kind: "handle", of: i.name }]
+        : [];
+
+      // Recognized structurally, not by name: one parameter of a `@handle` type, returning
+      // void. The parameter crosses as the index, so it *replaces* the declared one.
+      const closes =
+        f.params.length === 1 &&
+        handles.has(f.params[0].type) &&
+        f.returnType === "void"
+          ? f.params[0].type
+          : undefined;
+
+      const declared: ExportParam[] = closes
+        ? [{ kind: "handle", of: closes }]
+        : f.params.map((v) => ({ kind: "value" as const, v }));
+
+      // A method producing a `@fold` contributes a link in the navigation chain and no
+      // export of its own — there is nothing C-representable to return.
+      if (folds.has(f.returnType)) {
+        if (Object.hasOwn(chains, f.returnType)) {
+          continue;
+        }
+
+        const prior = Object.hasOwn(chains, i.name)
+          ? chains[i.name].params
+          : own;
+
+        chains[f.returnType] = {
+          producer: i.name,
+          method: f.name,
+          params: [...prior, ...declared],
+        };
+        continue;
+      }
+
+      const chain = i.fold ? (chains[i.name]?.params ?? []) : [];
+
+      const out: ExportParam[] = [];
+      if (needsLength(f.returnType)) {
+        out.push({ kind: "clen" });
+      }
+      if (f.returnOptional) {
+        out.push({ kind: "cok" });
+      }
+      if (f.throws) {
+        out.push({ kind: "cerr" });
+      }
+
+      exports.push({
+        symbol: `${firstLetterUpperCase(i.name)}_${firstLetterUpperCase(f.name)}`,
+        iface: i.name,
+        func: f,
+        params: [...chain, ...own, ...declared, ...out],
+        returns: handles.has(f.returnType)
+          ? { kind: "handle", of: f.returnType }
+          : f.returnType === "void"
+            ? { kind: "void" }
+            : { kind: "value", type: f.returnType },
+        ...(closes ? { closes } : {}),
+      });
+    }
+  }
+
+  return { exports, folds: chains };
+};

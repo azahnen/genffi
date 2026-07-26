@@ -16,7 +16,9 @@ import {
   generateGoApi,
   generateGoModel,
   generateGoStubs,
+  libraryName,
 } from "./go/index.js";
+import { generateJavaApi } from "./java/api.js";
 import {
   type ClassGenerators,
   generateJava,
@@ -29,6 +31,7 @@ export type { Definition, DefinitionOrBoolean } from "typescript-json-schema";
 export type { Generator } from "./common/index.js";
 export { type File, type Result, write } from "./common/io.js";
 export type { Diagnostic } from "./common/validate.js";
+export { generateJavaApi } from "./java/api.js";
 export type {
   ClassGenerator,
   ClassGenerators,
@@ -55,19 +58,44 @@ export type GoApiCfg = GoPkgCfg & {
   cgoPkg?: string;
 };
 
+export type GoCgoCfg = GoPkgCfg & {
+  /**
+   * The shared library's name, without the platform's `lib` prefix or extension — what a
+   * foreign caller passes to `System.loadLibrary` or `dlopen`. Defaults to the last
+   * segment of `module`, and is what the emitted `Makefile` builds.
+   */
+  lib?: string;
+};
+
 export type GoCfg = GenLangCfg & {
   module: string;
   filePrefixes: Record<string, string>;
   model?: GoPkgCfg;
   api?: GoPkgCfg;
   impl?: GoPkgCfg;
-  cgo?: GoPkgCfg;
+  cgo?: GoCgoCfg;
+};
+
+/**
+ * The `GenApi`-driven half of the Java target: a `java.lang.foreign` binding to the
+ * shared library the CGo wrapper becomes. Independent of the `GenModel` half above, which
+ * is emitted whenever `java` is set at all.
+ *
+ * Requires **Java 22 or later** on the consuming side — that is where FFM left preview.
+ * The model records still compile on 17.
+ */
+export type JavaApiCfg = {
+  /** Defaults to `<java.pkg>.api`, kept apart so the two halves cannot collide (CFG010). */
+  pkg?: string;
+  /** Defaults to `go.cgo.lib`, then to the last segment of `go.module`. */
+  lib?: string;
 };
 
 export type JavaCfg = GenLangCfg & {
   classSuffixes?: string[];
   additionalClasses?: ClassGenerators;
   hooks?: Hooks;
+  api?: JavaApiCfg;
 };
 
 export type Cfg = {
@@ -182,6 +210,19 @@ export const generate = (cfg: Cfg): GenerateResult => {
     );
 
     write(code, java.basePath, verbose);
+
+    if (java.api) {
+      const binding: Result = generateJavaApi(
+        java.label || "Java API",
+        api,
+        java.api.pkg || `${java.pkg}.api`,
+        java.api.lib ||
+          go?.cgo?.lib ||
+          (go?.module ? libraryName(go.module) : "genffi"),
+      );
+
+      write(binding, java.basePath, verbose);
+    }
   }
 
   if (go) {
@@ -219,6 +260,7 @@ export const generate = (cfg: Cfg): GenerateResult => {
           go.module,
           [],
           {},
+          go.cgo.lib,
         );
 
         write(code, go.basePath, verbose);

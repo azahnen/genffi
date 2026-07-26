@@ -21,6 +21,51 @@ import {
 import { cgo, go } from "./lang.ts";
 import { generateFile } from "./shared.ts";
 
+/** `github.com/example/blobstore` → `blobstore`, the conventional library name. */
+export const libraryName = (module: string): string =>
+  module.split("/").filter(Boolean).pop() ?? "genffi";
+
+/**
+ * The one command that turns the generated wrapper into something a foreign caller can
+ * load. `write()` cannot set an executable bit, so a Makefile rather than a shell script.
+ *
+ * The library name has to match what the caller asks for: Java's
+ * `System.mapLibraryName("blobstore")` is `libblobstore.dylib`, `libblobstore.so` or
+ * `blobstore.dll` depending on the platform, and this produces exactly that.
+ */
+const makefile = (lib: string): string => `# Generated — do not edit.
+#
+# Builds the CGo wrapper as a C shared library. Run from this directory:
+#
+#   make shared              # -> ./lib${lib}.{so,dylib} (or ${lib}.dll) plus its header
+#   make shared OUT=../../..  # somewhere else
+#
+# The name is what a foreign caller resolves: it matches Java's
+# System.mapLibraryName("${lib}") on every platform below.
+
+PKG ?= .
+LIB ?= ${lib}
+OUT ?= .
+
+UNAME := $(shell uname -s)
+
+ifeq ($(OS),Windows_NT)
+  SONAME := $(LIB).dll
+else ifeq ($(UNAME),Darwin)
+  SONAME := lib$(LIB).dylib
+else
+  SONAME := lib$(LIB).so
+endif
+
+.PHONY: shared clean
+
+shared:
+\tgo build -buildmode=c-shared -o $(OUT)/$(SONAME) $(PKG)
+
+clean:
+\trm -f $(OUT)/$(SONAME) $(OUT)/lib$(LIB).h
+`;
+
 export const generateCgoWrapper = (
   name: string,
   api: ApiType,
@@ -29,6 +74,7 @@ export const generateCgoWrapper = (
   module: string,
   _dataNs: string[],
   filePrefixes: Record<string, string> = {},
+  lib: string = libraryName(module),
 ) => {
   const result: Result = { name, files: [] };
 
@@ -46,6 +92,7 @@ export const generateCgoWrapper = (
       filePrefixes,
       generateClib(api, module, pkg, pkgApi, specialTypes),
     ),
+    { path: `${pkg}/main/Makefile`, content: makefile(lib) },
   );
 
   return result;
@@ -205,6 +252,20 @@ func FreeString(str *C.char) {
 //export FreeBytes
 func FreeBytes(bytes *C.char) {
 	C.free(unsafe.Pointer(bytes))
+}
+
+// FreeArray releases the backing storage of a *returned* array — the single C.malloc
+// CMapSlice made for it. The elements are not touched: an element that owns memory has to
+// be released first, one at a time, because only the caller knows how many there are.
+//
+// It is C.free like the two above, and takes *C.char only because every pointer converts
+// to one; the array may just as well be a **C.char or a *C.Source. Named separately all
+// the same, since a returned array has no Free<Struct> of its own to hang this off and a
+// caller reaching for FreeString on a **C.char has to stop and wonder whether that is
+// right.
+//export FreeArray
+func FreeArray(array *C.char) {
+	C.free(unsafe.Pointer(array))
 }
 `;
 

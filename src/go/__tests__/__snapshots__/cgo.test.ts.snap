@@ -240,6 +240,20 @@ func FreeBytes(bytes *C.char) {
 	C.free(unsafe.Pointer(bytes))
 }
 
+// FreeArray releases the backing storage of a *returned* array — the single C.malloc
+// CMapSlice made for it. The elements are not touched: an element that owns memory has to
+// be released first, one at a time, because only the caller knows how many there are.
+//
+// It is C.free like the two above, and takes *C.char only because every pointer converts
+// to one; the array may just as well be a **C.char or a *C.Source. Named separately all
+// the same, since a returned array has no Free<Struct> of its own to hang this off and a
+// caller reaching for FreeString on a **C.char has to stop and wonder whether that is
+// right.
+//export FreeArray
+func FreeArray(array *C.char) {
+	C.free(unsafe.Pointer(array))
+}
+
 
 
 //export FreeStoreCfg
@@ -323,6 +337,41 @@ func CElemBool(fromGo bool) C.short { return CBool(fromGo) }
     ",
       "path": "test/main/clib.go",
     },
+    {
+      "content": "# Generated — do not edit.
+#
+# Builds the CGo wrapper as a C shared library. Run from this directory:
+#
+#   make shared              # -> ./libfoo.{so,dylib} (or foo.dll) plus its header
+#   make shared OUT=../../..  # somewhere else
+#
+# The name is what a foreign caller resolves: it matches Java's
+# System.mapLibraryName("foo") on every platform below.
+
+PKG ?= .
+LIB ?= foo
+OUT ?= .
+
+UNAME := $(shell uname -s)
+
+ifeq ($(OS),Windows_NT)
+  SONAME := $(LIB).dll
+else ifeq ($(UNAME),Darwin)
+  SONAME := lib$(LIB).dylib
+else
+  SONAME := lib$(LIB).so
+endif
+
+.PHONY: shared clean
+
+shared:
+	go build -buildmode=c-shared -o $(OUT)/$(SONAME) $(PKG)
+
+clean:
+	rm -f $(OUT)/$(SONAME) $(OUT)/lib$(LIB).h
+",
+      "path": "test/main/Makefile",
+    },
   ],
   "name": "handle and fold",
 }
@@ -397,6 +446,20 @@ func FreeBytes(bytes *C.char) {
 	C.free(unsafe.Pointer(bytes))
 }
 
+// FreeArray releases the backing storage of a *returned* array — the single C.malloc
+// CMapSlice made for it. The elements are not touched: an element that owns memory has to
+// be released first, one at a time, because only the caller knows how many there are.
+//
+// It is C.free like the two above, and takes *C.char only because every pointer converts
+// to one; the array may just as well be a **C.char or a *C.Source. Named separately all
+// the same, since a returned array has no Free<Struct> of its own to hang this off and a
+// caller reaching for FreeString on a **C.char has to stop and wonder whether that is
+// right.
+//export FreeArray
+func FreeArray(array *C.char) {
+	C.free(unsafe.Pointer(array))
+}
+
 
 
 
@@ -459,6 +522,41 @@ func CElemBool(fromGo bool) C.short { return CBool(fromGo) }
 
     ",
       "path": "test/main/clib.go",
+    },
+    {
+      "content": "# Generated — do not edit.
+#
+# Builds the CGo wrapper as a C shared library. Run from this directory:
+#
+#   make shared              # -> ./libfoo.{so,dylib} (or foo.dll) plus its header
+#   make shared OUT=../../..  # somewhere else
+#
+# The name is what a foreign caller resolves: it matches Java's
+# System.mapLibraryName("foo") on every platform below.
+
+PKG ?= .
+LIB ?= foo
+OUT ?= .
+
+UNAME := $(shell uname -s)
+
+ifeq ($(OS),Windows_NT)
+  SONAME := $(LIB).dll
+else ifeq ($(UNAME),Darwin)
+  SONAME := lib$(LIB).dylib
+else
+  SONAME := lib$(LIB).so
+endif
+
+.PHONY: shared clean
+
+shared:
+	go build -buildmode=c-shared -o $(OUT)/$(SONAME) $(PKG)
+
+clean:
+	rm -f $(OUT)/$(SONAME) $(OUT)/lib$(LIB).h
+",
+      "path": "test/main/Makefile",
     },
   ],
   "name": "simple command handler",

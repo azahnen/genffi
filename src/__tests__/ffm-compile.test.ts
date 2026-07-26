@@ -1,0 +1,124 @@
+import { execFileSync } from "node:child_process";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { afterAll, describe, expect, it } from "vitest";
+import { generateApi } from "../common/api.ts";
+import type { File } from "../common/io.ts";
+import { generateJavaApi } from "../java/api.ts";
+
+/**
+ * Compiles the `GenApi`-driven Java binding for every definitions file in the repository.
+ *
+ * Separate from `java-compile.test.ts` because the two halves of the Java target have
+ * different floors: the model records are Java 17, and `java.lang.foreign` did not leave
+ * preview until 22. Nothing here runs — that is `ffm-build.test.ts`, which needs Go too.
+ */
+const RELEASE = 22;
+
+const jdk = (() => {
+  const home = process.env.JAVA_HOME;
+  const javac = home ? join(home, "bin", "javac") : "javac";
+
+  if (home && !existsSync(javac)) {
+    return undefined;
+  }
+
+  try {
+    const version = execFileSync(javac, ["-version"], {
+      encoding: "utf8",
+      stdio: "pipe",
+    }).trim();
+    const major = Number(version.replace(/^javac /, "").split(".")[0]);
+
+    return major >= RELEASE
+      ? { javac, java: home ? join(home, "bin", "java") : "java", version }
+      : undefined;
+  } catch {
+    return undefined;
+  }
+})();
+
+const root = mkdtempSync(join(tmpdir(), "genffi-ffm-"));
+
+afterAll(() => {
+  rmSync(root, { recursive: true, force: true });
+});
+
+const write = (dir: string, files: File[]) => {
+  for (const { path, content } of files) {
+    const full = join(dir, path);
+    mkdirSync(dirname(full), { recursive: true });
+    writeFileSync(full, content);
+  }
+};
+
+const sources = [
+  "examples/model.ts",
+  "examples/fold-model.ts",
+  "examples/command-model.ts",
+  "src/__tests__/ffm.fixtures.ts",
+  "src/go/__tests__/arrays.fixtures.ts",
+  "src/go/__tests__/nested.fixtures.ts",
+  "src/go/__tests__/int.fixtures.ts",
+  "src/go/__tests__/fold.fixtures.ts",
+];
+
+const required = process.env.GENFFI_REQUIRE_COMPILERS === "1";
+
+it.runIf(required)(`should find a JDK ${RELEASE}+`, () => {
+  expect(
+    jdk,
+    `GENFFI_REQUIRE_COMPILERS is set but no javac ${RELEASE}+ was found via JAVA_HOME or PATH`,
+  ).toBeDefined();
+});
+
+describe.skipIf(!jdk)(`javac --release ${RELEASE} (${jdk?.version})`, () => {
+  it.each(sources)(
+    "should compile the binding for %s",
+    (source) => {
+      const dir = join(root, source.replaceAll(/[^a-z0-9]/gi, "_"));
+      const files = generateJavaApi(
+        "java",
+        generateApi(source),
+        "com.example.api",
+        "x",
+      ).files;
+
+      write(dir, files);
+
+      let output = "";
+
+      try {
+        execFileSync(
+          (jdk as { javac: string }).javac,
+          [
+            "-J-Duser.language=en",
+            "--release",
+            String(RELEASE),
+            "-Xlint:all",
+            "-d",
+            join(dir, "classes"),
+            ...files.map((f) => f.path),
+          ],
+          { cwd: dir, encoding: "utf8", stdio: "pipe" },
+        );
+      } catch (error) {
+        const { stdout, stderr } = error as {
+          stdout?: string;
+          stderr?: string;
+        };
+        output = `${stdout ?? ""}${stderr ?? ""}`.trim();
+      }
+
+      expect(output).toBe("");
+    },
+    120_000,
+  );
+});

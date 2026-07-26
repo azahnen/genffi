@@ -6,6 +6,11 @@ C, Java or Node binding that calls the generated shared library.
 Get this wrong and you leak on every call, or free something Go still owns. Nothing in
 the generated headers says which, so this is the contract.
 
+> **For Java, genffi now writes that binding for you.** Configure
+> [`java.api`](configuration.md#javaapi--the-ffm-binding) and none of the rules below are
+> yours to apply — see [the Java binding](java-binding.md). Read on if you are binding
+> from C, from Node, or from Java by hand.
+
 ---
 
 ## The rule
@@ -25,15 +30,16 @@ soon as the call returns.
 
 ## What to call, by shape
 
-| You received                         | Free it with                                                                                                 |
-| ------------------------------------ | ------------------------------------------------------------------------------------------------------------ |
-| `*C.char` from a `string` return     | `FreeString(p)`                                                                                              |
-| `*C.char` from a `Uint8Array` return | `FreeBytes(p)`                                                                                               |
-| a struct — `C.StoreCfg`, …           | the generated `Free<Struct>(&value)`                                                                         |
-| an array inside a struct             | the owning struct's `Free<Struct>`, which frees the elements and then the array                              |
-| an array _returned_ — any element    | free each element, then `free()` the array itself — see below                                                |
-| `bool`, `number`, `bigint`, an enum  | nothing — they are values, not pointers                                                                      |
-| an `int64` handle                    | nothing to free; call the interface's [closer](api-contract.md#the-closer) when you are done with the object |
+| You received                            | Free it with                                                                                                 |
+| --------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
+| `*C.char` from a `string` return        | `FreeString(p)`                                                                                              |
+| `*C.char` from a `Uint8Array` return    | `FreeBytes(p)`                                                                                               |
+| the backing storage of a returned array | `FreeArray(p)`, after its elements — see below                                                               |
+| a struct — `C.StoreCfg`, …              | the generated `Free<Struct>(&value)`                                                                         |
+| an array inside a struct                | the owning struct's `Free<Struct>`, which frees the elements and then the array                              |
+| an array _returned_ — any element       | free each element, then `free()` the array itself — see below                                                |
+| `bool`, `number`, `bigint`, an enum     | nothing — they are values, not pointers                                                                      |
+| an `int64` handle                       | nothing to free; call the interface's [closer](api-contract.md#the-closer) when you are done with the object |
 
 `Free*(NULL)` is a no-op, per C's `free`.
 
@@ -53,6 +59,7 @@ func FreeStoreCfg(fromC *C.StoreCfg) {
 ```
 
 > `Enforced by:` `src/go/cgo.ts` (`freeUtil`, `structFreer`, `freeValue`) ·
+> `src/java/api.ts` (`releaseReturn`), `src/__tests__/ffm-build.test.ts` ·
 > [`examples/gen-fold/…/clib.go`](../examples/gen-fold/example/internal/clib/main/clib.go)
 
 ### A returned array
@@ -66,10 +73,15 @@ backing storage plus one allocation per element:
 size_t len = 0;
 char** names = Registry_Names(&len);
 for (size_t i = 0; i < len; i++) {
-  FreeString(names[i]);   // a struct element: Free<Struct>(&items[i])
+  FreeString(names[i]);       // a struct element: Free<Struct>(&items[i])
 }
-free(names);              // the backing array, one malloc
+FreeArray((char*) names);     // the backing array, one malloc
 ```
+
+`FreeArray` is `C.free` like the other two, and takes `char*` only because every pointer
+converts to one. It exists under its own name because a returned array has no
+`Free<Struct>` to hang this off, and reaching for `FreeString` on a `char**` reads like a
+mistake even when it is not.
 
 Elements that are values rather than pointers — `double`, `long long`, `short`, an
 enum — own nothing, so only the `free(array)` applies.

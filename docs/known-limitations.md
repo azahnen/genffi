@@ -97,6 +97,35 @@ _internal #18_
 
 ---
 
+## The Java binding
+
+### It needs Java 22, and native access
+
+`java.api` emits `java.lang.foreign` code, which left preview in **Java 22**. The
+`GenModel` records are unaffected and still compile on 17. The consuming JVM also needs
+`--enable-native-access` for whatever loads the binding — a warning today, an error in a
+future release.
+
+### 64-bit only
+
+Pointers and `size_t` are taken to be eight bytes when computing struct layouts. `size_t`
+is read from the platform's own ABI description and cast, so a 32-bit target throws
+`ClassCastException` while `Ffi` initializes rather than reading fields at wrong offsets.
+
+### A C enum is assumed to be `int`
+
+True for GCC, Clang and MSVC without `-fshort-enums`, and genffi never emits an
+enumerator large enough to widen one. It is the single layout fact not taken from the
+platform.
+
+### One arena per call
+
+Each wrapper method opens an `Arena.ofConfined()` for its arguments and closes it on
+return. Correct, and an allocation per call — measurable in a hot loop, not yet
+optimized.
+
+---
+
 ## Ownership and lifetime
 
 ### Handle slots are never reused
@@ -114,19 +143,23 @@ that opens and closes many handles grows a slice of nils.
 It currently emits a copy of the Go CGo wrapper rather than real Node bindings. Do not
 use it.
 
-### The generated code is compiled, but not run
+### Most of the generated code is compiled, and one path of it is run
 
-`src/__tests__/go-build.test.ts` and `src/__tests__/java-compile.test.ts` generate into
-a temporary directory and hand the result to `go build` and `javac`. Both skip when the
-toolchain is missing, so `npm test` works without either; CI installs both and sets
+`go-build.test.ts`, `java-compile.test.ts` and `ffm-compile.test.ts` generate into a
+temporary directory and hand the result to `go build` and `javac`. They skip when the
+toolchain is missing, so `npm test` works without one; CI installs them and sets
 `GENFFI_REQUIRE_COMPILERS=1`, which turns the skip into a failure.
 
 ```bash
-node --run test:compilers   # JAVA_HOME, or a javac 17+ on PATH
+node --run test:compilers   # JAVA_HOME, or a javac on PATH; go; make; cc
 ```
 
-What they do **not** do is exercise the library from C. Two narrow runtime checks exist
-— the slice helpers are round-tripped in Go, and the Java `@default`s are asserted after
-construction — but nothing loads the built shared library and calls an export, so the
-handle table, the out-parameters and the free functions are verified by reading, not by
-running.
+`ffm-build.test.ts` goes further and is the only test that **runs** the boundary: it
+links the CGo wrapper into a real shared library through the emitted `Makefile`, compiles
+the Java binding against it, and executes a program that round-trips every supported
+shape. `clayout.test.ts` separately checks every generated struct layout against `cc`'s
+own `sizeof`, `_Alignof` and `offsetof`.
+
+What is still verified by reading rather than running: the **C** and **Node** sides. There
+is no test that calls an export from C, and the JS target does not exist. The Go handle
+table, out-parameters and free functions are exercised, but only through the Java binding.

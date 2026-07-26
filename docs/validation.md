@@ -52,17 +52,18 @@ all four at once.
 
 ## Configuration
 
-| Code     | Meaning                                                                                                                                          |
-| -------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `CFG001` | `source` is missing or empty.                                                                                                                    |
-| `CFG002` | `source` is not a `.ts` file.                                                                                                                    |
-| `CFG003` | `source` does not exist. Paths resolve against the current working directory, which the message reports.                                         |
-| `CFG004` | No target configured — at least one of `schema`, `ts`, `java`, `go`.                                                                             |
-| `CFG005` | A configured target has no `basePath`.                                                                                                           |
-| `CFG006` | `java` has no `pkg`.                                                                                                                             |
-| `CFG007` | `go` has no `module`.                                                                                                                            |
-| `CFG008` | `go.cgo` or `go.impl` without `go.api`. Both are only read when `api` is set, so today this configuration silently generates nothing for either. |
-| `CFG009` | `ts` without `schema`. The generated validators import the emitted `schema.json` at runtime, and nothing else writes it.                         |
+| Code     | Meaning                                                                                                                                                |
+| -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `CFG001` | `source` is missing or empty.                                                                                                                          |
+| `CFG002` | `source` is not a `.ts` file.                                                                                                                          |
+| `CFG003` | `source` does not exist. Paths resolve against the current working directory, which the message reports.                                               |
+| `CFG004` | No target configured — at least one of `schema`, `ts`, `java`, `go`.                                                                                   |
+| `CFG005` | A configured target has no `basePath`.                                                                                                                 |
+| `CFG006` | `java` has no `pkg`.                                                                                                                                   |
+| `CFG007` | `go` has no `module`.                                                                                                                                  |
+| `CFG008` | `go.cgo` or `go.impl` without `go.api`. Both are only read when `api` is set, so today this configuration silently generates nothing for either.       |
+| `CFG009` | `ts` without `schema`. The generated validators import the emitted `schema.json` at runtime, and nothing else writes it.                               |
+| `CFG010` | `java.api.pkg` set equal to `java.pkg`. A `GenModel` and a `GenApi` type of the same name would write the same file, the second overwriting the first. |
 
 `go.pkg: ""` is **valid** — it means "no package prefix" and is what the real
 downstream consumer uses. It is never reported.
@@ -82,7 +83,7 @@ on.
 
 | Code      | Meaning                                                                                                                                                                 | See                                                                                               |
 | --------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------- |
-| `API001`  | No `GenApi` interfaces, but `go.api` is configured.                                                                                                                     | [contract §1](api-contract.md#1-recognition)                                                      |
+| `API001`  | No `GenApi` interfaces, but `go.api` or `java.api` is configured.                                                                                                       | [contract §1](api-contract.md#1-recognition)                                                      |
 | `API002`  | A type that is a fragment of a signature genffi could not parse, or a parameter with no type at all. Means the _signature_ is unsupported, not the type.                | [§2](api-contract.md#2-method-signatures)                                                         |
 | `API003`  | A generic type.                                                                                                                                                         | [§3](api-contract.md#3-types)                                                                     |
 | `API004`  | A capitalized type that resolves to nothing declared in `GenApi`.                                                                                                       | [§3](api-contract.md#custom-types)                                                                |
@@ -99,6 +100,7 @@ on.
 | `FOLD002` | A `@fold` interface no method returns.                                                                                                                                  | [§5](api-contract.md#5-fold-rules)                                                                |
 | `FOLD003` | A `@fold` interface declared above the interface that produces it.                                                                                                      | [§5 R1](api-contract.md#r1--a-fold-must-be-declared-after-the-interface-that-produces-it-fold003) |
 | `FOLD004` | A parameter name repeated along a fold chain.                                                                                                                           | [§5 R2](api-contract.md#r2--parameter-names-must-be-unique-along-a-chain-fold004)                 |
+| `JAVA001` | A name that is legal TypeScript and reserved in Java, so the generated binding would not compile. Only reported when `java.api` is configured.                          | [Java binding](java-binding.md)                                                                   |
 
 ## `GenModel`
 

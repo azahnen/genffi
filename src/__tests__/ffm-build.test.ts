@@ -1,0 +1,436 @@
+import { execFileSync } from "node:child_process";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { afterAll, expect, it } from "vitest";
+import { generateApi } from "../common/api.ts";
+import type { File } from "../common/io.ts";
+import { generateCgoWrapper, generateGoApi } from "../go/index.ts";
+import { generateJavaApi } from "../java/api.ts";
+
+/**
+ * The one test that **runs** the boundary.
+ *
+ * Everything else in the repository compares strings or type-checks: `go-build` proves the
+ * wrapper compiles, `ffm-compile` proves the binding compiles, and neither can see a
+ * struct field read at the wrong offset, an enum ordinal off by one, a payload truncated
+ * at its first NUL, or a fold chain replayed with the parameters in the wrong order. Those
+ * are exactly the mistakes a generated FFI makes, and they only ever show up as a wrong
+ * value at runtime.
+ *
+ * So: generate both sides, build the CGo wrapper into a real shared library *through the
+ * emitted Makefile*, compile the Java against it, and run it.
+ *
+ * `docs/known-limitations.md` used to say nothing here loaded the built library and called
+ * an export. This is what changed that.
+ */
+const MODULE = "github.com/example/ffm";
+const PKG = "example";
+const LIB = "ffmtest";
+const JPKG = "com.example.api";
+const RELEASE = 22;
+
+const SOURCE = "src/__tests__/ffm.fixtures.ts";
+
+const tool = (command: string, args: string[]) => {
+  try {
+    return execFileSync(command, args, {
+      encoding: "utf8",
+      stdio: "pipe",
+    }).trim();
+  } catch {
+    return undefined;
+  }
+};
+
+const go = tool("go", ["version"]);
+const make = tool("make", ["--version"])?.split("\n")[0];
+
+const jdk = (() => {
+  const home = process.env.JAVA_HOME;
+  const javac = home ? join(home, "bin", "javac") : "javac";
+
+  if (home && !existsSync(javac)) {
+    return undefined;
+  }
+
+  const version = tool(javac, ["-version"]);
+
+  if (!version) {
+    return undefined;
+  }
+
+  return Number(version.replace(/^javac /, "").split(".")[0]) >= RELEASE
+    ? { javac, java: home ? join(home, "bin", "java") : "java", version }
+    : undefined;
+})();
+
+// Shared with go-build.test.ts on purpose: a cold cgo build is slow, and c-shared is
+// slower still.
+const cache = process.env.GOCACHE ?? join(tmpdir(), "genffi-go-cache");
+
+const root = mkdtempSync(join(tmpdir(), "genffi-ffm-run-"));
+
+afterAll(() => {
+  rmSync(root, { recursive: true, force: true });
+});
+
+const write = (dir: string, files: File[]) => {
+  for (const { path, content } of files) {
+    const full = join(dir, path);
+    mkdirSync(dirname(full), { recursive: true });
+    writeFileSync(full, content);
+  }
+};
+
+/**
+ * The one file a consumer writes by hand — `InitLibrary` asks `clib.NewInit()` for every
+ * singleton. Same shape as `go-build.test.ts`'s.
+ */
+const init = `package clib
+
+import (
+	api "${MODULE}/${PKG}/api"
+	impl "${MODULE}/${PKG}/impl"
+)
+
+type initStub struct{}
+
+func (initStub) Factory() api.Factory { return impl.NewFactory() }
+
+func NewInit() initStub { return initStub{} }
+`;
+
+/**
+ * A real implementation, not the generated stubs — those panic, and a round trip needs
+ * something on the other end that actually computes. Every method is deliberately *not*
+ * an identity, so a value that never reached Go and came back unchanged still fails.
+ */
+const impl = `package impl
+
+import (
+	"errors"
+	"fmt"
+
+	api "${MODULE}/${PKG}/api"
+)
+
+type factory struct{}
+
+func NewFactory() api.Factory { return factory{} }
+
+func (factory) Open(bundle api.Bundle) api.Session { return &session{bundle: bundle} }
+
+func (factory) Close(s api.Session) {}
+
+func (factory) Echo(value string) string { return "echo:" + value }
+
+func (factory) Scale(value float64) float64 { return value * 2 }
+
+func (factory) Widen(value int32) int64 { return int64(value) * 1000 }
+
+func (factory) Flip(value bool) bool { return !value }
+
+func (factory) Encode(value api.Encoding) api.Encoding {
+	if value == api.EncodingRAW {
+		return api.EncodingGZIP
+	}
+	return api.EncodingRAW
+}
+
+func (factory) RoundTrip(blob []byte) []byte {
+	out := make([]byte, len(blob))
+	for i, b := range blob {
+		out[i] = b ^ 0xff
+	}
+	return out
+}
+
+func (factory) Names(of api.Bundle) []string {
+	names := make([]string, 0, len(of.Items))
+	for _, it := range of.Items {
+		names = append(names, it.Name)
+	}
+	return names
+}
+
+func (factory) Pick(of api.Bundle) []api.Item { return of.Items }
+
+func (factory) Total(values []int32) int64 {
+	var sum int64
+	for _, v := range values {
+		sum += int64(v)
+	}
+	return sum
+}
+
+type session struct{ bundle api.Bundle }
+
+func (s *session) Bundle() api.Bundle { return s.bundle }
+
+func (s *session) Head() api.Item { return s.bundle.Head }
+
+func (s *session) Reader(prefix string) api.Reader { return reader{s: s, prefix: prefix} }
+
+type reader struct {
+	s      *session
+	prefix string
+}
+
+func (r reader) Lookup(key string) (string, bool) {
+	for _, it := range r.s.bundle.Items {
+		if it.Name == r.prefix+key {
+			return it.Name, true
+		}
+	}
+	return "", false
+}
+
+func (r reader) Require(key string) (string, error) {
+	if v, ok := r.Lookup(key); ok {
+		return v, nil
+	}
+	return "", errors.New("no such key: " + r.prefix + key)
+}
+
+func (r reader) Entry(key string) api.Entry { return entry{r: r, key: key} }
+
+type entry struct {
+	r   reader
+	key string
+}
+
+func (e entry) Size() (int64, bool) {
+	if v, ok := e.r.Lookup(e.key); ok {
+		return int64(len(v)), true
+	}
+	return 0, false
+}
+
+// The NUL in the middle is the point: a caller that reached for strlen sees 5 bytes here
+// instead of 11.
+func (e entry) Load() ([]byte, error) {
+	if v, ok := e.r.Lookup(e.key); ok {
+		return []byte(v + "\\x00" + v), nil
+	}
+	return nil, fmt.Errorf("nothing at %s%s", e.r.prefix, e.key)
+}
+`;
+
+const main = `package ${JPKG};
+
+import java.util.Arrays;
+import java.util.Optional;
+import java.util.OptionalLong;
+
+public final class Main {
+
+  private static int checks;
+
+  public static void main(String[] args) {
+    Item head = new Item("head", 7, 1.5d, 9000000000L, true, Encoding.GZIP);
+    Item alpha = new Item("alpha", 1, 0.5d, 1L, false, Encoding.RAW);
+    Item beta = new Item("beta", 2, 0.25d, 2L, true, Encoding.GZIP);
+
+    // NUL in the middle and at the end: neither may truncate the payload.
+    byte[] payload = new byte[] {1, 0, 2, 0, 3, 0};
+    Bundle bundle = new Bundle("bundle", head, new Item[] {alpha, beta}, payload);
+
+    //=== scalars, one per width ===
+    eq(Factory.echo("hi"), "echo:hi", "string");
+    eq(Factory.scale(2.5d), 5.0d, "number -> double");
+    eq(Factory.widen(3), 3000L, "int -> bigint");
+    eq(Factory.flip(true), false, "boolean -> short");
+    eq(Factory.encode(Encoding.RAW), Encoding.GZIP, "enum ordinal");
+    eq(Factory.encode(Encoding.GZIP), Encoding.RAW, "enum ordinal, other way");
+
+    //=== bytes, NUL included ===
+    byte[] flipped = Factory.roundTrip(payload);
+    eq(flipped.length, payload.length, "byte[] length survives NUL");
+    for (int i = 0; i < payload.length; i++) {
+      eq(flipped[i], (byte) (payload[i] ^ 0xff), "byte " + i);
+    }
+    eq(Factory.roundTrip(new byte[0]).length, 0, "empty byte[]");
+
+    //=== arrays, both directions ===
+    eq(Arrays.toString(Factory.names(bundle)), "[alpha, beta]", "String[] return");
+    Item[] picked = Factory.pick(bundle);
+    eq(picked.length, 2, "Item[] length");
+    eq(picked[0], alpha, "Item[] element");
+    eq(picked[1], beta, "Item[] element, second stride");
+    eq(Factory.total(new int[] {1, 2, 3}), 6L, "int[] argument");
+    eq(Factory.total(new int[0]), 0L, "empty int[] argument");
+
+    try (Session session = Factory.open(bundle)) {
+      //=== structs by value: nested, arrays and payloads through one round trip ===
+      Bundle back = session.bundle();
+      eq(back.label(), "bundle", "struct string field");
+      eq(back.head(), head, "nested struct by value");
+      eq(back.items().length, 2, "struct array field");
+      eq(back.items()[1], beta, "struct array field, second element");
+      eq(Arrays.toString(back.payload()), Arrays.toString(payload), "struct byte payload");
+      eq(session.head(), head, "struct returned by value");
+
+      //=== the fold chain ===
+      Reader reader = session.reader("al");
+      eq(reader.lookup("pha"), Optional.of("alpha"), "@optional, present");
+      eq(reader.lookup("ien"), Optional.empty(), "@optional, absent");
+      eq(reader.require("pha"), "alpha", "@throws, success");
+      throwsFfi(() -> reader.require("ien"), "no such key: alien", "@throws, failure");
+
+      //=== two levels deep ===
+      Entry entry = reader.entry("pha");
+      eq(entry.size(), OptionalLong.of(5L), "folded @optional, present");
+      eq(reader.entry("so").size(), OptionalLong.empty(), "folded @optional, absent");
+      eq(entry.load().length, 11, "folded @throws returns bytes containing NUL");
+      eq(entry.load()[5], (byte) 0, "the NUL really is in the middle");
+      throwsFfi(() -> reader.entry("so").load(), "nothing at also", "folded @throws, failure");
+    }
+
+    //=== handle lifecycle ===
+    Session closed = Factory.open(bundle);
+    closed.close();
+    closed.close();
+
+    try {
+      closed.head();
+      throw new AssertionError("a closed handle was used");
+    } catch (IllegalStateException expected) {
+      checks++;
+    }
+
+    System.out.println(checks + " checks passed");
+  }
+
+  private static void eq(Object actual, Object expected, String what) {
+    if (actual == null ? expected != null : !actual.equals(expected)) {
+      throw new AssertionError(what + ": got " + show(actual) + ", want " + show(expected));
+    }
+    checks++;
+  }
+
+  private static String show(Object value) {
+    return value instanceof byte[] b ? Arrays.toString(b) : String.valueOf(value);
+  }
+
+  private static void throwsFfi(Runnable body, String message, String what) {
+    try {
+      body.run();
+    } catch (FfiException e) {
+      eq(e.getMessage(), message, what);
+      return;
+    }
+    throw new AssertionError(what + ": no FfiException");
+  }
+}
+`;
+
+const run = (
+  command: string,
+  args: string[],
+  cwd: string,
+  env: NodeJS.ProcessEnv = {},
+) => {
+  try {
+    return {
+      ok: true,
+      output: execFileSync(command, args, {
+        cwd,
+        encoding: "utf8",
+        stdio: "pipe",
+        env: { ...process.env, GOCACHE: cache, ...env },
+      }),
+    };
+  } catch (error) {
+    const { stdout, stderr } = error as { stdout?: string; stderr?: string };
+
+    return { ok: false, output: `${stdout ?? ""}${stderr ?? ""}`.trim() };
+  }
+};
+
+const required = process.env.GENFFI_REQUIRE_COMPILERS === "1";
+
+it.runIf(required)("should find go, make and a JDK 22+", () => {
+  expect(
+    go,
+    "GENFFI_REQUIRE_COMPILERS is set but `go` is not on PATH",
+  ).toBeDefined();
+  expect(
+    make,
+    "GENFFI_REQUIRE_COMPILERS is set but `make` is not on PATH",
+  ).toBeDefined();
+  expect(
+    jdk,
+    `GENFFI_REQUIRE_COMPILERS is set but no javac ${RELEASE}+ was found via JAVA_HOME or PATH`,
+  ).toBeDefined();
+});
+
+it.skipIf(!go || !make || !jdk)(
+  "should round-trip every supported shape through the built shared library",
+  () => {
+    const api = generateApi(SOURCE);
+    const clib = `${PKG}/internal/clib`;
+
+    write(root, [
+      ...generateGoApi("api", api, `${PKG}/api`, [], {}).files,
+      ...generateCgoWrapper("cgo", api, clib, `${PKG}/api`, MODULE, [], {}, LIB)
+        .files,
+      ...generateJavaApi("java", api, JPKG, LIB).files,
+      { path: "go.mod", content: `module ${MODULE}\n\ngo 1.24\n` },
+      { path: `${clib}/init.go`, content: init },
+      { path: `${PKG}/impl/impl.go`, content: impl },
+      { path: `${JPKG.replaceAll(".", "/")}/Main.java`, content: main },
+    ]);
+
+    // Through the generated Makefile, so the emitted build glue is under test too — and
+    // so that the library's name is whatever `System.loadLibrary` will go looking for.
+    const built = run(
+      "make",
+      ["shared", `OUT=${root}`],
+      join(root, clib, "main"),
+    );
+    expect(built.output, "make shared").toContain("");
+    expect(built.ok, `make shared:\n${built.output}`).toBe(true);
+
+    const sources = [
+      ...generateJavaApi("java", api, JPKG, LIB).files.map((f) => f.path),
+      `${JPKG.replaceAll(".", "/")}/Main.java`,
+    ];
+
+    const compiled = run(
+      (jdk as { javac: string }).javac,
+      [
+        "-J-Duser.language=en",
+        "--release",
+        String(RELEASE),
+        "-d",
+        "classes",
+        ...sources,
+      ],
+      root,
+    );
+    expect(compiled.ok, `javac:\n${compiled.output}`).toBe(true);
+
+    const ran = run(
+      (jdk as { java: string }).java,
+      [
+        "--enable-native-access=ALL-UNNAMED",
+        `-Djava.library.path=${root}`,
+        "-cp",
+        "classes",
+        `${JPKG}.Main`,
+      ],
+      root,
+    );
+
+    expect(ran.ok, `java:\n${ran.output}`).toBe(true);
+    expect(ran.output).toMatch(/\d+ checks passed/);
+  },
+  300_000,
+);

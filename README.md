@@ -34,10 +34,10 @@ visible in the syntax:
 `generate(cfg)` runs **two independent extraction passes** over your source `.ts`
 file, because behavior and data are described differently:
 
-| Pass      | Source construct                | Mechanism                | Drives                                     |
-| --------- | ------------------------------- | ------------------------ | ------------------------------------------ |
-| **Model** | `GenModel.*` types/enums/consts | `typescript-json-schema` | JSON Schema, Java, Go model, TS validators |
-| **API**   | `GenApi.*` interfaces           | TS compiler AST walk     | Go api, CGo wrapper, Go stubs              |
+| Pass      | Source construct                | Mechanism                | Drives                                      |
+| --------- | ------------------------------- | ------------------------ | ------------------------------------------- |
+| **Model** | `GenModel.*` types/enums/consts | `typescript-json-schema` | JSON Schema, Java, Go model, TS validators  |
+| **API**   | `GenApi.*` interfaces           | TS compiler AST walk     | Go api, CGo wrapper, Go stubs, Java binding |
 
 Everything you want generated must live under one of two namespaces:
 
@@ -164,11 +164,13 @@ rendered per target (e.g. a Java `Identifiers` interface, Go `const` blocks).
 | Target             | Output                                                                                     | Maturity                                                        |
 | ------------------ | ------------------------------------------------------------------------------------------ | --------------------------------------------------------------- |
 | **JSON Schema**    | `schema.json`                                                                              | ✅ Stable — backbone of the model pipeline                      |
-| **Java**           | Records, interfaces (Jackson `@JsonSubTypes` polymorphism), `Identifiers`                  | ✅ Most complete data target                                    |
+| **Java model**     | Records, interfaces (Jackson `@JsonSubTypes` polymorphism), `Identifiers`                  | ✅ Most complete data target                                    |
+| **Java binding**   | An FFM (Panama) caller for the shared library: records, enums, handles, folds, `Ffi`       | ✅ Compiled and run end to end; needs Java 22+                  |
 | **Go model**       | Structs, interfaces, constructors w/ defaults, consts, enums                               | ✅ Stable                                                       |
 | **Go api**         | Go `interface` definitions for the API                                                     | ✅ Stable                                                       |
 | **Go CGo wrapper** | `package main` with `//export`ed C-ABI functions, C typedefs, handle tables, `InitLibrary` | ✅ The centerpiece                                              |
 | **Go stubs**       | Impl skeletons (`panic("not implemented yet")`) to fill in                                 | ✅ Stable                                                       |
+| **Shared library** | A `Makefile` next to the wrapper that links it with `-buildmode=c-shared`                  | ✅ Stable                                                       |
 | **TS validators**  | Ajv-based `validate.ts`                                                                    | ⚠️ Works, but assumes a `Command` namespace + fixed import path |
 | **JS / N-API**     | _Currently a copy of the Go CGo wrapper_                                                   | ❌ Incomplete — not real Node bindings yet                      |
 

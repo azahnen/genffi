@@ -22,7 +22,7 @@ const cfg = (dir: string, source = "examples/model.ts"): Cfg => ({
   source,
   schema: { basePath: `${out}/${dir}/schema` },
   ts: { basePath: `${out}/${dir}/ts` },
-  java: { basePath: `${out}/${dir}/java`, pkg: "com.example.model" },
+  java: { basePath: `${out}/${dir}/java`, pkg: "com.example.model", api: {} },
   go: {
     basePath: `${out}/${dir}/go`,
     pkg: "example",
@@ -52,6 +52,7 @@ describe("generate", () => {
     expect(tree("all")).toEqual([
       "all/go/example/api/gen.go",
       "all/go/example/impl/gen.go",
+      "all/go/example/internal/clib/main/Makefile",
       "all/go/example/internal/clib/main/clib.go",
       "all/go/example/model/consts.go",
       "all/go/example/model/daemonconfig.go",
@@ -61,6 +62,19 @@ describe("generate", () => {
       "all/java/com/example/model/DaemonConfig.java",
       "all/java/com/example/model/Identifiers.java",
       "all/java/com/example/model/StoreConfig.java",
+      // `java.api` defaults to a package of its own, so a `GenModel` and a `GenApi` type
+      // of the same name cannot silently overwrite each other (CFG010).
+      "all/java/com/example/model/api/BlobReader.java",
+      "all/java/com/example/model/api/CommandHandler.java",
+      "all/java/com/example/model/api/ContentType.java",
+      "all/java/com/example/model/api/Ffi.java",
+      "all/java/com/example/model/api/FfiException.java",
+      "all/java/com/example/model/api/SourceType.java",
+      "all/java/com/example/model/api/Store.java",
+      "all/java/com/example/model/api/StoreCfg.java",
+      "all/java/com/example/model/api/StoreSource.java",
+      "all/java/com/example/model/api/StoreStatus.java",
+      "all/java/com/example/model/api/Stores.java",
       "all/schema/schema.json",
       "all/ts/validate.ts",
     ]);

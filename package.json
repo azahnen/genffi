@@ -35,7 +35,7 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "test:coverage": "vitest run --coverage",
-    "test:compilers": "vitest run src/__tests__/go-build.test.ts src/__tests__/java-compile.test.ts",
+    "test:compilers": "vitest run src/__tests__/go-build.test.ts src/__tests__/java-compile.test.ts src/__tests__/ffm-compile.test.ts src/__tests__/ffm-build.test.ts src/common/__tests__/clayout.test.ts",
     "snap": "vitest run --update",
     "spell:check": "cspell \"{README.md,CODE_OF_CONDUCT.md,CONTRIBUTING.md,docs/**/*.md,.github/*.md,src/**/*.ts,examples/*.ts,scripts/*.ts}\"",
     "cz": "cz",

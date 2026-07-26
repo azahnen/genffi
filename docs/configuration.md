@@ -37,7 +37,7 @@ const { diagnostics } = generate({
 | `verbose` | `boolean?` | Print a per-file `UPDATED` / `NO CHANGES` line under each target's label.                                                                                                                                                                                    |
 | `schema`  | `GenCfg?`  | JSON Schema.                                                                                                                                                                                                                                                 |
 | `ts`      | `GenCfg?`  | Ajv validators.                                                                                                                                                                                                                                              |
-| `java`    | `JavaCfg?` | Records, interfaces, `Identifiers`.                                                                                                                                                                                                                          |
+| `java`    | `JavaCfg?` | Records, interfaces, `Identifiers` — and, with `java.api`, the FFM binding.                                                                                                                                                                                  |
 | `go`      | `GoCfg?`   | See below.                                                                                                                                                                                                                                                   |
 
 `generate()` returns `{ diagnostics }`. Every target is `GenCfg = { basePath, label? }`
@@ -65,7 +65,7 @@ no boolean switches, and an empty object is not "off".
 | `label`        | `string?`                | Display name for `verbose`.                                                                                                      |
 | `model`        | `GoPkgCfg?`              | Structs, constructors, consts, enums. From `GenModel`. Default pkg `model`.                                                      |
 | `api`          | `GoPkgCfg?`              | Go interface definitions. From `GenApi`. Default pkg `api`.                                                                      |
-| `cgo`          | `GoPkgCfg?`              | The `//export`ed C-ABI wrapper. Default pkg `internal/clib`.                                                                     |
+| `cgo`          | `GoCgoCfg?`              | The `//export`ed C-ABI wrapper, plus the `Makefile` that links it. Default pkg `internal/clib`.                                  |
 | `impl`         | `GoPkgCfg?`              | Implementation stubs that `panic("not implemented yet")`. Default pkg `impl`.                                                    |
 
 ### `cgo` and `impl` require `api` **(CFG008)**
@@ -75,6 +75,18 @@ package. Configure either without `api` and **nothing is emitted for either** �
 error, no files.
 
 `model` is independent of all three.
+
+### `cgo.lib` — the shared library's name
+
+`GoCgoCfg` is `GoPkgCfg` plus one field:
+
+| Field | Type      | Notes                                                                                                                                                         |
+| ----- | --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `lib` | `string?` | Library name without the platform's `lib` prefix or extension. Defaults to the last segment of `module`, so `github.com/example/blobstore` gives `blobstore`. |
+
+It is what the emitted `<cgo.pkg>/main/Makefile` builds and what a foreign caller passes
+to `System.loadLibrary` or `dlopen` — and [`java.api`](#java) picks it up by default, so
+the two sides cannot drift apart. See [the Java binding](java-binding.md#building-the-library).
 
 ### Path composition
 
@@ -112,8 +124,28 @@ gen/go/example/impl/gen.go
 | `classSuffixes`     | `string[]?`        | Namespaces whose name is appended to each class, so `Command.Open` becomes `OpenCommand`. |
 | `additionalClasses` | `ClassGenerators?` | Extra generators appended to the output.                                                  |
 | `hooks`             | `Hooks?`           | `onNamespace` / `onClass` for project-specific extension.                                 |
+| `api`               | `JavaApiCfg?`      | The `GenApi`-driven FFM binding. From `GenApi`, unlike everything above it.               |
 
 Output goes to `<basePath>/<pkg as directories>/<Type>.java`.
+
+### `java.api` — the FFM binding
+
+Everything else under `java` comes from `GenModel`. This one comes from `GenApi`, and is
+the consumer side of the same boundary the CGo wrapper exports. It needs **Java 22 or
+later**; the records above still compile on 17.
+
+| Field | Type      | Notes                                                                                              |
+| ----- | --------- | -------------------------------------------------------------------------------------------------- |
+| `pkg` | `string?` | Defaults to `<java.pkg>.api`. Setting it equal to `java.pkg` is reported **(CFG010)** — see below. |
+| `lib` | `string?` | Defaults to [`go.cgo.lib`](#go), then to the last segment of `go.module`, then to `genffi`.        |
+
+The two halves default to **different packages** because the namespaces are independent:
+nothing stops `GenModel` and `GenApi` from each declaring a `Status`, and both would write
+`<pkg>/Status.java`, the second silently overwriting the first. Point them at one package
+only if you know the names cannot collide.
+
+See [the Java binding](java-binding.md) for what is emitted and what it requires at
+runtime.
 
 ---
 

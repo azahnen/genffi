@@ -80,7 +80,41 @@ describe("generateCgoWrapper", () => {
     );
 
     expect(result.name).toEqual("TestName");
-    expect(result.files.length).toEqual(1);
+    expect(result.files.map((f) => f.path)).toEqual([
+      "testPkg/main/clib.go",
+      // The wrapper is only source until something links it; the Makefile is the one
+      // command that turns it into the shared library a foreign caller loads.
+      "testPkg/main/Makefile",
+    ]);
+  });
+
+  it("should name the library after the module when none is configured", () => {
+    const files = generateCgoWrapper(
+      "TestName",
+      mockApi,
+      "testPkg",
+      "testPkgApi",
+      "github.com/example/blobstore",
+      [],
+      {},
+    ).files;
+
+    expect(files[1].content).toContain("LIB ?= blobstore");
+  });
+
+  it("should use the configured library name", () => {
+    const files = generateCgoWrapper(
+      "TestName",
+      mockApi,
+      "testPkg",
+      "testPkgApi",
+      "github.com/example/blobstore",
+      [],
+      {},
+      "custom",
+    ).files;
+
+    expect(files[1].content).toContain("LIB ?= custom");
   });
 });
 

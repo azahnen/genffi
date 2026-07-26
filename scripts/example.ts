@@ -22,11 +22,13 @@ generate({
     label: "Example TS validators",
   },
 
-  // Java records + interfaces (from GenModel)
+  // Java records + interfaces (from GenModel), and the FFM binding (from GenApi)
   java: {
     basePath: "./examples/gen/java",
     pkg: "com.example.model",
     classSuffixes: [],
+    // Lands in com.example.model.api, and loads the library `go.cgo.lib` names.
+    api: {},
   },
 
   // Go: model (from GenModel) + api/cgo/impl (from GenApi)
@@ -37,7 +39,7 @@ generate({
     filePrefixes: {},
     model: { pkg: "model" },
     api: { pkg: "api" },
-    cgo: { pkg: "internal/clib" },
+    cgo: { pkg: "internal/clib", lib: "blobstore" },
     impl: { pkg: "impl" },
   },
 });

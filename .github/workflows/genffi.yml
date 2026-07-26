@@ -60,13 +60,14 @@ jobs:
       - name: ⚡ Tests
         run: node --run test:coverage
 
-  # The generated code is fed to a real compiler. Its own job rather than a step in the
-  # Node matrix above: the result does not depend on the Node version, and the toolchains
-  # would be installed three times for the same answer. GENFFI_REQUIRE_COMPILERS turns the
-  # tests' "no toolchain, skip" fallback into a failure, so a broken setup step cannot
-  # leave this check silently green.
+  # The generated code is fed to a real compiler, and the FFM binding is then *run*
+  # against a real shared library. Its own job rather than a step in the Node matrix
+  # above: the result does not depend on the Node version, and the toolchains would be
+  # installed three times for the same answer. GENFFI_REQUIRE_COMPILERS turns the tests'
+  # "no toolchain, skip" fallback into a failure, so a broken setup step cannot leave this
+  # check silently green.
   codegen:
-    name: 🧱 Generated code compiles
+    name: 🧱 Generated code compiles and runs
     runs-on: ubuntu-latest
     env:
       GENFFI_REQUIRE_COMPILERS: "1"
@@ -79,12 +80,14 @@ jobs:
       - uses: actions/setup-go@v6
         with:
           go-version: stable
+      # 22+, not 21: java.lang.foreign left preview in 22 and the binding target needs it.
+      # The GenModel records still compile on 17.
       - uses: actions/setup-java@v5
         with:
           distribution: temurin
-          java-version: "21"
+          java-version: "25"
       - run: npm ci
-      - name: 🧱 Compile the generated Go and Java
+      - name: 🧱 Compile the generated Go and Java, and run the FFM binding
         run: node --run test:compilers
 
   build-and-release:

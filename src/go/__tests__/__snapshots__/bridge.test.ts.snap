@@ -193,6 +193,20 @@ func FreeBytes(bytes *C.char) {
 	C.free(unsafe.Pointer(bytes))
 }
 
+// FreeArray releases the backing storage of a *returned* array — the single C.malloc
+// CMapSlice made for it. The elements are not touched: an element that owns memory has to
+// be released first, one at a time, because only the caller knows how many there are.
+//
+// It is C.free like the two above, and takes *C.char only because every pointer converts
+// to one; the array may just as well be a **C.char or a *C.Source. Named separately all
+// the same, since a returned array has no Free<Struct> of its own to hang this off and a
+// caller reaching for FreeString on a **C.char has to stop and wonder whether that is
+// right.
+//export FreeArray
+func FreeArray(array *C.char) {
+	C.free(unsafe.Pointer(array))
+}
+
 
 
 //export FreeStoreCfg

@@ -1,0 +1,543 @@
+import type { ApiType, StructType, Type } from "../common/api.ts";
+import { containmentOrder, type Layout } from "../common/clayout.ts";
+import type { CExport, ExportParam, Exports } from "../common/exports.ts";
+import { needsLength } from "../common/lang.ts";
+import type { JavaLang } from "./lang.ts";
+
+/**
+ * `Ffi.java` — every `java.lang.foreign` type the binding touches, in one package-private
+ * class, so that the public wrappers in `api.ts` are ordinary Java.
+ *
+ * What lives here, and why it has to:
+ *
+ * - **The layouts.** `MemoryLayout.structLayout` places members back to back and inserts
+ *   no padding, so the fill a C compiler would have added is emitted explicitly, from
+ *   `clayout.ts`. Field access is by literal offset rather than `VarHandle`: since JDK 22
+ *   a layout-derived `VarHandle` carries a leading base-offset coordinate, which buys
+ *   nothing here and makes every access site harder to read.
+ * - **The method handles.** One per C export, built from a `FunctionDescriptor` whose
+ *   layouts come from `lang.ts`.
+ * - **The marshalers.** Records in and out of `MemorySegment`s, and the array walks.
+ * - **The free functions.** `docs/memory-ownership.md` says everything the library returns is the
+ *   caller's to release; these are what the wrappers call to do it.
+ *
+ * Declaration order is load-bearing twice over. Java runs `static final` initializers in
+ * textual order, so a `GroupLayout` naming another one reads `null` unless the nested
+ * struct was declared first — hence `containmentOrder`. And the static block that calls
+ * `InitLibrary` has to come after the handle it invokes, or it is an illegal forward
+ * reference.
+ */
+
+const IMPORTS = `import java.lang.foreign.AddressLayout;
+import java.lang.foreign.Arena;
+import java.lang.foreign.FunctionDescriptor;
+import java.lang.foreign.GroupLayout;
+import java.lang.foreign.Linker;
+import java.lang.foreign.MemoryLayout;
+import java.lang.foreign.MemorySegment;
+import java.lang.foreign.SegmentAllocator;
+import java.lang.foreign.SymbolLookup;
+import java.lang.foreign.ValueLayout;
+import java.lang.invoke.MethodHandle;`;
+
+/**
+ * `size_t` and `long long` are read from the platform's own ABI description rather than
+ * assumed. The casts are the assumption that is left: on a 32-bit target `size_t` is an
+ * `OfInt` and this throws `ClassCastException` during class initialization — a loud
+ * failure for a configuration genffi does not support, which is the right one.
+ */
+const preamble = (lib: string): string => `  private Ffi() {}
+
+  private static final String LIB = "${lib}";
+
+  private static final Linker LINKER = Linker.nativeLinker();
+  private static final SymbolLookup LOOKUP = load();
+
+  private static final java.util.Map<String, MemoryLayout> CANONICAL = LINKER.canonicalLayouts();
+
+  static final ValueLayout.OfShort C_SHORT = (ValueLayout.OfShort) CANONICAL.get("short");
+  static final ValueLayout.OfInt C_INT = (ValueLayout.OfInt) CANONICAL.get("int");
+  static final ValueLayout.OfLong C_LONG_LONG = (ValueLayout.OfLong) CANONICAL.get("long long");
+  static final ValueLayout.OfDouble C_DOUBLE = (ValueLayout.OfDouble) CANONICAL.get("double");
+  static final ValueLayout.OfByte C_CHAR = (ValueLayout.OfByte) CANONICAL.get("char");
+  static final AddressLayout C_POINTER = (AddressLayout) CANONICAL.get("void*");
+  static final ValueLayout.OfLong C_SIZE_T = (ValueLayout.OfLong) CANONICAL.get("size_t");
+
+  /**
+   * Set {@code -Dgenffi.library.${lib}=/path/to/lib${lib}.so} to load one explicit file;
+   * otherwise the library is resolved the usual way, through {@code java.library.path}.
+   */
+  private static SymbolLookup load() {
+    String explicit = System.getProperty("genffi.library." + LIB);
+
+    if (explicit != null) {
+      return SymbolLookup.libraryLookup(java.nio.file.Path.of(explicit), Arena.global());
+    }
+
+    System.loadLibrary(LIB);
+
+    return SymbolLookup.loaderLookup().or(Linker.nativeLinker().defaultLookup());
+  }
+
+  private static MethodHandle downcall(String symbol, FunctionDescriptor descriptor) {
+    return LINKER.downcallHandle(
+        LOOKUP.find(symbol).orElseThrow(
+            () -> new UnsatisfiedLinkError("no symbol " + symbol + " in " + LIB)),
+        descriptor);
+  }
+
+  /**
+   * {@code invokeExact} is declared {@code throws Throwable}, and for a correctly
+   * generated descriptor none of it can happen. Unwrapped rather than swallowed, so a
+   * genuine {@code Error} still propagates as itself.
+   */
+  static RuntimeException rethrow(Throwable t) {
+    if (t instanceof RuntimeException e) {
+      throw e;
+    }
+    if (t instanceof Error e) {
+      throw e;
+    }
+
+    return new FfiException(t);
+  }
+`;
+
+const helpers = `
+  static MemorySegment str(SegmentAllocator alloc, String value) {
+    return value == null ? MemorySegment.NULL : alloc.allocateFrom(value);
+  }
+
+  static String str(MemorySegment p) {
+    // A segment returned from a downcall has length zero — its address is all the callee
+    // gave us — so it has to be widened before anything may be read through it.
+    return p.address() == 0 ? null : p.reinterpret(Long.MAX_VALUE).getString(0);
+  }
+
+  static MemorySegment bytes(SegmentAllocator alloc, byte[] value) {
+    return value == null || value.length == 0
+        ? MemorySegment.NULL
+        : alloc.allocateFrom(C_CHAR, value);
+  }
+
+  /** Never {@code strlen}: the payload may contain NUL, which is why {@code clen} exists. */
+  static byte[] bytes(MemorySegment p, long len) {
+    return p.address() == 0 || len == 0
+        ? new byte[0]
+        : p.reinterpret(len).toArray(C_CHAR);
+  }
+`;
+
+/** The byte extent of one element of a C array of `elem`. */
+const strideOf = (lang: JavaLang, elem: Type): string =>
+  lang.isStruct(elem) ? `${elem}$LAYOUT.byteSize()` : `${lang.stride(elem)}L`;
+
+/** A C value of `type`, read out of `expr`, as the Java type the record component holds. */
+const fromC = (
+  lang: JavaLang,
+  type: Type,
+  expr: string,
+  len?: string,
+): string => {
+  if (lang.isArray(type)) {
+    return `array$${lang.elem(type)}(${expr}, ${len})`;
+  }
+  if (type === "string") {
+    return `str(${expr})`;
+  }
+  if (type === "Uint8Array") {
+    return `bytes(${expr}, ${len})`;
+  }
+  if (type === "boolean") {
+    return `${expr} == 1`;
+  }
+  if (lang.isEnum(type)) {
+    return `${type}$of(${expr})`;
+  }
+  if (lang.isStruct(type)) {
+    return `${type}$read(${expr})`;
+  }
+
+  return expr;
+};
+
+/** A Java value, as the C representation to store. Structs are handled by the caller. */
+const toC = (lang: JavaLang, type: Type, expr: string): string => {
+  if (lang.isArray(type)) {
+    return `array$${lang.elem(type)}(alloc, ${expr})`;
+  }
+  if (type === "string") {
+    return `str(alloc, ${expr})`;
+  }
+  if (type === "Uint8Array") {
+    return `bytes(alloc, ${expr})`;
+  }
+  if (type === "boolean") {
+    return `(short) (${expr} ? 1 : 0)`;
+  }
+  if (lang.isEnum(type)) {
+    return `${expr}.ordinal()`;
+  }
+
+  return expr;
+};
+
+/** `x.length` for an array or a payload, NUL-safe by construction. */
+const lengthOf = (expr: string): string =>
+  `${expr} == null ? 0L : (long) ${expr}.length`;
+
+const structLayout = (layout: Layout, lang: JavaLang): string => {
+  const members = layout.members.map((m) => {
+    if (m.kind === "padding") {
+      return `MemoryLayout.paddingLayout(${m.size})`;
+    }
+    if (m.kind === "length") {
+      return `C_SIZE_T.withName("${m.name}")`;
+    }
+
+    return `${lang.layout(m.type)}.withName("${m.name}")`;
+  });
+
+  const offsets = layout.members
+    .filter((m) => m.kind !== "padding")
+    .map(
+      (m) =>
+        `  static final long ${layout.name}$${(m as { name: string }).name} = ${m.offset}L;`,
+    )
+    .join("\n");
+
+  return `  static final GroupLayout ${layout.name}$LAYOUT = MemoryLayout.structLayout(
+      ${members.join(",\n      ")}
+  ).withName("${layout.name}");
+
+${offsets}
+`;
+};
+
+const structMarshal = (
+  struct: StructType,
+  layout: Layout,
+  lang: JavaLang,
+): string => {
+  const field = (name: string) => `${layout.name}$${name}`;
+
+  const fill = struct.properties
+    .flatMap((p) => {
+      const value = `value.${p.name}()`;
+
+      // A nested struct crosses by value, so it is written *into* our own storage rather
+      // than allocated beside it — `seg.set` only takes value layouts, never a group.
+      const write = lang.isStruct(p.type)
+        ? `    ${p.type}$fill(alloc, seg.asSlice(${field(p.name)}, ${p.type}$LAYOUT.byteSize()), ${value});`
+        : `    seg.set(${lang.layout(p.type)}, ${field(p.name)}, ${toC(lang, p.type, value)});`;
+
+      return needsLength(p.type)
+        ? [
+            write,
+            `    seg.set(C_SIZE_T, ${field(`${p.name}_length`)}, ${lengthOf(value)});`,
+          ]
+        : [write];
+    })
+    .join("\n");
+
+  const read = struct.properties
+    .map((p) => {
+      const got = lang.isStruct(p.type)
+        ? `seg.asSlice(${field(p.name)}, ${p.type}$LAYOUT.byteSize())`
+        : `seg.get(${lang.layout(p.type)}, ${field(p.name)})`;
+
+      const len = needsLength(p.type)
+        ? `seg.get(C_SIZE_T, ${field(`${p.name}_length`)})`
+        : undefined;
+
+      return `        ${fromC(lang, p.type, got, len)}`;
+    })
+    .join(",\n");
+
+  return `
+  static MemorySegment ${struct.name}$write(SegmentAllocator alloc, ${struct.name} value) {
+    MemorySegment seg = alloc.allocate(${struct.name}$LAYOUT);
+    ${struct.name}$fill(alloc, seg, value);
+    return seg;
+  }
+
+  static void ${struct.name}$fill(SegmentAllocator alloc, MemorySegment seg, ${struct.name} value) {
+${fill || "    // no fields"}
+  }
+
+  static ${struct.name} ${struct.name}$read(MemorySegment seg) {
+    return new ${struct.name}(${read ? `\n${read}` : ""});
+  }
+`;
+};
+
+const enumMarshal = (name: string): string => `
+  static ${name} ${name}$of(int ordinal) {
+    ${name}[] values = ${name}.values();
+
+    if (ordinal < 0 || ordinal >= values.length) {
+      throw new FfiException("Unknown ordinal for ${name}: " + ordinal);
+    }
+
+    return values[ordinal];
+  }
+`;
+
+/**
+ * The three walks an array element type needs: allocate-and-fill going out, read coming
+ * back, and release — since a *returned* array has no generated freer of its own, the
+ * caller frees each element that owns memory and then the one backing allocation.
+ */
+const arrayWalks = (lang: JavaLang, elem: Type): string => {
+  const java = lang.type(elem);
+  const stride = strideOf(lang, elem);
+  const layout = lang.layout(elem);
+
+  const write = lang.isStruct(elem)
+    ? `      ${elem}$fill(alloc, a.asSlice(i * ${stride}, ${stride}), value[i]);`
+    : `      a.setAtIndex(${layout}, i, ${toC(lang, elem, "value[i]")});`;
+
+  const read = lang.isStruct(elem)
+    ? `      out[i] = ${elem}$read(a.asSlice(i * ${stride}, ${stride}));`
+    : `      out[i] = ${fromC(lang, elem, `a.getAtIndex(${layout}, i)`)};`;
+
+  const freeElement = lang.isStruct(elem)
+    ? `      free${elem}(a.asSlice(i * ${stride}, ${stride}));`
+    : elem === "string"
+      ? `      freeString(a.getAtIndex(C_POINTER, i));`
+      : undefined;
+
+  return `
+  static MemorySegment array$${elem}(SegmentAllocator alloc, ${java}[] value) {
+    if (value == null || value.length == 0) {
+      return MemorySegment.NULL;
+    }
+
+    MemorySegment a = alloc.allocate(${layout}, value.length);
+
+    for (int i = 0; i < value.length; i++) {
+${write}
+    }
+
+    return a;
+  }
+
+  static ${java}[] array$${elem}(MemorySegment p, long len) {
+    if (p.address() == 0 || len == 0) {
+      return new ${java}[0];
+    }
+
+    MemorySegment a = p.reinterpret(len * ${stride});
+    ${java}[] out = new ${java}[(int) len];
+
+    for (int i = 0; i < out.length; i++) {
+${read}
+    }
+
+    return out;
+  }
+
+  static void free$${elem}(MemorySegment p, long len) {
+    if (p.address() == 0) {
+      return;
+    }
+${
+  freeElement
+    ? `
+    MemorySegment a = p.reinterpret(len * ${stride});
+
+    for (int i = 0; i < (int) len; i++) {
+${freeElement}
+    }
+`
+    : ""
+}
+    freeArray(p);
+  }
+`;
+};
+
+const paramLayouts =
+  (lang: JavaLang) =>
+  (p: ExportParam): string[] => {
+    switch (p.kind) {
+      case "handle":
+        return ["C_LONG_LONG"];
+      case "value":
+        return needsLength(p.v.type)
+          ? [lang.layout(p.v.type), "C_SIZE_T"]
+          : [lang.layout(p.v.type)];
+      // clen, cok and cerr are all out-parameters, i.e. pointers to caller storage.
+      default:
+        return ["C_POINTER"];
+    }
+  };
+
+const descriptorOf = (e: CExport, lang: JavaLang): string => {
+  const params = e.params.flatMap(paramLayouts(lang));
+
+  if (e.returns.kind === "void") {
+    return `FunctionDescriptor.ofVoid(${params.join(", ")})`;
+  }
+
+  const ret =
+    e.returns.kind === "handle" ? "C_LONG_LONG" : lang.layout(e.returns.type);
+
+  return `FunctionDescriptor.of(${[ret, ...params].join(", ")})`;
+};
+
+/** Every array element type the binding has to be able to walk. */
+const elementTypes = (
+  api: ApiType,
+  exports: Exports,
+  lang: JavaLang,
+): Type[] => {
+  const found = new Set<Type>();
+
+  const note = (t: Type) => {
+    if (lang.isArray(t)) {
+      found.add(lang.elem(t));
+    }
+  };
+
+  for (const s of api.structs) {
+    for (const p of s.properties) {
+      note(p.type);
+    }
+  }
+
+  for (const e of exports.exports) {
+    for (const p of e.params) {
+      if (p.kind === "value") {
+        note(p.v.type);
+      }
+    }
+    if (e.returns.kind === "value") {
+      note(e.returns.type);
+    }
+  }
+
+  return Array.from(found);
+};
+
+export const generateFfi = (
+  api: ApiType,
+  exports: Exports,
+  layouts: Record<string, Layout>,
+  lang: JavaLang,
+  lib: string,
+  pkg: string,
+): string => {
+  const ordered = containmentOrder(api.structs);
+  const elements = elementTypes(api, exports, lang);
+
+  const structFree = api.structs
+    .map(
+      (s) => `
+  private static final MethodHandle Free${s.name}$MH =
+      downcall("Free${s.name}", FunctionDescriptor.ofVoid(C_POINTER));
+
+  static void free${s.name}(MemorySegment p) {
+    try {
+      Free${s.name}$MH.invokeExact(p);
+    } catch (Throwable t) {
+      throw rethrow(t);
+    }
+  }
+`,
+    )
+    .join("");
+
+  const handles = exports.exports
+    .map(
+      (e) => `  static final MethodHandle ${e.symbol}$MH =
+      downcall("${e.symbol}", ${descriptorOf(e, lang)});
+`,
+    )
+    .join("\n");
+
+  return `package ${pkg};
+
+${IMPORTS}
+
+/**
+ * The native boundary. Generated — do not edit.
+ *
+ * <p>Package-private on purpose: every symbol, layout and offset below is an
+ * implementation detail of the wrapper classes beside it, and none of it is part of the
+ * API this package offers. See {@code docs/java-binding.md}.
+ *
+ * <p>Requires Java 22 or later, and {@code --enable-native-access} for whatever owns this
+ * class.
+ */
+// Restricted methods — libraryLookup, downcallHandle and reinterpret — are the point of
+// this class, and the caller has already had to grant native access to load it at all.
+// Suppressed here and nowhere else, so the warning still means something everywhere else.
+@SuppressWarnings("restricted")
+final class Ffi {
+${preamble(lib)}
+${helpers}
+  //=== FIXED FREE FUNCTIONS ===
+
+  private static final MethodHandle FreeString$MH =
+      downcall("FreeString", FunctionDescriptor.ofVoid(C_POINTER));
+
+  private static final MethodHandle FreeBytes$MH =
+      downcall("FreeBytes", FunctionDescriptor.ofVoid(C_POINTER));
+
+  private static final MethodHandle FreeArray$MH =
+      downcall("FreeArray", FunctionDescriptor.ofVoid(C_POINTER));
+
+  static void freeString(MemorySegment p) {
+    try {
+      FreeString$MH.invokeExact(p);
+    } catch (Throwable t) {
+      throw rethrow(t);
+    }
+  }
+
+  static void freeBytes(MemorySegment p) {
+    try {
+      FreeBytes$MH.invokeExact(p);
+    } catch (Throwable t) {
+      throw rethrow(t);
+    }
+  }
+
+  static void freeArray(MemorySegment p) {
+    try {
+      FreeArray$MH.invokeExact(p);
+    } catch (Throwable t) {
+      throw rethrow(t);
+    }
+  }
+
+  //=== ENUMS ===
+${api.enums.map((e) => enumMarshal(e.name)).join("")}
+  //=== LAYOUTS ===
+
+${ordered.map((s) => structLayout(layouts[s.name], lang)).join("\n")}
+  //=== MARSHALING ===
+${ordered.map((s) => structMarshal(s, layouts[s.name], lang)).join("")}
+  //=== ARRAYS ===
+${elements.map((e) => arrayWalks(lang, e)).join("")}
+  //=== STRUCT FREE FUNCTIONS ===
+${structFree}
+  //=== EXPORTS ===
+
+${handles}
+  private static final MethodHandle InitLibrary$MH =
+      downcall("InitLibrary", FunctionDescriptor.ofVoid());
+
+  // Last, and after the handle it calls: a static block may not read a field declared
+  // below it, and every layout and handle above has to exist before the library runs.
+  static {
+    try {
+      InitLibrary$MH.invokeExact();
+    } catch (Throwable t) {
+      throw rethrow(t);
+    }
+  }
+}
+`;
+};

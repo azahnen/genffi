@@ -18,6 +18,7 @@ issue.
 | [Configuration](configuration.md)         | What does each `Cfg` field do, what depends on what, and where does the output land? |
 | [Validation](validation.md)               | What does this diagnostic code mean, and how do I fix it?                            |
 | [Memory ownership](memory-ownership.md)   | I am writing the binding on the other side of the FFI. What do I have to free?       |
+| [Java binding](java-binding.md)           | What does the generated Java caller look like, and what does it need to run?         |
 | [Known limitations](known-limitations.md) | Is this a bug or am I holding it wrong?                                              |
 
 ## Conventions
@@ -36,4 +37,6 @@ Rules that genffi checks carry their diagnostic code, e.g. **(FOLD001)**. Those 
 only reported when [`strict`](validation.md#the-strict-flag) is set; the rule holds
 either way.
 
-Markdown here is not auto-formatted — `oxfmt` covers JavaScript and TypeScript only.
+Markdown here **is** auto-formatted — `oxfmt` reflows these files along with the
+TypeScript, and `npm run lint:check` fails on a table that is not aligned. (`TODO.md` is
+the exception, and only because it is gitignored and therefore out of scope.)

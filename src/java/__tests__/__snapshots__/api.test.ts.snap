@@ -1,0 +1,530 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`the generated package > should match the snapshot 1`] = `
+"----- com/example/api/Ffi.java
+package com.example.api;
+
+import java.lang.foreign.AddressLayout;
+import java.lang.foreign.Arena;
+import java.lang.foreign.FunctionDescriptor;
+import java.lang.foreign.GroupLayout;
+import java.lang.foreign.Linker;
+import java.lang.foreign.MemoryLayout;
+import java.lang.foreign.MemorySegment;
+import java.lang.foreign.SegmentAllocator;
+import java.lang.foreign.SymbolLookup;
+import java.lang.foreign.ValueLayout;
+import java.lang.invoke.MethodHandle;
+
+/**
+ * The native boundary. Generated — do not edit.
+ *
+ * <p>Package-private on purpose: every symbol, layout and offset below is an
+ * implementation detail of the wrapper classes beside it, and none of it is part of the
+ * API this package offers. See {@code docs/java-binding.md}.
+ *
+ * <p>Requires Java 22 or later, and {@code --enable-native-access} for whatever owns this
+ * class.
+ */
+// Restricted methods — libraryLookup, downcallHandle and reinterpret — are the point of
+// this class, and the caller has already had to grant native access to load it at all.
+// Suppressed here and nowhere else, so the warning still means something everywhere else.
+@SuppressWarnings("restricted")
+final class Ffi {
+  private Ffi() {}
+
+  private static final String LIB = "demo";
+
+  private static final Linker LINKER = Linker.nativeLinker();
+  private static final SymbolLookup LOOKUP = load();
+
+  private static final java.util.Map<String, MemoryLayout> CANONICAL = LINKER.canonicalLayouts();
+
+  static final ValueLayout.OfShort C_SHORT = (ValueLayout.OfShort) CANONICAL.get("short");
+  static final ValueLayout.OfInt C_INT = (ValueLayout.OfInt) CANONICAL.get("int");
+  static final ValueLayout.OfLong C_LONG_LONG = (ValueLayout.OfLong) CANONICAL.get("long long");
+  static final ValueLayout.OfDouble C_DOUBLE = (ValueLayout.OfDouble) CANONICAL.get("double");
+  static final ValueLayout.OfByte C_CHAR = (ValueLayout.OfByte) CANONICAL.get("char");
+  static final AddressLayout C_POINTER = (AddressLayout) CANONICAL.get("void*");
+  static final ValueLayout.OfLong C_SIZE_T = (ValueLayout.OfLong) CANONICAL.get("size_t");
+
+  /**
+   * Set {@code -Dgenffi.library.demo=/path/to/libdemo.so} to load one explicit file;
+   * otherwise the library is resolved the usual way, through {@code java.library.path}.
+   */
+  private static SymbolLookup load() {
+    String explicit = System.getProperty("genffi.library." + LIB);
+
+    if (explicit != null) {
+      return SymbolLookup.libraryLookup(java.nio.file.Path.of(explicit), Arena.global());
+    }
+
+    System.loadLibrary(LIB);
+
+    return SymbolLookup.loaderLookup().or(Linker.nativeLinker().defaultLookup());
+  }
+
+  private static MethodHandle downcall(String symbol, FunctionDescriptor descriptor) {
+    return LINKER.downcallHandle(
+        LOOKUP.find(symbol).orElseThrow(
+            () -> new UnsatisfiedLinkError("no symbol " + symbol + " in " + LIB)),
+        descriptor);
+  }
+
+  /**
+   * {@code invokeExact} is declared {@code throws Throwable}, and for a correctly
+   * generated descriptor none of it can happen. Unwrapped rather than swallowed, so a
+   * genuine {@code Error} still propagates as itself.
+   */
+  static RuntimeException rethrow(Throwable t) {
+    if (t instanceof RuntimeException e) {
+      throw e;
+    }
+    if (t instanceof Error e) {
+      throw e;
+    }
+
+    return new FfiException(t);
+  }
+
+
+  static MemorySegment str(SegmentAllocator alloc, String value) {
+    return value == null ? MemorySegment.NULL : alloc.allocateFrom(value);
+  }
+
+  static String str(MemorySegment p) {
+    // A segment returned from a downcall has length zero — its address is all the callee
+    // gave us — so it has to be widened before anything may be read through it.
+    return p.address() == 0 ? null : p.reinterpret(Long.MAX_VALUE).getString(0);
+  }
+
+  static MemorySegment bytes(SegmentAllocator alloc, byte[] value) {
+    return value == null || value.length == 0
+        ? MemorySegment.NULL
+        : alloc.allocateFrom(C_CHAR, value);
+  }
+
+  /** Never {@code strlen}: the payload may contain NUL, which is why {@code clen} exists. */
+  static byte[] bytes(MemorySegment p, long len) {
+    return p.address() == 0 || len == 0
+        ? new byte[0]
+        : p.reinterpret(len).toArray(C_CHAR);
+  }
+
+  //=== FIXED FREE FUNCTIONS ===
+
+  private static final MethodHandle FreeString$MH =
+      downcall("FreeString", FunctionDescriptor.ofVoid(C_POINTER));
+
+  private static final MethodHandle FreeBytes$MH =
+      downcall("FreeBytes", FunctionDescriptor.ofVoid(C_POINTER));
+
+  private static final MethodHandle FreeArray$MH =
+      downcall("FreeArray", FunctionDescriptor.ofVoid(C_POINTER));
+
+  static void freeString(MemorySegment p) {
+    try {
+      FreeString$MH.invokeExact(p);
+    } catch (Throwable t) {
+      throw rethrow(t);
+    }
+  }
+
+  static void freeBytes(MemorySegment p) {
+    try {
+      FreeBytes$MH.invokeExact(p);
+    } catch (Throwable t) {
+      throw rethrow(t);
+    }
+  }
+
+  static void freeArray(MemorySegment p) {
+    try {
+      FreeArray$MH.invokeExact(p);
+    } catch (Throwable t) {
+      throw rethrow(t);
+    }
+  }
+
+  //=== ENUMS ===
+
+  static Kind Kind$of(int ordinal) {
+    Kind[] values = Kind.values();
+
+    if (ordinal < 0 || ordinal >= values.length) {
+      throw new FfiException("Unknown ordinal for Kind: " + ordinal);
+    }
+
+    return values[ordinal];
+  }
+
+  //=== LAYOUTS ===
+
+  static final GroupLayout Point$LAYOUT = MemoryLayout.structLayout(
+      C_SHORT.withName("on"),
+      MemoryLayout.paddingLayout(6),
+      C_POINTER.withName("label"),
+      C_INT.withName("count"),
+      C_INT.withName("kind")
+  ).withName("Point");
+
+  static final long Point$on = 0L;
+  static final long Point$label = 8L;
+  static final long Point$count = 16L;
+  static final long Point$kind = 20L;
+
+  //=== MARSHALING ===
+
+  static MemorySegment Point$write(SegmentAllocator alloc, Point value) {
+    MemorySegment seg = alloc.allocate(Point$LAYOUT);
+    Point$fill(alloc, seg, value);
+    return seg;
+  }
+
+  static void Point$fill(SegmentAllocator alloc, MemorySegment seg, Point value) {
+    seg.set(C_SHORT, Point$on, (short) (value.on() ? 1 : 0));
+    seg.set(C_POINTER, Point$label, str(alloc, value.label()));
+    seg.set(C_INT, Point$count, value.count());
+    seg.set(C_INT, Point$kind, value.kind().ordinal());
+  }
+
+  static Point Point$read(MemorySegment seg) {
+    return new Point(
+        seg.get(C_SHORT, Point$on) == 1,
+        str(seg.get(C_POINTER, Point$label)),
+        seg.get(C_INT, Point$count),
+        Kind$of(seg.get(C_INT, Point$kind)));
+  }
+
+  //=== ARRAYS ===
+
+  static MemorySegment array$string(SegmentAllocator alloc, String[] value) {
+    if (value == null || value.length == 0) {
+      return MemorySegment.NULL;
+    }
+
+    MemorySegment a = alloc.allocate(C_POINTER, value.length);
+
+    for (int i = 0; i < value.length; i++) {
+      a.setAtIndex(C_POINTER, i, str(alloc, value[i]));
+    }
+
+    return a;
+  }
+
+  static String[] array$string(MemorySegment p, long len) {
+    if (p.address() == 0 || len == 0) {
+      return new String[0];
+    }
+
+    MemorySegment a = p.reinterpret(len * 8L);
+    String[] out = new String[(int) len];
+
+    for (int i = 0; i < out.length; i++) {
+      out[i] = str(a.getAtIndex(C_POINTER, i));
+    }
+
+    return out;
+  }
+
+  static void free$string(MemorySegment p, long len) {
+    if (p.address() == 0) {
+      return;
+    }
+
+    MemorySegment a = p.reinterpret(len * 8L);
+
+    for (int i = 0; i < (int) len; i++) {
+      freeString(a.getAtIndex(C_POINTER, i));
+    }
+
+    freeArray(p);
+  }
+
+  //=== STRUCT FREE FUNCTIONS ===
+
+  private static final MethodHandle FreePoint$MH =
+      downcall("FreePoint", FunctionDescriptor.ofVoid(C_POINTER));
+
+  static void freePoint(MemorySegment p) {
+    try {
+      FreePoint$MH.invokeExact(p);
+    } catch (Throwable t) {
+      throw rethrow(t);
+    }
+  }
+
+  //=== EXPORTS ===
+
+  static final MethodHandle Registry_Open$MH =
+      downcall("Registry_Open", FunctionDescriptor.of(C_LONG_LONG, Point$LAYOUT));
+
+  static final MethodHandle Registry_Close$MH =
+      downcall("Registry_Close", FunctionDescriptor.ofVoid(C_LONG_LONG));
+
+  static final MethodHandle Registry_Names$MH =
+      downcall("Registry_Names", FunctionDescriptor.of(C_POINTER, C_POINTER));
+
+  static final MethodHandle Session_At$MH =
+      downcall("Session_At", FunctionDescriptor.of(Point$LAYOUT, C_LONG_LONG));
+
+  static final MethodHandle View_Find$MH =
+      downcall("View_Find", FunctionDescriptor.of(C_LONG_LONG, C_LONG_LONG, C_POINTER, C_POINTER, C_POINTER));
+
+  static final MethodHandle View_Read$MH =
+      downcall("View_Read", FunctionDescriptor.of(C_POINTER, C_LONG_LONG, C_POINTER, C_POINTER, C_POINTER, C_POINTER));
+
+  private static final MethodHandle InitLibrary$MH =
+      downcall("InitLibrary", FunctionDescriptor.ofVoid());
+
+  // Last, and after the handle it calls: a static block may not read a field declared
+  // below it, and every layout and handle above has to exist before the library runs.
+  static {
+    try {
+      InitLibrary$MH.invokeExact();
+    } catch (Throwable t) {
+      throw rethrow(t);
+    }
+  }
+}
+
+----- com/example/api/FfiException.java
+package com.example.api;
+
+/**
+ * A {@code @throws} method whose implementation returned an error, or a failure of the
+ * boundary itself.
+ *
+ * <p>Unchecked, so that a signature stays readable: the Go side declares the error in its
+ * return tuple rather than in the method's type, and there is nothing in the definitions
+ * file that could name a checked exception.
+ *
+ * <p>Generated — do not edit.
+ */
+public class FfiException extends RuntimeException {
+
+  private static final long serialVersionUID = 1L;
+
+  public FfiException(String message) {
+    super(message);
+  }
+
+  public FfiException(Throwable cause) {
+    super(cause);
+  }
+}
+
+----- com/example/api/Kind.java
+package com.example.api;
+
+/**
+ * Crosses as a C enum, i.e. as an **ordinal assigned by declaration index**. Member order
+ * is therefore part of the ABI on both sides: reordering, inserting or removing one
+ * changes the meaning of every value already in flight, with no error anywhere. Append
+ * only.
+ *
+ * <p>Generated — do not edit.
+ */
+public enum Kind {
+  LOCAL,
+  REMOTE
+}
+
+----- com/example/api/Point.java
+package com.example.api;
+
+/**
+ * A \`GenApi\` struct. Crosses the boundary **by value**; see {@code Ffi} for the layout.
+ *
+ * <p>Generated — do not edit.
+ */
+public record Point(
+    boolean on,
+    String label,
+    int count,
+    Kind kind
+) {}
+
+----- com/example/api/Registry.java
+package com.example.api;
+
+import java.lang.foreign.Arena;
+import java.lang.foreign.MemorySegment;
+import java.lang.foreign.SegmentAllocator;
+
+/**
+ * A {@code @singleton}: one instance for the process, constructed by {@code InitLibrary}
+ * when {@code Ffi} is first touched. Nothing to hold, hence static methods and no
+ * constructor.
+ *
+ * <p>Generated — do not edit.
+ */
+public final class Registry {
+
+  private Registry() {}
+
+  public static Session open(Point at) {
+    try (Arena arena = Arena.ofConfined()) {
+      long ret$ = (long) Ffi.Registry_Open$MH.invokeExact(Ffi.Point$write(arena, at));
+
+      return new Session(ret$);
+    } catch (Throwable t) {
+      throw Ffi.rethrow(t);
+    }
+  }
+
+  public static String[] names() {
+    try (Arena arena = Arena.ofConfined()) {
+      MemorySegment clen$ = arena.allocate(Ffi.C_SIZE_T);
+      MemorySegment ret$ = (MemorySegment) Ffi.Registry_Names$MH.invokeExact(clen$);
+      long len$ = clen$.get(Ffi.C_SIZE_T, 0);
+
+      String[] out$ = Ffi.array$string(ret$, len$);
+      Ffi.free$string(ret$, len$);
+
+      return out$;
+    } catch (Throwable t) {
+      throw Ffi.rethrow(t);
+    }
+  }
+}
+
+----- com/example/api/Session.java
+package com.example.api;
+
+import java.lang.foreign.Arena;
+import java.lang.foreign.MemorySegment;
+import java.lang.foreign.SegmentAllocator;
+
+/**
+ * A {@code @handle}: a stateful object the library owns, reached through an {@code int64}
+ * index into a table it keeps. The index is what crosses; the object never does.
+ *
+ * <p>Generated — do not edit.
+ */
+public final class Session implements AutoCloseable {
+
+  private final long handle;
+
+  private boolean closed;
+
+  Session(long handle) {
+    this.handle = handle;
+  }
+
+  long handle() {
+    if (closed) {
+      throw new IllegalStateException("Session is closed");
+    }
+
+    return handle;
+  }
+
+  public Point at() {
+    try (Arena arena = Arena.ofConfined()) {
+      MemorySegment ret$ = (MemorySegment) Ffi.Session_At$MH.invokeExact((SegmentAllocator) arena, handle());
+
+      Point out$ = Ffi.Point$read(ret$);
+      Ffi.freePoint(ret$);
+
+      return out$;
+    } catch (Throwable t) {
+      throw Ffi.rethrow(t);
+    }
+  }
+
+  /** Cheap: a {@code @fold} is re-derived from the root on every call, never held natively. */
+  public View view(String scope) {
+    return new View(this, scope);
+  }
+
+  /**
+   * Releases the slot the library holds this object in. Idempotent.
+   *
+   * <p>Indices are never recycled, so a closed one cannot come to mean something else —
+   * but calling into it dereferences nil and panics across the boundary, which takes the
+   * JVM with it. Hence the guard in {@link #handle()} rather than a bare {@code long}.
+   */
+  @Override
+  public void close() {
+    if (closed) {
+      return;
+    }
+
+    closed = true;
+
+    try (Arena arena = Arena.ofConfined()) {
+      Ffi.Registry_Close$MH.invokeExact(handle);
+    } catch (Throwable t) {
+      throw Ffi.rethrow(t);
+    }
+  }
+}
+
+----- com/example/api/View.java
+package com.example.api;
+
+import java.lang.foreign.Arena;
+import java.lang.foreign.MemorySegment;
+import java.lang.foreign.SegmentAllocator;
+
+/**
+ * A {@code @fold}: an accessor with no handle of its own. It holds the navigation chain
+ * and nothing else, and every method below replays that chain from the root before doing
+ * its work — so this object is free to make and free to discard, and costs one extra
+ * traversal per call.
+ *
+ * <p>Generated — do not edit.
+ */
+public final class View {
+
+  private final Session session;
+  private final String scope;
+
+  View(Session session, String scope) {
+    this.session = session;
+    this.scope = scope;
+  }
+
+  public java.util.OptionalLong find(String key) {
+    try (Arena arena = Arena.ofConfined()) {
+      MemorySegment cok$ = arena.allocate(Ffi.C_SHORT);
+      long ret$ = (long) Ffi.View_Find$MH.invokeExact(session.handle(), Ffi.str(arena, scope), Ffi.str(arena, key), cok$);
+
+      if (cok$.get(Ffi.C_SHORT, 0) != 1) {
+        return java.util.OptionalLong.empty();
+      }
+
+      return java.util.OptionalLong.of(ret$);
+    } catch (Throwable t) {
+      throw Ffi.rethrow(t);
+    }
+  }
+
+  public byte[] read(String key) {
+    try (Arena arena = Arena.ofConfined()) {
+      MemorySegment clen$ = arena.allocate(Ffi.C_SIZE_T);
+      MemorySegment cerr$ = arena.allocate(Ffi.C_POINTER);
+      MemorySegment ret$ = (MemorySegment) Ffi.View_Read$MH.invokeExact(session.handle(), Ffi.str(arena, scope), Ffi.str(arena, key), clen$, cerr$);
+      long len$ = clen$.get(Ffi.C_SIZE_T, 0);
+
+      MemorySegment err$ = cerr$.get(Ffi.C_POINTER, 0);
+
+      if (err$.address() != 0) {
+        Ffi.freeBytes(ret$);
+        String message$ = Ffi.str(err$);
+        Ffi.freeString(err$);
+        throw new FfiException(message$);
+      }
+
+      byte[] out$ = Ffi.bytes(ret$, len$);
+      Ffi.freeBytes(ret$);
+
+      return out$;
+    } catch (Throwable t) {
+      throw Ffi.rethrow(t);
+    }
+  }
+}
+"
+`;

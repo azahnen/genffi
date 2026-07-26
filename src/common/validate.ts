@@ -2,6 +2,7 @@ import { existsSync } from "node:fs";
 import * as ts from "typescript";
 
 import type { Cfg } from "../index.ts";
+import { javaReserved } from "../java/lang.ts";
 import type { ApiType, InterfaceType, Loc, VarType } from "./api.ts";
 import { basicTypes } from "./api.ts";
 import { constsNs, enumsNs } from "./schema.ts";
@@ -116,6 +117,17 @@ export const validateCfg = (cfg: Cfg): Diagnostic[] => {
     });
   }
 
+  // Both targets write `<pkg>/<TypeName>.java`, and `write()` resolves a collision by
+  // letting the second one win, silently. The two namespaces are independent — nothing
+  // stops `GenModel` and `GenApi` from each declaring a `Status` — so the packages are
+  // kept apart by default and sharing one has to be deliberate.
+  if (java?.api?.pkg && java.api.pkg === java.pkg) {
+    diagnostics.push({
+      code: "CFG010",
+      message: `\`java.api.pkg\` is the same as \`java.pkg\` (\`${java.pkg}\`) — a \`GenModel\` and a \`GenApi\` type of the same name would then write the same file, and the second one would overwrite the first with no error. Leave \`java.api.pkg\` unset to get \`${java.pkg}.api\`.`,
+    });
+  }
+
   if (go && !go.module) {
     diagnostics.push({
       code: "CFG007",
@@ -216,11 +228,14 @@ export const validateApi = (api: ApiType, cfg: Cfg): Diagnostic[] => {
   }
 
   if (interfaces.length === 0) {
-    if (cfg.go?.api) {
+    const empty = [cfg.go?.api && "go.api", cfg.java?.api && "java.api"].filter(
+      Boolean,
+    ) as string[];
+
+    if (empty.length > 0) {
       diagnostics.push({
         code: "API001",
-        message:
-          "no `GenApi` interfaces found — declare `namespace GenApi { … }` containing the interfaces whose methods become FFI functions, or drop `go.api`.",
+        message: `no \`GenApi\` interfaces found — declare \`namespace GenApi { … }\` containing the interfaces whose methods become FFI functions, or drop \`${empty.join("` and `")}\`.`,
       });
     }
 
@@ -380,6 +395,67 @@ export const validateApi = (api: ApiType, cfg: Cfg): Diagnostic[] => {
   }
 
   diagnostics.push(...validateFolds(interfaces));
+
+  if (cfg.java?.api) {
+    diagnostics.push(...validateJavaNames(api));
+  }
+
+  return diagnostics;
+};
+
+/**
+ * Names that are legal TypeScript and reserved Java. Only the Java target can be broken
+ * by one, so this runs only when it is configured — otherwise a perfectly good Go-only
+ * definitions file would start reporting problems it does not have.
+ *
+ * Same treatment as `API009` gives the wrapper's own reserved names: reported, not
+ * renamed. A generator that silently rewrote `class` to `class_` would put a name in the
+ * public Java API that appears nowhere in the source of truth.
+ */
+const validateJavaNames = (api: ApiType): Diagnostic[] => {
+  const diagnostics: Diagnostic[] = [];
+
+  const check = (name: string, what: string, loc?: Loc) => {
+    if (javaReserved.has(name)) {
+      diagnostics.push({
+        code: "JAVA001",
+        message: `${what} is named \`${name}\`, which is reserved in Java — the generated binding would not compile. Rename it.`,
+        ...at(loc),
+      });
+    }
+  };
+
+  for (const struct of api.structs) {
+    check(struct.name, `struct \`${struct.name}\``, struct.loc);
+
+    for (const prop of struct.properties) {
+      check(prop.name, `property \`${struct.name}.${prop.name}\``, struct.loc);
+    }
+  }
+
+  for (const e of api.enums) {
+    check(e.name, `enum \`${e.name}\``, e.loc);
+
+    for (const member of e.properties) {
+      check(member.name, `member \`${e.name}.${member.name}\``, e.loc);
+    }
+  }
+
+  for (const iface of api.interfaces) {
+    check(iface.name, `interface \`${iface.name}\``, iface.loc);
+
+    for (const fn of iface.functions) {
+      check(fn.name, `method \`${iface.name}.${fn.name}\``, fn.loc);
+
+      for (const param of fn.params) {
+        check(
+          param.name,
+          `parameter \`${param.name}\` of \`${iface.name}.${fn.name}\``,
+          fn.loc,
+        );
+      }
+    }
+  }
 
   return diagnostics;
 };

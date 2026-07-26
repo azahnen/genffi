@@ -1,0 +1,216 @@
+# The Java binding
+
+The consumer-side half of the FFI, generated from `GenApi` and bound with
+`java.lang.foreign` — the Foreign Function & Memory API, formerly Project Panama.
+
+This is the counterpart to [memory-ownership](memory-ownership.md). That document tells
+you what a hand-written binding has to do; this one describes the binding genffi writes,
+which already does it.
+
+> Not to be confused with the **model** half of the Java target, which is driven by
+> `GenModel` and emits records for data. The two are independent, land in different
+> packages, and have different Java floors. See [configuration](configuration.md).
+
+---
+
+## What you get
+
+Configure it with [`java.api`](configuration.md#java):
+
+```ts
+java: {
+  basePath: "gen/java",
+  pkg: "com.example.model",       // GenModel records, as before
+  api: {},                        // GenApi binding, in com.example.model.api
+},
+```
+
+For the [fold example](../examples/fold-model.ts) that produces:
+
+```java
+try (Store store = Stores.open(cfg)) {           // @singleton factory → @handle
+    BlobReader reader = store.blobReader("/data");    // @fold — no native call
+    String path = reader.path();
+    OptionalLong size = reader.size();                // @optional
+    reader.syncBlobsToFs("/tmp/out");                 // @throws → FfiException
+}                                                     // → Stores_Close
+```
+
+One file per declaration, plus two:
+
+| File                | From                                                                                 |
+| ------------------- | ------------------------------------------------------------------------------------ |
+| `<Struct>.java`     | an `export type` — a `record`, plain data, no FFM types in sight                     |
+| `<Enum>.java`       | an `export enum` — a Java `enum`, ordinals matching the C ones                       |
+| `<Interface>.java`  | one per interface, shaped by its lifecycle tag (below)                               |
+| `FfiException.java` | thrown for a `@throws` that failed                                                   |
+| `Ffi.java`          | package-private: the layouts, the method handles, the marshaling, the free functions |
+
+Nothing in a signature a caller can see mentions a `MemorySegment`.
+
+---
+
+## Requirements
+
+- **Java 22 or later.** FFM left preview in 22. The `GenModel` records still compile on
+  17 — only this half moves the floor.
+- **`--enable-native-access`** for whatever loads the binding, e.g.
+  `--enable-native-access=ALL-UNNAMED` on the class path. Without it the JVM warns today
+  and will refuse in a future release.
+- **A 64-bit platform.** Pointers and `size_t` are taken to be eight bytes. On a 32-bit
+  target `Ffi` throws `ClassCastException` while initializing, which is deliberate: a loud
+  failure beats a silently wrong layout.
+- The shared library on `java.library.path`, or an explicit path in
+  `-Dgenffi.library.<lib>=/path/to/libfoo.so`.
+
+---
+
+## Building the library
+
+The CGo wrapper is `package main` and becomes a C shared library. genffi emits the one
+command for it next to the wrapper, at `<cgo.pkg>/main/Makefile`:
+
+```sh
+cd gen/go/example/internal/clib/main
+make shared                 # → ./libblobstore.dylib (or .so, or blobstore.dll)
+```
+
+The name matters: it is what `System.loadLibrary` resolves, and the Makefile produces
+exactly what `System.mapLibraryName` asks for on each platform. Set it with
+[`go.cgo.lib`](configuration.md#go), which `java.api.lib` picks up by default so the two
+sides cannot drift apart.
+
+Then:
+
+```sh
+java --enable-native-access=ALL-UNNAMED -Djava.library.path=. com.example.Main
+```
+
+> `Enforced by:` `src/go/cgo.ts` (`makefile`, `libraryName`) ·
+> `src/__tests__/ffm-build.test.ts`, which builds through this Makefile rather than
+> around it
+
+---
+
+## The lifecycle tags
+
+### `@singleton` → a final class of static methods
+
+There is one instance, made by `InitLibrary` when `Ffi` is first touched, and nothing
+for a caller to hold — so there is no constructor.
+
+```java
+public final class Stores {
+  private Stores() {}
+  public static Store open(StoreCfg cfg) { … }
+}
+```
+
+### `@handle` → an `AutoCloseable` wrapper
+
+The `int64` index crosses; the object never does. The index is private, and the accessor
+refuses to hand it over once closed:
+
+```java
+try (Store store = Stores.open(cfg)) { … }
+```
+
+That guard is not politeness. A closed slot is `nil` on the Go side, and calling into it
+panics **across the boundary** — which in a JVM means the process. The
+[closer](api-contract.md#the-closer) becomes `close()`, and it is idempotent. An interface
+with no closer gets no `close()` and is not `AutoCloseable`, matching the fact that
+nothing would release it.
+
+### `@fold` → a value object holding the chain
+
+A fold has no handle. Its producing method makes **no native call at all** — the C ABI has
+no symbol for it — and simply captures the navigation parameters:
+
+```java
+BlobReader reader = store.blobReader("/data");   // pure Java
+String path = reader.path();                     // replays the chain natively
+```
+
+So the object is free to make and free to discard, and each call costs one extra
+traversal from the root. That is the trade-off `@fold` exists to make.
+
+---
+
+## Types
+
+| `GenApi`      | Java                 | C                  |
+| ------------- | -------------------- | ------------------ |
+| `boolean`     | `boolean`            | `short`            |
+| `number`      | `double`             | `double`           |
+| `int`         | `int`                | `int`              |
+| `bigint`      | `long`               | `long long`        |
+| `string`      | `String`             | `char*`            |
+| `Uint8Array`  | `byte[]`             | `char*` + `size_t` |
+| `T[]`         | `T[]`                | `T*` + `size_t`    |
+| `export type` | a `record`, by value | `struct`, by value |
+| `export enum` | an `enum`            | `enum`, ordinals   |
+| `@handle`     | its wrapper class    | `long long`        |
+
+Note the API half uses **primitives** where the model half uses boxed types. The model
+records need nullability for `@default`; these are FFI values and have nowhere for a null
+to mean anything.
+
+`@optional` returns `OptionalLong`, `OptionalDouble`, `OptionalInt` or `Optional<T>` as
+the type allows. `@throws` throws `FfiException`, unchecked.
+
+### Two things to know
+
+**A record with an array component compares by identity.** `Bundle.equals` compares its
+`Item[]` with `Object.equals`, because that is what a generated record accessor does. Not
+a genffi choice; a Java one.
+
+**Enum member order is the ABI.** C receives ordinals assigned by declaration index, and
+Java reads them back the same way. Reordering, inserting or removing a member changes the
+meaning of every value in flight, with no error on either side. Append only.
+
+---
+
+## Memory
+
+You do not manage any. For the record, what the generated code does:
+
+- **Arguments** are allocated in an `Arena.ofConfined()` that closes when the call
+  returns. That is correct because the library copies what it needs during the call and
+  retains nothing — [the contract](memory-ownership.md#the-rule) both ways.
+- **Returns** are Go-allocated and never reclaimed by the library, so the wrapper reads
+  the value out and calls the matching freer — `FreeString`, `FreeBytes`, `FreeArray`, or
+  the generated `Free<Struct>` — before returning.
+- **On the paths that do not return the value** — an absent `@optional`, a failed
+  `@throws` — it is still released. The generated Go allocates its result _before_ it
+  looks at `ok` or `err`, so those paths own it too.
+- A returned **array** frees each element that owns memory and then the one backing
+  allocation.
+
+One confined arena per call is an allocation per call. Measurable in a hot loop; not yet
+optimized.
+
+---
+
+## Verifying it
+
+`src/__tests__/ffm-build.test.ts` is the only thing in the repository that loads the built
+library and calls it. It generates both sides from
+[`ffm.fixtures.ts`](../src/__tests__/ffm.fixtures.ts), builds through the emitted
+Makefile, compiles the Java, and runs it — asserting every scalar width, a `byte[]` with
+NUL bytes in the middle, an enum both ways, a struct that the C compiler pads twice, an
+array of structs, `@optional` and `@throws` on both of their branches, a two-level fold
+chain, and that a closed handle throws in Java rather than reaching Go.
+
+It skips without Go, `make` and a JDK 22+; `GENFFI_REQUIRE_COMPILERS=1` turns the skip
+into a failure.
+
+The struct layouts are checked separately, and against the real thing:
+`src/common/__tests__/clayout.test.ts` compiles the same typedefs the wrapper uses with
+`cc` and compares every `sizeof`, `_Alignof` and `offsetof` against what the generator
+computed.
+
+> `Enforced by:` `src/java/api.ts`, `src/java/ffi.ts`, `src/java/lang.ts`,
+> `src/common/clayout.ts`, `src/common/exports.ts` ·
+> `src/java/__tests__/api.test.ts`, `src/__tests__/ffm-compile.test.ts`,
+> `src/__tests__/ffm-build.test.ts`, `src/common/__tests__/clayout.test.ts`,
+> `src/common/__tests__/exports.test.ts`
