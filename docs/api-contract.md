@@ -230,10 +230,16 @@ func InitLibrary() {
 }
 ```
 
-**You MUST write `clib.NewInit()` yourself.** It lives in the `cgo` package, takes no
-arguments, and returns a value satisfying the generated `cInit` interface — one getter
-per singleton, named after the interface. This is the one file genffi requires you to
-provide, and nothing generates a stub for it.
+**`clib.NewInit()` is yours.** It lives in the `cgo` package, takes no arguments, and
+returns a value satisfying the generated `cInit` interface — one getter per singleton,
+named after the interface. It is the one file genffi cannot finish, because the getters are
+the only place your own constructors are named.
+
+Set [`go.cgo.init`](configuration.md#cgoinit--the-scaffolded-factory) and genffi
+**scaffolds** it: `<cgo.pkg>/init.go`, wired to `go.impl`'s `New<Interface>()`, written
+once and left alone on every run after that. That makes it a starting point rather than a
+blank file — it is still yours the moment it exists. Without the flag, write it by hand;
+nothing else generates it.
 
 ### `@handle`
 

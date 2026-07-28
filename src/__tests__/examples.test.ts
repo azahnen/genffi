@@ -90,6 +90,11 @@ describe("examples/gen-fold is up to date", () => {
       module,
       [],
       {},
+      undefined,
+      undefined,
+      // `cgo: { init: true }` in the example's own config: the committed tree includes the
+      // scaffolded factory, so the tree is a Go module that actually builds.
+      { pkgImpl: "example/impl" },
     ),
     generateGoStubs("impl", api, "example/impl", "example/api", module, [], {}),
   ];

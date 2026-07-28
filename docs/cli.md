@@ -16,14 +16,14 @@ genffi --dry-run --verbose  # show what a run would change
 
 ## Options
 
-| Flag              | Notes                                                                                     |
-| ----------------- | ----------------------------------------------------------------------------------------- |
-| `[config]`, `-c`  | Config module. Default: the first of the candidates below found in the working directory. |
-| `-s`, `--source`  | The `.ts` file declaring `GenApi` / `GenModel`, overriding the config.                    |
-| `-o`, `--out-dir` | Root directory every target is written under, overriding the config.                      |
-| `-v`, `--verbose` | Print a per-file `UPDATED` / `NO CHANGES` line under each target.                         |
-| `--strict`        | On by default. `--no-strict` generates from a problematic input anyway.                   |
-| `-d`, `--dry-run` | Report what would change; write nothing.                                                  |
+| Flag              | Notes                                                                                                            |
+| ----------------- | ---------------------------------------------------------------------------------------------------------------- |
+| `[config]`, `-c`  | Config module. Default: the first of the candidates below found in the working directory.                        |
+| `-s`, `--source`  | The `.ts` file declaring `GenApi` / `GenModel`, overriding the config.                                           |
+| `-o`, `--out-dir` | Root directory every target is written under, overriding the config.                                             |
+| `-v`, `--verbose` | Print a per-file `UPDATED` / `NO CHANGES` / `EXISTS, LEFT ALONE` / `DRIFTED, LEFT ALONE` line under each target. |
+| `--strict`        | On by default. `--no-strict` generates from a problematic input anyway.                                          |
+| `-d`, `--dry-run` | Report what would change; write nothing.                                                                         |
 
 Everything structural — targets, packages, hooks — lives in the config file. There are
 no flags for it, because a flag for `java.hooks` could not carry a function.
@@ -39,6 +39,10 @@ own directory**, so a config generates the same tree wherever it is invoked from
 | `0`  | Generated. Also the code for `--no-strict` with diagnostics: opting out of strict is opting out of them being fatal. |
 | `1`  | `strict` aborted on a problem with the input. The diagnostics are on stderr.                                         |
 | `2`  | The config could not be found, read, or did not export a configuration.                                              |
+
+A [drifted scaffold](configuration.md#drift) is named on **stderr** and still exits `0`: the
+file is yours, genffi did what it promised by leaving it alone, and a build that opted into a
+scaffold did not ask to be failed by one.
 
 ## Where the config lives
 

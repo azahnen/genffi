@@ -77,6 +77,13 @@ clean:
  */
 export const FACTORY = "NewInit";
 
+/**
+ * Whether — and how — to scaffold the factory file. `pkgImpl` wires each getter to the
+ * generated stubs' `New<Interface>()`; without it the getters `panic`, because genffi then
+ * has no constructor to name at all.
+ */
+export type InitCfg = { pkgImpl?: string };
+
 export const generateCgoWrapper = (
   name: string,
   api: ApiType,
@@ -87,6 +94,8 @@ export const generateCgoWrapper = (
   filePrefixes: Record<string, string> = {},
   lib: string = libraryName(module),
   factory: string = FACTORY,
+  /** Omitted means the consumer writes the factory, which is what genffi always did. */
+  init?: InitCfg,
 ) => {
   const result: Result = { name, files: [] };
 
@@ -107,8 +116,94 @@ export const generateCgoWrapper = (
     { path: `${pkg}/main/Makefile`, content: makefile(lib) },
   );
 
+  if (init) {
+    result.files.push(
+      generateFile(
+        "init",
+        "",
+        pkg,
+        filePrefixes,
+        generateInit(api, module, pkgApi, factory, init.pkgImpl),
+        `The factory \`InitLibrary\` calls, in the package next to the wrapper. genffi
+writes the shape — one getter per \`@singleton\`, which is what the generated
+\`cInit\` in \`main/clib.go\` requires — and stops there, because which
+implementation each one returns is yours to say.
+
+Written only when it is absent, so it is safe to edit: every later run finds
+it and leaves it alone. Delete it to get this scaffold back.
+
+The fingerprint below is how a later run tells that the definitions have moved
+on from what is here — it says so and still leaves the file alone. Keep the
+line to keep being told; remove it and nothing is reported.`,
+        true,
+      ),
+    );
+  }
+
   return result;
 };
+
+/**
+ * The scaffold for the one file genffi cannot finish: `<cgo.pkg>/init.go`.
+ *
+ * It exists because the wiring is the only place that names the consumer's **own**
+ * constructors. `go.impl` rewrites its stubs on every run, so a factory generated
+ * unconditionally would either be overwritten the moment it stopped pointing at
+ * `impl.New<X>()` or stay pointing at a method that panics. Written once and never again,
+ * it can be both: a compiling starting point and the consumer's file.
+ */
+export const generateInit =
+  (
+    api: ApiType,
+    module: string,
+    pkgApi: string,
+    factory: string = FACTORY,
+    pkgImpl?: string,
+  ): Generator =>
+  (_name: string, pkg: string): string => {
+    const singletons = api.interfaces.filter((i) => i.singleton);
+
+    const getter = (i: InterfaceType) => {
+      const name = firstLetterUpperCase(i.name);
+      const header = `func (${INIT_STUB}) ${name}() api.${name}`;
+
+      // With no `impl` package to name, the same words `go.impl`'s stubs use, since it is
+      // the same state: a shape that compiles and a body nobody has written yet. Over two
+      // lines, because a trailing `//` comment on a one-line body would comment out the
+      // closing brace.
+      return pkgImpl
+        ? `${header} { return impl.New${name}() }`
+        : `${header} {
+	// TODO: return your api.${name} implementation
+	panic("not implemented yet")
+}`;
+    };
+
+    const body = `type ${INIT_STUB} struct{}
+
+${singletons.map(getter).join("\n\n")}
+
+func ${factory}() ${INIT_STUB} { return ${INIT_STUB}{} }`;
+
+    // Same derivation as `generateClib`, for the same reason: an api with no `@singleton`
+    // at all still needs the factory — `InitLibrary` calls it unconditionally — and it
+    // then references neither package.
+    const imports = [
+      ...(body.includes("api.") ? [`\tapi "${module}/${pkgApi}"`] : []),
+      ...(body.includes("impl.") ? [`\timpl "${module}/${pkgImpl}"`] : []),
+    ];
+
+    return `package ${pkg}
+${imports.length > 0 ? `\nimport (\n${imports.join("\n")}\n)\n` : ""}
+${body}
+`;
+  };
+
+/**
+ * The type the scaffolded factory returns. Named for what it is: the getters are the
+ * consumer's to fill in, and the name is the first thing telling them so.
+ */
+const INIT_STUB = "initStub";
 
 export const generateClib =
   (

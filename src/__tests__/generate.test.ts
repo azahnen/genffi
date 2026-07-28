@@ -4,6 +4,7 @@ import {
   readdirSync,
   readFileSync,
   rmSync,
+  writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -78,6 +79,31 @@ describe("generate", () => {
       "all/schema/schema.json",
       "all/ts/validate.ts",
     ]);
+  });
+
+  // The Java target's two halves are independent, and a definitions file declaring only
+  // a `GenApi` is now a configuration genffi can express: `java.pkg` selects the model
+  // records, `java.api` the binding. It used to emit an `Identifiers.java` holding
+  // nothing and report MDL001 telling the author to declare a `GenModel` that no target
+  // would have read.
+  it("should emit the Java binding alone, from a source with no GenModel", () => {
+    const result = generate({
+      source: "src/common/__tests__/async.fixtures.ts",
+      outDir: `${out}/api-only`,
+      java: { api: { pkg: "com.example.api" } },
+    });
+
+    expect(result.diagnostics).toEqual([]);
+    expect(tree("api-only")).toEqual([
+      "api-only/java/com/example/api/BlobReader.java",
+      "api-only/java/com/example/api/Ffi.java",
+      "api-only/java/com/example/api/FfiException.java",
+      "api-only/java/com/example/api/ReadOnlyBlob.java",
+      "api-only/java/com/example/api/Store.java",
+      "api-only/java/com/example/api/StoreCfg.java",
+      "api-only/java/com/example/api/Stores.java",
+    ]);
+    expect(result.files.every((f) => f.target === "java.api")).toBe(true);
   });
 
   it("should leave a target's directory absent when it is not configured", () => {
@@ -252,6 +278,228 @@ describe("strict", () => {
     expect(diagnostics.map((d) => d.code)).toEqual(["CFG011"]);
     expect(files).toEqual([]);
     expect(existsSync(join(out, "empty-go"))).toBe(false);
+  });
+});
+
+// `go.cgo.init` is the one file genffi hands over: `InitLibrary` calls it and only the
+// consumer knows what each getter returns, so it is written once and then left alone.
+// Everything else in this file is asserted the other way round — regenerated on every run —
+// which is exactly why this one needs its own tests.
+describe("the factory scaffold", () => {
+  const scaffoldCfg = (dir: string): Cfg => ({
+    source: "examples/fold-model.ts",
+    outDir: `${out}/${dir}`,
+    go: {
+      pkgPrefix: "example",
+      module: "github.com/example/blobstore",
+      api: {},
+      cgo: { init: true },
+      impl: {},
+    },
+  });
+
+  const path = "go/example/internal/clib/init.go";
+
+  it("should write the factory, wired to the generated stubs", () => {
+    const { files } = generate(scaffoldCfg("scaffold"));
+    const scaffold = files.find((f) => f.path.endsWith("init.go"));
+
+    expect(scaffold).toEqual({
+      path: join(out, "scaffold", path),
+      status: "written",
+      target: "go.cgo",
+    });
+
+    const content = readFileSync(join(out, "scaffold", path), "utf8");
+
+    expect(content).toContain(
+      "func (initStub) Stores() api.Stores { return impl.NewStores() }",
+    );
+    expect(content).toContain("func NewInit() initStub");
+  });
+
+  // The point of the whole feature: a consumer's edit survives, and does not read as staleness
+  // either. The banner is kept, which is the realistic shape — the fingerprint in it is
+  // compared against the scaffold genffi *would* write, never against the body below it, so
+  // rewriting every line of that body is still `skipped`.
+  it("should leave an edited scaffold alone, and say so", () => {
+    const full = join(out, "scaffold-edited", path);
+
+    generate(scaffoldCfg("scaffold-edited"));
+
+    const mine = readFileSync(full, "utf8").replace(
+      "return impl.NewStores()",
+      "return myStores{}",
+    );
+    writeFileSync(full, mine);
+
+    const { files } = generate(scaffoldCfg("scaffold-edited"));
+
+    expect(files.find((f) => f.path.endsWith("init.go"))?.status).toBe(
+      "skipped",
+    );
+    expect(readFileSync(full, "utf8")).toBe(mine);
+  });
+
+  // The other half of that: an edit is not drift, but the definitions moving *is*. Here the
+  // factory name changes, so the scaffold genffi would write now differs from the one on
+  // disk — reported, never rewritten, because the file is the consumer's.
+  it("should report a scaffold the definitions have moved past", () => {
+    const full = join(out, "scaffold-drift", path);
+
+    generate(scaffoldCfg("scaffold-drift"));
+
+    const before = readFileSync(full, "utf8");
+    const moved = scaffoldCfg("scaffold-drift");
+
+    const { files } = generate({
+      ...moved,
+      go: { ...moved.go!, cgo: { init: true, factory: "Bootstrap" } },
+    });
+
+    expect(files.find((f) => f.path.endsWith("init.go"))?.status).toBe(
+      "drifted",
+    );
+    expect(readFileSync(full, "utf8")).toBe(before);
+  });
+
+  // A file genffi did not scaffold — the migration case, where a hand-written factory was
+  // moved into place — carries no fingerprint, so there is nothing to compare and nothing is
+  // claimed. Silence rather than a guess: reporting drift here would be reporting it against
+  // a file whose original genffi never saw.
+  it("should claim nothing about a file it did not scaffold", () => {
+    const full = join(out, "scaffold-foreign", path);
+
+    generate(scaffoldCfg("scaffold-foreign"));
+    writeFileSync(full, "package clib\n\n// hand-written, no banner\n");
+
+    const { files } = generate(scaffoldCfg("scaffold-foreign"));
+
+    expect(files.find((f) => f.path.endsWith("init.go"))?.status).toBe(
+      "skipped",
+    );
+  });
+
+  // The banner is the file's own account of what it is, and every *other* generated file
+  // says DO NOT EDIT — which `go vet`, `golangci-lint` and coverage tooling all key on to
+  // skip a file. On a file whose purpose is to be edited it would be a lie told to the
+  // reader and to the tooling at once.
+  it("should not claim DO NOT EDIT", () => {
+    const content = readFileSync(join(out, "scaffold", path), "utf8");
+
+    expect(content.split("\n")[0]).toBe(
+      "// Scaffolded by genffi. Yours to edit.",
+    );
+    expect(content).not.toContain("DO NOT EDIT");
+  });
+
+  // Off unless asked for: a project that already has its factory in that package under any
+  // other filename would get a second declaration of `NewInit` and stop compiling.
+  it("should not be written unless go.cgo.init is set", () => {
+    generate({
+      ...scaffoldCfg("no-scaffold"),
+      go: { ...scaffoldCfg("no-scaffold").go!, cgo: {} },
+    });
+
+    expect(existsSync(join(out, "no-scaffold", path))).toBe(false);
+  });
+});
+
+// `go.impl.scaffold` is the same treatment for the other fill-in-the-blanks file, with one
+// difference that decides whether it is safe at all: the rewrite it replaces *did something*
+// — it reported a method nobody had implemented — so the scaffolded form has to carry that
+// job somewhere else. It carries it in the pins, which `go-build.test.ts` shows failing.
+describe("the scaffolded stubs", () => {
+  const implCfg = (dir: string, scaffold: boolean): Cfg => ({
+    source: "examples/fold-model.ts",
+    outDir: `${out}/${dir}`,
+    go: {
+      pkgPrefix: "example",
+      module: "github.com/example/blobstore",
+      api: {},
+      impl: scaffold ? { scaffold: true } : {},
+    },
+  });
+
+  const impl = "go/example/impl/impl.go";
+  const gen = "go/example/impl/gen.go";
+
+  it("should write impl.go, pinned to each interface, and no gen.go", () => {
+    const { files } = generate(implCfg("stubs-scaffold", true));
+
+    expect(files.find((f) => f.target === "go.impl")).toEqual({
+      path: join(out, "stubs-scaffold", impl),
+      status: "written",
+      target: "go.impl",
+    });
+    expect(existsSync(join(out, "stubs-scaffold", gen))).toBe(false);
+
+    const content = readFileSync(join(out, "stubs-scaffold", impl), "utf8");
+
+    // One per interface, `@handle` and `@fold` included — those are the ones nothing else in
+    // a generated tree ever uses as an `api.X`.
+    for (const name of ["Stores", "Store", "BlobReader", "WritableBlob"]) {
+      expect(content).toContain(`var _ api.${name} = (*${name})(nil)`);
+    }
+
+    expect(content.split("\n")[0]).toBe(
+      "// Scaffolded by genffi. Yours to edit.",
+    );
+    expect(content).not.toContain("DO NOT EDIT");
+    expect(content).not.toContain("rewritten on every");
+  });
+
+  // Implementing a method is what this file is for, so it must not read as staleness: the
+  // fingerprint is compared against the scaffold genffi would write, not against the body.
+  it("should leave a filled-in impl.go alone", () => {
+    const full = join(out, "stubs-edited", impl);
+
+    generate(implCfg("stubs-edited", true));
+
+    const mine = readFileSync(full, "utf8").replaceAll(
+      'panic("not implemented yet")',
+      "return nil",
+    );
+    writeFileSync(full, mine);
+
+    const { files } = generate(implCfg("stubs-edited", true));
+
+    expect(files.find((f) => f.target === "go.impl")?.status).toBe("skipped");
+    expect(readFileSync(full, "utf8")).toBe(mine);
+  });
+
+  // The case the pins cannot cover on their own. They stop the *compiler* on a method the
+  // frozen file is missing, which is the important half — but a renamed or removed interface
+  // leaves a pin naming a type nobody declares any more, and the error then talks about the
+  // symbol rather than about the file being behind. This says it in genffi's own words.
+  it("should report a scaffold the definitions have moved past", () => {
+    const full = join(out, "stubs-drift", impl);
+
+    generate(implCfg("stubs-drift", true));
+
+    const before = readFileSync(full, "utf8");
+    const { files } = generate({
+      ...implCfg("stubs-drift", true),
+      source: "examples/model.ts",
+    });
+
+    expect(files.find((f) => f.target === "go.impl")?.status).toBe("drifted");
+    expect(readFileSync(full, "utf8")).toBe(before);
+  });
+
+  // Unset is the behavior every existing consumer has: `gen.go`, rewritten, banner and all.
+  // Flipping that silently would freeze a file they have never treated as theirs.
+  it("should keep rewriting gen.go when unset", () => {
+    generate(implCfg("stubs-rewritten", false));
+
+    const content = readFileSync(join(out, "stubs-rewritten", gen), "utf8");
+
+    expect(existsSync(join(out, "stubs-rewritten", impl))).toBe(false);
+    expect(content.split("\n")[0]).toBe(
+      "// Code generated by genffi. DO NOT EDIT.",
+    );
+    expect(content).toContain("rewritten on every");
+    expect(content).not.toContain("var _ api.");
   });
 });
 

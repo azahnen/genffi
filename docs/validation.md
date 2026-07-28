@@ -56,22 +56,28 @@ once.
 
 ## Configuration
 
-| Code     | Meaning                                                                                                                                                |
-| -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `CFG001` | `source` is missing or empty.                                                                                                                          |
-| `CFG002` | `source` is not a `.ts` file.                                                                                                                          |
-| `CFG003` | `source` does not exist. Paths resolve against the current working directory, which the message reports.                                               |
-| `CFG004` | No target configured — at least one of `schema`, `ts`, `java`, `go`.                                                                                   |
-| `CFG005` | _Retired._ It required a `basePath` on every target; `path` replaced it and defaults to the target's own key, so the shape it reported cannot occur.   |
-| `CFG006` | `java` has no `pkg`.                                                                                                                                   |
-| `CFG007` | `go` has no `module`.                                                                                                                                  |
-| `CFG008` | `go.cgo` or `go.impl` without `go.api`. Both are only read when `api` is set, so today this configuration silently generates nothing for either.       |
-| `CFG009` | `ts` without `schema`. The generated validators import the emitted `schema.json` at runtime, and nothing else writes it.                               |
-| `CFG010` | `java.api.pkg` set equal to `java.pkg`. A `GenModel` and a `GenApi` type of the same name would write the same file, the second overwriting the first. |
-| `CFG011` | `go` is configured but selects no generator. Unlike `java`, every Go target hangs off a sub-key, so a bare `go` block writes nothing at all.           |
+| Code     | Meaning                                                                                                                                                                      |
+| -------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `CFG001` | `source` is missing or empty.                                                                                                                                                |
+| `CFG002` | `source` is not a `.ts` file.                                                                                                                                                |
+| `CFG003` | `source` does not exist. Paths resolve against the current working directory, which the message reports.                                                                     |
+| `CFG004` | No target configured — at least one of `schema`, `ts`, `java`, `go`.                                                                                                         |
+| `CFG005` | _Retired._ It required a `basePath` on every target; `path` replaced it and defaults to the target's own key, so the shape it reported cannot occur.                         |
+| `CFG006` | `java` selects no generator — neither `pkg` (the `GenModel` records) nor `api` (the `GenApi` binding).                                                                       |
+| `CFG007` | `go` has no `module`.                                                                                                                                                        |
+| `CFG008` | `go.cgo` or `go.impl` without `go.api`. Both are only read when `api` is set, so today this configuration silently generates nothing for either.                             |
+| `CFG009` | `ts` without `schema`. The generated validators import the emitted `schema.json` at runtime, and nothing else writes it.                                                     |
+| `CFG010` | `java.api.pkg` set equal to `java.pkg`. A `GenModel` and a `GenApi` type of the same name would write the same file, the second overwriting the first.                       |
+| `CFG011` | `go` is configured but selects no generator. Unlike `java`, every Go target hangs off a sub-key, so a bare `go` block writes nothing at all.                                 |
+| `CFG012` | `java.api` without `java.pkg` and without `java.api.pkg`. The binding's package defaults to `<java.pkg>.api`, so with the model half off there is nothing to derive it from. |
 
 A retired code is **not reused**. The row stays so that an old build log naming it can
 still be looked up.
+
+`java` has **two independent halves**: `java.pkg` selects the `GenModel` records,
+`java.api` the `GenApi` binding, and either alone is a complete configuration. So a
+definitions file declaring no `GenModel` at all is fine as long as `java.pkg` is unset —
+that is what makes `MDL001` below not apply to an api-only build.
 
 `go.pkgPrefix` may be omitted or `""` — both mean "no package prefix", which is what the
 real downstream consumer uses. Neither is ever reported.
@@ -116,8 +122,10 @@ on.
 
 ## `GenModel`
 
-Model rules only run when a model-consuming target (`schema`, `ts`, `java`,
-`go.model`) is configured.
+Model rules only run when a model-consuming target (`schema`, `ts`, `java.pkg`,
+`go.model`) is configured. `java.pkg` rather than `java`: the Java target's `api` half
+comes from `GenApi` and consumes no model, so `java: { api: { pkg } }` reports none of
+these.
 
 | Code     | Meaning                                                                                                                                        | See                                                |
 | -------- | ---------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------- |

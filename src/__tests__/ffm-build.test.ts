@@ -89,23 +89,9 @@ const write = (dir: string, files: File[]) => {
   }
 };
 
-/**
- * The one file a consumer writes by hand — `InitLibrary` asks `clib.NewInit()` for every
- * singleton. Same shape as `go-build.test.ts`'s.
- */
-const init = `package clib
-
-import (
-	api "${MODULE}/${PKG}/api"
-	impl "${MODULE}/${PKG}/impl"
-)
-
-type initStub struct{}
-
-func (initStub) Factory() api.Factory { return impl.NewFactory() }
-
-func NewInit() initStub { return initStub{} }
-`;
+// The factory `InitLibrary` asks for the singleton used to be hand-written here, in the
+// same shape `go-build.test.ts` wrote it. `go.cgo.init` scaffolds it now, so the run below
+// takes genffi's own — see the `generateCgoWrapper` call.
 
 /**
  * A real implementation, not the generated stubs — those panic, and a round trip needs
@@ -498,11 +484,24 @@ it.skipIf(!go || !make || !jdk)(
 
     write(root, [
       ...generateGoApi("api", api, `${PKG}/api`, [], {}).files,
-      ...generateCgoWrapper("cgo", api, clib, `${PKG}/api`, MODULE, [], {}, LIB)
-        .files,
+      // `init` scaffolded rather than hand-written, which is what makes this the one test
+      // that runs it: the scaffold names `impl.NewFactory()`, and `impl` below is a real
+      // implementation, so the value crossing the boundary comes through a factory nobody
+      // wrote.
+      ...generateCgoWrapper(
+        "cgo",
+        api,
+        clib,
+        `${PKG}/api`,
+        MODULE,
+        [],
+        {},
+        LIB,
+        undefined,
+        { pkgImpl: `${PKG}/impl` },
+      ).files,
       ...generateJavaApi("java", api, JPKG, LIB).files,
       { path: "go.mod", content: `module ${MODULE}\n\ngo 1.24\n` },
-      { path: `${clib}/init.go`, content: init },
       { path: `${PKG}/impl/impl.go`, content: impl },
       { path: `${JPKG.replaceAll(".", "/")}/Main.java`, content: main },
     ]);

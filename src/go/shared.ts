@@ -1,5 +1,5 @@
 import type { FunctionType } from "../common/api.ts";
-import { generated } from "../common/generated.ts";
+import { generated, scaffolded } from "../common/generated.ts";
 import type { Generator } from "../common/index.js";
 import { firstLetterUpperCase } from "../common/schema.ts";
 import { go } from "./lang.ts";
@@ -26,6 +26,11 @@ export const generateFile = (
   filePrefixes: Record<string, string>,
   generate: Generator,
   note?: string,
+  /**
+   * A file the consumer owns from the first run on: it carries the scaffold banner
+   * instead of `DO NOT EDIT`, and `write()` leaves it alone once it exists.
+   */
+  scaffold: boolean = false,
 ) => {
   const dir = pkg.replaceAll(".", "/");
   const file = getName(name, ns, filePrefixes);
@@ -37,7 +42,13 @@ export const generateFile = (
 
   // Ahead of `package …`, which is where Go requires it: the line is only recognized
   // before the first non-comment line of the file.
-  return { path: `${dir}/${file}.go`, content: generated(code, "//", note) };
+  return {
+    path: `${dir}/${file}.go`,
+    content: scaffold
+      ? scaffolded(code, "//", note)
+      : generated(code, "//", note),
+    ...(scaffold ? { once: true } : {}),
+  };
 };
 
 const lastElem = (path: string) => {

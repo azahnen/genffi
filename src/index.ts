@@ -110,6 +110,40 @@ export type GoCgoCfg = GoPkgCfg & {
    * emitted the wrapper next to, and the `cInit` interface is generated to match the api.
    */
   factory?: string;
+  /**
+   * Scaffold that factory — `<cgo.pkg>/init.go`, one getter per `@singleton`, wired to
+   * `impl.New<Interface>()` when `go.impl` is configured and `panic`ing otherwise.
+   *
+   * **Written once**: every run after the first finds the file and leaves it alone,
+   * however far it has diverged, which is what makes it editable at all. Delete it to get
+   * the scaffold back.
+   *
+   * Off by default, and not because the file is optional — `InitLibrary` always calls it.
+   * A project that already has its factory in that package under any other filename would
+   * get a second declaration of the same function and stop compiling, and genffi does not
+   * read the consumer's package to find out.
+   */
+  init?: boolean;
+};
+
+export type GoImplCfg = GoPkgCfg & {
+  /**
+   * Write the skeletons **once**, as `impl.go`, instead of rewriting `gen.go` on every run:
+   * the same scaffold treatment as `go.cgo.init`, for the other file whose purpose is to be
+   * filled in.
+   *
+   * The rewrite is not just a default, it does a job — a method added to `GenApi` shows up
+   * in `gen.go` on the next run, which is what the banner means by "the list of what is
+   * still missing". Freezing the file would throw that away silently, so the scaffolded form
+   * pins each type to its interface with a `var _ api.X = (*X)(nil)` line: the missing method
+   * then stops the *compiler*, by name, instead of appearing in a file you have to read.
+   *
+   * Off by default, and the migration is a `git mv gen.go impl.go` — `write()` only looks at
+   * whether the file exists, so whatever you had filled in survives and is never touched
+   * again. Without the rename, the frozen `impl.go` and the stale `gen.go` would declare the
+   * same types twice and the package would not compile.
+   */
+  scaffold?: boolean;
 };
 
 export type GoModelCfg = GoPkgCfg & {
@@ -134,26 +168,40 @@ export type GoCfg = GenCfg & {
   pkgPrefix?: string;
   model?: GoModelCfg;
   api?: GoPkgCfg;
-  impl?: GoPkgCfg;
+  impl?: GoImplCfg;
   cgo?: GoCgoCfg;
 };
 
 /**
  * The `GenApi`-driven half of the Java target: a `java.lang.foreign` binding to the
- * shared library the CGo wrapper becomes. Independent of the `GenModel` half above, which
- * is emitted whenever `java` is set at all.
+ * shared library the CGo wrapper becomes. Independent of the `GenModel` half, which is
+ * emitted whenever `java.pkg` is set.
  *
  * Requires **Java 22 or later** on the consuming side — that is where FFM left preview.
  * The model records still compile on 17.
  */
 export type JavaApiCfg = {
-  /** Defaults to `<java.pkg>.api`, kept apart so the two halves cannot collide (CFG010). */
+  /**
+   * Defaults to `<java.pkg>.api`, kept apart so the two halves cannot collide (CFG010).
+   * Required when there is no `java.pkg` to derive it from (CFG012).
+   */
   pkg?: string;
   /** Defaults to `go.cgo.lib`, then to the last segment of `go.module`. */
   lib?: string;
 };
 
-export type JavaCfg = GenLangCfg & {
+export type JavaCfg = GenCfg & {
+  /**
+   * The package the `GenModel` records declare — and the switch that selects them. Set it
+   * and the model half is emitted, exactly as it always was; leave it out and `java`
+   * generates the `api` binding alone.
+   *
+   * It used to be required, which made `GenModel` required too: a definitions file
+   * declaring only a `GenApi` reported MDL001 and got an `Identifiers.java` holding
+   * nothing. Now that the Java target has a `GenApi` half of its own, that is a
+   * configuration genffi can express.
+   */
+  pkg?: string;
   classSuffixes?: string[];
   additionalClasses?: ClassGenerators;
   hooks?: Hooks;
@@ -358,24 +406,37 @@ export const generate = (cfg: Cfg): GenerateResult => {
   if (java) {
     const javaBase = basePathOf(cfg, java, "java");
 
-    const code: Result = generateJava(
-      java.label || "Java code",
-      schema.obj,
-      java.pkg,
-      dataNs,
-      java.classSuffixes || [],
-      java.additionalClasses || [],
-      java.hooks,
-      java.jacksonPkg,
-    );
+    // The model half is selected by `java.pkg`, not by the `java` key alone. Emitting it
+    // unconditionally made `GenModel` a requirement of the Java target as a whole: a
+    // definitions file with only a `GenApi` still got an `Identifiers.java` holding no
+    // consts and no enums, and MDL001 on top of it. `java.api` is now reachable on its
+    // own, which is the whole point of it coming from the other extraction pass.
+    if (java.pkg) {
+      const code: Result = generateJava(
+        java.label || "Java code",
+        schema.obj,
+        java.pkg,
+        dataNs,
+        java.classSuffixes || [],
+        java.additionalClasses || [],
+        java.hooks,
+        java.jacksonPkg,
+      );
 
-    emit(code, javaBase, "java");
+      emit(code, javaBase, "java");
+    }
 
     if (java.api) {
       const binding: Result = generateJavaApi(
         java.label || "Java API",
         api,
-        java.api.pkg || `${java.pkg}.api`,
+        // `<java.pkg>.api` only when there is a `java.pkg` to derive it from. The bare
+        // `api` is a **guard, not a case**: `java.api` with neither package set is
+        // CFG012, and a configuration diagnostic returns from `generate()` before any
+        // generator runs, with or without `strict`. It stays for a caller driving
+        // `generateJavaApi` through some other path, where a single-segment package at
+        // least compiles.
+        java.api.pkg || (java.pkg ? `${java.pkg}.api` : "api"),
         java.api.lib ||
           go?.cgo?.lib ||
           (go?.module ? libraryName(go.module) : "genffi"),
@@ -423,6 +484,13 @@ export const generate = (cfg: Cfg): GenerateResult => {
           {},
           go.cgo.lib,
           go.cgo.factory,
+          // The scaffolded getters can only name a constructor genffi knows exists, which
+          // is the `impl` target's `New<Interface>()` and nothing else. Without that
+          // target they `panic` instead, and the file is still worth writing: the shape,
+          // the imports and the factory signature are the part that is easy to get wrong.
+          go.cgo.init
+            ? { pkgImpl: go.impl && `${goPkgPrefix}${go.impl.pkg || "impl"}` }
+            : undefined,
         );
 
         emit(code, goBase, "go.cgo");
@@ -437,6 +505,7 @@ export const generate = (cfg: Cfg): GenerateResult => {
           go.module,
           [],
           {},
+          go.impl.scaffold,
         );
 
         emit(code, goBase, "go.impl");

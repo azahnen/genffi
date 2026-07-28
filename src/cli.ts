@@ -132,10 +132,39 @@ try {
   const written = files.filter((f) => f.status === "written").length;
   const verb = cfg.dryRun ? "would write" : "wrote";
 
+  // A scaffold that already exists is reported separately from the up-to-date count, since
+  // "up to date" is a claim about content and this one was never compared — see
+  // `WriteStatus` in `common/io.ts`.
+  const skipped = files.filter((f) => f.status === "skipped").length;
+  const drifted = files.filter((f) => f.status === "drifted");
+
+  const notes = [
+    ...(written === 0 ? ["everything up to date"] : []),
+    ...(skipped > 0
+      ? [`${skipped} scaffold${skipped === 1 ? "" : "s"} left alone`]
+      : []),
+    ...(drifted.length > 0 ? [`${drifted.length} drifted — see above`] : []),
+  ];
+
+  // On stderr and above the summary, because a drifted scaffold is the one outcome of a
+  // successful run that asks the reader to go and do something. Not an error: the file is
+  // *theirs*, genffi did exactly what it promised by leaving it alone, and a build that
+  // enabled a scaffold did not ask to be failed by one. Hence no exit code of its own —
+  // same reasoning as `--no-strict` diagnostics two blocks up.
+  if (drifted.length > 0) {
+    err(
+      `genffi: ${drifted.length} scaffold${drifted.length === 1 ? " has" : "s have"} fallen behind the definitions and ${drifted.length === 1 ? "was" : "were"} left alone:
+
+${drifted.map((f) => `  - ${show(f.path)}`).join("\n")}
+
+Move ${drifted.length === 1 ? "it" : "them"} aside and re-run to get the current version, then merge your code back in.\n`,
+    );
+  }
+
   out(
     files.length === 0
       ? "genffi: nothing to generate"
-      : `genffi: ${verb} ${written} of ${files.length} file${files.length === 1 ? "" : "s"} to ${show(cfg.outDir as string)}${written === 0 ? " (everything up to date)" : ""}`,
+      : `genffi: ${verb} ${written} of ${files.length} file${files.length === 1 ? "" : "s"} to ${show(cfg.outDir as string)}${notes.length > 0 ? ` (${notes.join(", ")})` : ""}`,
   );
 } catch (error) {
   err(error instanceof Error ? error.message : String(error));

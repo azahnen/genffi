@@ -135,9 +135,9 @@ A `@handle` object crosses as an `int64` index into a table the library owns.
 ## Initialization
 
 Call `InitLibrary()` once, before anything else. It constructs every `@singleton` by
-calling `clib.NewInit()`, which is the one function
-[you have to write yourself](api-contract.md#singleton). Any other export called first
-dereferences a nil interface.
+calling `clib.NewInit()`, the one function
+[you own rather than genffi](api-contract.md#singleton) — scaffolded for you, once, with
+`go.cgo.init`. Any other export called first dereferences a nil interface.
 
 ---
 

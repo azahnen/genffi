@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
-import { type ApiType, generateApi } from "../common/api.ts";
+import { generateApi } from "../common/api.ts";
 import type { File } from "../common/io.ts";
 import {
   generateCgoWrapper,
@@ -51,34 +51,10 @@ const write = (dir: string, files: File[]) => {
   }
 };
 
-/**
- * The one file a consumer is expected to write by hand: `InitLibrary` asks
- * `clib.NewInit()` for every singleton, and the generated stubs are what it hands back.
- * Derived from the api rather than hardcoded, so a fixture with different singletons
- * needs no test change.
- */
-const initStub = (api: ApiType): string => {
-  const singletons = api.interfaces.filter((i) => i.singleton);
-
-  return `package clib
-
-import (
-	api "${module}/${pkg}/api"
-	impl "${module}/${pkg}/impl"
-)
-
-type initStub struct{}
-
-${singletons
-  .map(
-    (i) =>
-      `func (initStub) ${i.name}() api.${i.name} { return impl.New${i.name}() }`,
-  )
-  .join("\n")}
-
-func NewInit() initStub { return initStub{} }
-`;
-};
+// The factory `InitLibrary` calls used to be hand-written here — derived from the api, so
+// that a fixture with different singletons needed no test change. `go.cgo.init` now
+// scaffolds exactly that file, so the suite takes genffi's own and the compiler is what
+// says it is right: eight fixtures' worth of `go build ./...` over a factory nobody wrote.
 
 type Case = {
   /** directory name under the temp root, and the test's label */
@@ -122,6 +98,9 @@ const build = ({ name, source, model }: Case) => {
       module,
       [],
       {},
+      undefined,
+      undefined,
+      { pkgImpl: `${pkg}/impl` },
     ).files,
     ...generateGoStubs("impl", api, `${pkg}/impl`, `${pkg}/api`, module, [], {})
       .files,
@@ -143,7 +122,6 @@ const build = ({ name, source, model }: Case) => {
   }
 
   writeFileSync(join(dir, "go.mod"), `module ${module}\n\ngo 1.24\n`);
-  writeFileSync(join(dir, pkg, "internal/clib/init.go"), initStub(api));
 
   return dir;
 };
@@ -194,6 +172,106 @@ describe.skipIf(!go)(`go build (${go})`, () => {
     },
     120_000,
   );
+
+  // `go.impl.scaffold`: the skeletons written once rather than rewritten, each section
+  // pinned to its interface with `var _ api.X = (*X)(nil)`. Those lines are the whole point
+  // of that mode — they are what reports a method nobody implemented, once the file has
+  // stopped being regenerated — and only a compiler can say they hold. Every `@handle` and
+  // `@fold` type gets one too, and nothing else in the tree ever uses those as an `api.X`.
+  it("should compile the scaffolded stubs, pins and all", () => {
+    const dir = join(root, "stub-scaffold");
+    const api = generateApi("examples/fold-model.ts");
+
+    write(dir, [
+      ...generateGoApi("api", api, `${pkg}/api`, [], {}).files,
+      ...generateGoStubs(
+        "impl",
+        api,
+        `${pkg}/impl`,
+        `${pkg}/api`,
+        module,
+        [],
+        {},
+        true,
+      ).files,
+      { path: "go.mod", content: `module ${module}\n\ngo 1.24\n` },
+    ]);
+
+    expect(run(dir, ["build", "./..."])).toBe("");
+  }, 120_000);
+
+  // The other direction, and the one that decides whether `go.impl.scaffold` is safe: a
+  // frozen file that has fallen behind the api must *stop compiling*. This is what the
+  // rewrite used to deliver by regenerating the file, so if the pin does not fail here,
+  // scaffolding the stubs loses the signal instead of moving it.
+  it("should stop compiling when a scaffolded type falls behind the api", () => {
+    const dir = join(root, "stub-scaffold-stale");
+    const api = generateApi("examples/fold-model.ts");
+
+    // The file as it would look after `GenApi` grew a method: everything the consumer wrote,
+    // minus one method the api declares.
+    const stale = generateGoStubs(
+      "impl",
+      api,
+      `${pkg}/impl`,
+      `${pkg}/api`,
+      module,
+      [],
+      {},
+      true,
+    ).files.map((file) => ({
+      ...file,
+      content: file.content.replace(
+        /\nfunc \(s \*Stores\) Open\([^)]*\)[^\n]*\{\n[^\n]*\n\}\n/,
+        "\n",
+      ),
+    }));
+
+    // A guard on the surgery: a regex that stopped matching would leave a complete file and
+    // the expectations below would pass for the wrong reason.
+    expect(stale[0].content).not.toContain(") Open(");
+    expect(stale[0].content).toContain("var _ api.Stores = (*Stores)(nil)");
+
+    write(dir, [
+      ...generateGoApi("api", api, `${pkg}/api`, [], {}).files,
+      ...stale,
+      { path: "go.mod", content: `module ${module}\n\ngo 1.24\n` },
+    ]);
+
+    const output = run(dir, ["build", "./..."]);
+
+    expect(output).toContain("does not implement api.Stores");
+    expect(output).toContain("Open");
+  }, 120_000);
+
+  // Every case above compiles the scaffold wired to `impl.New<X>()`. This is its other
+  // half: with no `go.impl` configured there is no constructor to name, so each getter
+  // gets a `panic` body instead — and that variant is Go nobody else compiles. It is also
+  // the one where the emitter can quietly ruin the file, since a trailing `//` comment on
+  // a one-line body comments out the closing brace with it.
+  it("should compile a factory scaffold with no impl package", () => {
+    const dir = join(root, "scaffold-no-impl");
+    const api = generateApi("examples/fold-model.ts");
+
+    write(dir, [
+      ...generateGoApi("api", api, `${pkg}/api`, [], {}).files,
+      ...generateCgoWrapper(
+        "cgo",
+        api,
+        `${pkg}/internal/clib`,
+        `${pkg}/api`,
+        module,
+        [],
+        {},
+        undefined,
+        undefined,
+        {},
+      ).files,
+      { path: "go.mod", content: `module ${module}\n\ngo 1.24\n` },
+    ]);
+
+    expect(run(dir, ["build", "./..."])).toBe("");
+  }, 120_000);
 
   // A build proves the converters *type*-check. It cannot see a missing dereference or a
   // slice walked at the wrong stride, which is the half of #43 that would still have been

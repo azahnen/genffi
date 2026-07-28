@@ -89,7 +89,7 @@ compile.
 
 | Tag          | Meaning                                                                                                                                                                     |
 | ------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `@singleton` | One global instance, created in the generated `InitLibrary()` via `clib.NewInit()` — which **you** must write.                                                              |
+| `@singleton` | One global instance, created in the generated `InitLibrary()` via `clib.NewInit()` — the one function **you** own, scaffolded once with `go.cgo.init`.                      |
 | `@handle`    | Stateful object passed across the FFI boundary as an `int64` index into a generated handle table (`<type>_handles`). Returned by factory methods, consumed by later calls.  |
 | `@fold`      | A lightweight accessor object whose methods are **inlined** into the parent's call chain instead of getting their own handle — avoids a round-trip for cheap value objects. |
 
@@ -183,7 +183,7 @@ rendered per target (e.g. a Java `Identifiers` interface, Go `const` blocks).
 | **Go model**       | Structs, interfaces, constructors w/ defaults, consts, enums                               | ✅ Stable                                      |
 | **Go api**         | Go `interface` definitions for the API                                                     | ✅ Stable                                      |
 | **Go CGo wrapper** | `package main` with `//export`ed C-ABI functions, C typedefs, handle tables, `InitLibrary` | ✅ The centerpiece                             |
-| **Go stubs**       | Impl skeletons (`panic("not implemented yet")`) to fill in                                 | ✅ Stable                                      |
+| **Go stubs**       | Impl skeletons (`panic("not implemented yet")`) to fill in, rewritten or scaffolded once   | ✅ Stable                                      |
 | **Shared library** | A `Makefile` next to the wrapper that links it with `-buildmode=c-shared`                  | ✅ Stable                                      |
 | **TS validators**  | Ajv-based `validate.ts`                                                                    | ✅ Runs; `ajv` is the consumer's to install    |
 | **JS / N-API**     | _Currently a copy of the Go CGo wrapper_                                                   | ❌ Incomplete — not real Node bindings yet     |
@@ -338,21 +338,22 @@ defaults to `false` so that a new rule can never break an existing build.
 
 ### Config reference
 
-| Field     | Type                                                                       | Notes                                                                                                               |
-| --------- | -------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
-| `source`  | `string`                                                                   | The `.ts` file containing your `GenApi`/`GenModel` definitions. In a config file, defaults to that file.            |
-| `outDir`  | `string?`                                                                  | Root every target's `path` is resolved against. Default `.`.                                                        |
-| `strict`  | `boolean?`                                                                 | Abort on a problem with the input. Default `false` for `generate()`, `true` for the CLI.                            |
-| `verbose` | `boolean?`                                                                 | Log per-file `UPDATED` / `NO CHANGES`.                                                                              |
-| `dryRun`  | `boolean?`                                                                 | Compare against disk and report, but write nothing.                                                                 |
-| `schema`  | `{ path?, label? }?`                                                       | Emit JSON Schema.                                                                                                   |
-| `ts`      | `{ path?, label?, commandNs?, commandBase? }?`                             | Emit Ajv validators. The two names key the `validate<Ns>` dispatcher; default `Command` / `Base`.                   |
-| `java`    | `{ pkg, path?, classSuffixes?, additionalClasses?, hooks?, jacksonPkg? }?` | Emit Java. `hooks` and `additionalClasses` allow project-specific extension; `jacksonPkg` reaches a shaded Jackson. |
-| `go`      | `GoCfg?`                                                                   | Emit Go. Sub-keys `model` / `api` / `cgo` / `impl` each toggle their generator; `cgo` and `impl` need `api`.        |
+| Field     | Type                                                                              | Notes                                                                                                                                                                                                                                                       |
+| --------- | --------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `source`  | `string`                                                                          | The `.ts` file containing your `GenApi`/`GenModel` definitions. In a config file, defaults to that file.                                                                                                                                                    |
+| `outDir`  | `string?`                                                                         | Root every target's `path` is resolved against. Default `.`.                                                                                                                                                                                                |
+| `strict`  | `boolean?`                                                                        | Abort on a problem with the input. Default `false` for `generate()`, `true` for the CLI.                                                                                                                                                                    |
+| `verbose` | `boolean?`                                                                        | Log per-file `UPDATED` / `NO CHANGES` / `LEFT ALONE`.                                                                                                                                                                                                       |
+| `dryRun`  | `boolean?`                                                                        | Compare against disk and report, but write nothing.                                                                                                                                                                                                         |
+| `schema`  | `{ path?, label? }?`                                                              | Emit JSON Schema.                                                                                                                                                                                                                                           |
+| `ts`      | `{ path?, label?, commandNs?, commandBase? }?`                                    | Emit Ajv validators. The two names key the `validate<Ns>` dispatcher; default `Command` / `Base`.                                                                                                                                                           |
+| `java`    | `{ pkg?, api?, path?, classSuffixes?, additionalClasses?, hooks?, jacksonPkg? }?` | Emit Java. `pkg` selects the `GenModel` records and `api` the `GenApi` binding — either alone is enough, so a model-free definitions file is fine. `hooks` and `additionalClasses` allow project-specific extension; `jacksonPkg` reaches a shaded Jackson. |
+| `go`      | `GoCfg?`                                                                          | Emit Go. Sub-keys `model` / `api` / `cgo` / `impl` each toggle their generator; `cgo` and `impl` need `api`. `cgo.init` scaffolds the factory you own; `impl.scaffold` writes the skeletons once instead of rewriting them.                                 |
 
 `generate()` returns `{ diagnostics, files }` — everything wrong with the input whether
-or not `strict` acted on it, and every file produced, marked `written` or `unchanged`.
-Files are written only when their content changes.
+or not `strict` acted on it, and every file produced, marked `written`, `unchanged`,
+`skipped` or `drifted`. Files are written only when their content changes, and a scaffold
+is never rewritten at all — only reported when the definitions have moved past it.
 
 Full reference, including path composition and the sub-target defaults:
 [`docs/configuration.md`](./docs/configuration.md). Diagnostic codes:

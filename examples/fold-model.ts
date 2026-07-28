@@ -41,8 +41,10 @@ export namespace GenApi {
 
   /**
    * The one globally reachable object. `InitLibrary()` creates it by calling
-   * `clib.NewInit()`, which you have to write by hand — it is the single obligation
-   * genffi places on the implementation side.
+   * `clib.NewInit()` — the single obligation genffi places on the implementation side,
+   * and the one file it does not own. `go.cgo.init` below scaffolds it once (see
+   * `gen-fold/example/internal/clib/init.go`, which carries no `DO NOT EDIT` banner
+   * because from the first run on it is the consumer's file).
    * @singleton
    */
   export interface Stores {
@@ -162,7 +164,10 @@ export default {
     pkgPrefix: "example",
     module: "github.com/example/blobstore",
     api: {},
-    cgo: {},
+    // `init` scaffolds the factory `InitLibrary` calls, wired to the `impl` stubs below —
+    // written once, so re-running this example never touches it again. It is the only
+    // committed file here that genffi does not rewrite.
+    cgo: { init: true },
     impl: {},
   },
 } satisfies Config;

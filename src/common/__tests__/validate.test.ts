@@ -69,7 +69,7 @@ describe("validateCfg", () => {
     ).toEqual([]);
   });
 
-  it("should require java.pkg and go.module", () => {
+  it("should require a java half and go.module", () => {
     const codes = validateCfg({
       source: "examples/model.ts",
       java: { path: "out", pkg: "" },
@@ -82,6 +82,29 @@ describe("validateCfg", () => {
 
     expect(codes).toContain("CFG006");
     expect(codes).toContain("CFG007");
+  });
+
+  // `java.pkg` selects the `GenModel` records and `java.api` the `GenApi` binding, so
+  // either one alone is a complete configuration — the binding stopped needing a model
+  // when it grew its own extraction pass. CFG006 is about neither being set.
+  it("should accept java.api without java.pkg", () => {
+    expect(
+      validateCfg({
+        source: "examples/model.ts",
+        java: { api: { pkg: "com.example.api" } },
+      }),
+    ).toEqual([]);
+  });
+
+  // With the model half off there is no `<java.pkg>.api` to default to, and an empty
+  // package is not something javac accepts from a file in a directory.
+  it("should require java.api.pkg when there is no java.pkg", () => {
+    expect(
+      validateCfg({
+        source: "examples/model.ts",
+        java: { api: {} },
+      }).map((d) => d.code),
+    ).toEqual(["CFG012"]);
   });
 
   // Every Go generator hangs off a sub-target, so unlike `java` — whose model half comes
@@ -450,6 +473,18 @@ describe("validateModel", () => {
           source: "x.ts",
           go: { path: "o", module: "m", api: {} },
         },
+      ),
+    ).toEqual([]);
+  });
+
+  // `java.api` comes from the other extraction pass entirely, so it is not a model target
+  // — MDL001 used to tell the author of an api-only definitions file to declare a
+  // `GenModel` that nothing would have read.
+  it("should not count java.api as a model target", () => {
+    expect(
+      validateModel(
+        { obj: { definitions: {} }, namespaces: [] },
+        { source: "x.ts", java: { api: { pkg: "com.example.api" } } },
       ),
     ).toEqual([]);
   });

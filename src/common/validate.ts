@@ -99,11 +99,26 @@ export const validateCfg = (cfg: Cfg): Diagnostic[] => {
     });
   }
 
-  if (java && !java.pkg) {
+  // `java.pkg` selects the `GenModel` half, `java.api` the `GenApi` one. Either alone is
+  // a complete configuration — the api binding stopped needing a model when it grew its
+  // own extraction pass — so what is reported is neither of them, the `java` counterpart
+  // of CFG011.
+  if (java && !java.pkg && !java.api) {
     diagnostics.push({
       code: "CFG006",
       message:
-        "`java.pkg` is required — it is the package the records declare.",
+        "`java` selects no generator — set `java.pkg` to emit the `GenModel` records, add `java.api` to emit the `GenApi` binding, or drop `java`.",
+    });
+  }
+
+  // The default is `<java.pkg>.api`, which needs a `java.pkg`. Without either there is no
+  // package for the binding to declare, and Java has no way to spell "no package" that
+  // `javac` will take from a file in a directory.
+  if (java?.api && !java.pkg && !java.api.pkg) {
+    diagnostics.push({
+      code: "CFG012",
+      message:
+        "`java.api.pkg` is required when there is no `java.pkg` — the binding's package defaults to `<java.pkg>.api`, and with the model half switched off there is nothing to derive it from.",
     });
   }
 
@@ -713,10 +728,14 @@ export const validateModel = (
 ): Diagnostic[] => {
   const diagnostics: Diagnostic[] = [];
   const definitions: Record<string, any> = schema.obj?.definitions ?? {};
+  // `cfg.java.pkg`, not `cfg.java`: the Java target has two independent halves and only
+  // the `GenModel` one is selected here. A config asking for `java.api` alone needs no
+  // model at all, and reporting MDL001 for it told the author to declare a `GenModel`
+  // that nothing would read.
   const modelTargets = [
     cfg.schema && "schema",
     cfg.ts && "ts",
-    cfg.java && "java",
+    cfg.java?.pkg && "java",
     cfg.go?.model && "go.model",
   ].filter(Boolean) as string[];
 

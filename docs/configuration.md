@@ -48,7 +48,7 @@ const { diagnostics, files } = generate({
 | `source`  | `string`   | **Required by `generate()`**; optional in a config file, where it defaults to the config module itself. Path to the one `.ts` file declaring `GenApi` / `GenModel`. A single file — imports are not followed for the model pass. **(CFG001–003)** |
 | `outDir`  | `string?`  | Root every target's `path` is resolved against. Default `.`.                                                                                                                                                                                      |
 | `strict`  | `boolean?` | Abort on the first stage that finds a problem. Default `false` for `generate()`, **`true` for the CLI**. See [validation](validation.md).                                                                                                         |
-| `verbose` | `boolean?` | Print a per-file `UPDATED` / `NO CHANGES` line under each target's label.                                                                                                                                                                         |
+| `verbose` | `boolean?` | Print a per-file `UPDATED` / `NO CHANGES` / `EXISTS, LEFT ALONE` / `DRIFTED, LEFT ALONE` line under each target's label.                                                                                                                          |
 | `dryRun`  | `boolean?` | Run every generator and compare against disk, but write nothing. The returned `files` still report what _would_ change.                                                                                                                           |
 | `schema`  | `GenCfg?`  | JSON Schema.                                                                                                                                                                                                                                      |
 | `ts`      | `GenCfg?`  | Ajv validators.                                                                                                                                                                                                                                   |
@@ -76,9 +76,15 @@ What `outDir` and `source` themselves resolve against depends on who is calling:
 ```
 
 `diagnostics` is everything wrong with the input, whether or not `strict` acted on it.
-`files` is every file the run produced, each `written` or `unchanged` — the comparison
-happens either way, because a file whose content has not changed is not rewritten.
-`target` names the sub-target that emitted it (`go.cgo`, `java.api`, …).
+`target` names the sub-target that emitted a file (`go.cgo`, `java.api`, …), and `status`
+is one of four:
+
+| `status`    | Meaning                                                                                           |
+| ----------- | ------------------------------------------------------------------------------------------------- |
+| `written`   | Content differed, so it was written. Under `dryRun`, _would_ be written.                          |
+| `unchanged` | genffi generated the same bytes that were already there, so the file was not touched.             |
+| `skipped`   | A [scaffold](#writing) that already exists. Left alone, and its content never compared.           |
+| `drifted`   | A scaffold that exists **and has fallen behind the definitions**. Still left alone, now reported. |
 
 ### Generators are selected by key _presence_
 
@@ -87,7 +93,9 @@ default package name. Omitting the key — or commenting it out — disables it.
 no boolean switches, and an empty object is not "off".
 
 **At least one target must be configured (CFG004)**, and because every Go generator hangs
-off a sub-key, **a `go` block must select at least one of them (CFG011)**.
+off a sub-key, **a `go` block must select at least one of them (CFG011)**. `java` works
+the same way across its two halves: `pkg` selects the model records, `api` the binding,
+and a block selecting neither is **CFG006**.
 
 ---
 
@@ -102,7 +110,7 @@ off a sub-key, **a `go` block must select at least one of them (CFG011)**.
 | `model`     | `GoModelCfg?` | Structs, constructors, consts, enums. From `GenModel`. Default pkg `model`.                                |
 | `api`       | `GoPkgCfg?`   | Go interface definitions. From `GenApi`. Default pkg `api`.                                                |
 | `cgo`       | `GoCgoCfg?`   | The `//export`ed C-ABI wrapper, plus the `Makefile` that links it. Default pkg `internal/clib`.            |
-| `impl`      | `GoPkgCfg?`   | Implementation stubs that `panic("not implemented yet")`. Default pkg `impl`.                              |
+| `impl`      | `GoImplCfg?`  | Implementation stubs that `panic("not implemented yet")`. Default pkg `impl`.                              |
 
 ### `model.filePrefixes`
 
@@ -116,6 +124,50 @@ It sits on `model` because the model emitter is the only thing that reads it. At
 outer level it was a _required_ field that three of the four sub-targets ignored, so
 every config carried a `filePrefixes: {}` that did nothing.
 
+### `impl.scaffold` — the skeletons, written once
+
+`GoImplCfg` is `GoPkgCfg` plus one field:
+
+| Field      | Type       | Notes                                                                      |
+| ---------- | ---------- | -------------------------------------------------------------------------- |
+| `scaffold` | `boolean?` | Write `impl.go` once instead of rewriting `gen.go` every run. Default off. |
+
+Unset — the default, and what genffi has always done — the target writes `<impl.pkg>/gen.go`
+on every run: every method `panic`s, and the file is the **inventory** of what `GenApi`
+declares and nobody has implemented. You implement in a file of your own and read this one.
+
+`scaffold: true` inverts that. The skeletons go to `<impl.pkg>/impl.go`, [written
+once](#writing) and yours from then on — fill the methods in where they are. The rewrite
+was doing real work, though, so the scaffolded form has to replace it, and it does with one
+line per interface:
+
+```go
+var _ api.Stores = (*Stores)(nil)
+
+type Stores struct {
+}
+```
+
+Add a method to `GenApi` and that line stops compiling — `*Stores does not implement
+api.Stores (missing method List)`. The missing method is reported by the **compiler**, by
+name, instead of appearing in a file you have to diff. Every `@handle` and `@fold` type gets
+a pin too, because those are the ones nothing else in a generated tree ever holds as an
+`api.X`. Drop a section you do not implement here, and drop its pin with it.
+
+The pins answer "have you implemented everything". [Drift](#drift) answers the coarser
+question they cannot — whether the file is still the one genffi would write — which is what a
+_renamed_ or removed interface needs: a pin can only turn that into an error about a symbol
+nobody declares.
+
+> **Migrating** is `git mv gen.go impl.go`, then setting the flag. `write()` only asks
+> whether the file exists, so everything you had filled in survives and is never touched
+> again. Without the rename you get both files, declaring the same types twice, and the
+> package stops compiling.
+>
+> The renamed file keeps its old `DO NOT EDIT` banner and so carries no fingerprint, which
+> means no drift reporting until you replace the banner with a scaffolded one — or delete the
+> file once, having moved your code out, to get a fresh scaffold.
+
 ### `cgo` and `impl` require `api` **(CFG008)**
 
 Both are only read inside the `api` branch, because both import the generated API
@@ -124,20 +176,60 @@ error, no files.
 
 `model` is independent of all three.
 
-### `cgo.lib` and `cgo.factory`
+### `cgo.lib`, `cgo.factory` and `cgo.init`
 
-`GoCgoCfg` is `GoPkgCfg` plus two fields:
+`GoCgoCfg` is `GoPkgCfg` plus three fields:
 
-| Field     | Type      | Notes                                                                                                                                                         |
-| --------- | --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `lib`     | `string?` | Library name without the platform's `lib` prefix or extension. Defaults to the last segment of `module`, so `github.com/example/blobstore` gives `blobstore`. |
-| `factory` | `string?` | The function `InitLibrary` calls for every `@singleton`. Default `NewInit`, giving `var init cInit = clib.NewInit()`.                                         |
+| Field     | Type       | Notes                                                                                                                                                         |
+| --------- | ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `lib`     | `string?`  | Library name without the platform's `lib` prefix or extension. Defaults to the last segment of `module`, so `github.com/example/blobstore` gives `blobstore`. |
+| `factory` | `string?`  | The function `InitLibrary` calls for every `@singleton`. Default `NewInit`, giving `var init cInit = clib.NewInit()`.                                         |
+| `init`    | `boolean?` | Scaffold that function into `<cgo.pkg>/init.go`, **once**. Default off — see below.                                                                           |
 
-`factory` names a function in **your** code — the one thing the CGo target requires you to
-write — so it is configurable for a project whose convention is `Bootstrap()` or
-`Provide()`. Only the name: the `clib.` qualifier is the package genffi emitted the wrapper
-next to, and the `cInit` interface it must satisfy is generated from the api. See
-[the api contract](api-contract.md#4-lifecycle-tags).
+`factory` names a function in **your** code, so it is configurable for a project whose
+convention is `Bootstrap()` or `Provide()`. Only the name: the `clib.` qualifier is the
+package genffi emitted the wrapper next to, and the `cInit` interface it must satisfy is
+generated from the api. See [the api contract](api-contract.md#4-lifecycle-tags).
+
+### `cgo.init` — the scaffolded factory
+
+`init: true` writes `<cgo.pkg>/init.go`: one getter per `@singleton`, returning
+`impl.New<Interface>()` when [`go.impl`](#go) is configured and `panic`ing with a `TODO`
+when it is not.
+
+```go
+// Scaffolded by genffi. Yours to edit.
+package clib
+
+import (
+	api "github.com/example/blobstore/example/api"
+	impl "github.com/example/blobstore/example/impl"
+)
+
+type initStub struct{}
+
+func (initStub) Stores() api.Stores { return impl.NewStores() }
+
+func NewInit() initStub { return initStub{} }
+```
+
+One of two files genffi writes and does not own:
+
+- **Written once.** Every later run finds it and leaves it alone, however far it has
+  diverged — `skipped` in `files`, `EXISTS, LEFT ALONE` under `verbose`. Delete it to get
+  the scaffold back.
+- **Reported when it falls behind.** See [drift](#drift), below.
+- **No `DO NOT EDIT` banner**, unlike every other generated file, because editing it is
+  the point. `go vet` and `golangci-lint` therefore treat it as ordinary source, which is
+  what it becomes.
+- It cannot be finished for you: the wiring is the one place naming your own constructors,
+  and `go.impl`'s stubs — which the scaffold points at to begin with — `panic` and are
+  rewritten on every run.
+
+**Off by default**, and not because the file is optional: `InitLibrary` always calls it. A
+project that already has its factory in that package under any other filename would get a
+second declaration of `NewInit` and stop compiling, and genffi does not read your package
+to find out. Turn it on for a new project, or after moving your factory to `init.go`.
 
 It is what the emitted `<cgo.pkg>/main/Makefile` builds and what a foreign caller passes
 to `System.loadLibrary` or `dlopen` — and [`java.api`](#java) picks it up by default, so
@@ -175,7 +267,7 @@ gen/go/example/impl/gen.go
 
 | Field               | Type               | Notes                                                                                     |
 | ------------------- | ------------------ | ----------------------------------------------------------------------------------------- |
-| `pkg`               | `string`           | **Required.** Java package for the emitted types. **(CFG006)**                            |
+| `pkg`               | `string?`          | Java package for the `GenModel` records — **and the switch that selects them**.           |
 | `path`              | `string?`          | Root for every Java file, under `outDir`. Default `java`.                                 |
 | `classSuffixes`     | `string[]?`        | Namespaces whose name is appended to each class, so `Command.Open` becomes `OpenCommand`. |
 | `additionalClasses` | `ClassGenerators?` | Extra generators appended to the output.                                                  |
@@ -184,6 +276,24 @@ gen/go/example/impl/gen.go
 | `api`               | `JavaApiCfg?`      | The `GenApi`-driven FFM binding. From `GenApi`, unlike everything above it.               |
 
 Output goes to `<outDir>/<java.path>/<pkg as directories>/<Type>.java`.
+
+### The two halves
+
+`java` is the one target fed by **both** extraction passes, and each half is selected on
+its own:
+
+| Config                                  | Emits                                      |
+| --------------------------------------- | ------------------------------------------ |
+| `{ pkg: "com.example.model" }`          | the `GenModel` records                     |
+| `{ pkg: "com.example.model", api: {} }` | both, into `com.example.model` and `….api` |
+| `{ api: { pkg: "com.example.api" } }`   | the `GenApi` binding alone                 |
+| `{}`                                    | nothing — reported **(CFG006)**            |
+
+`pkg` used to be required, which made **`GenModel` required too**: a definitions file
+declaring only a `GenApi` reported `MDL001` and got an `Identifiers.java` holding no
+consts and no enums. Since the api half has its own extraction pass, a model-free build
+is a real configuration — leave `pkg` out and name the binding's package explicitly,
+because `<java.pkg>.api` has nothing to derive it from **(CFG012)**.
 
 ### `java.jacksonPkg` — for a shaded Jackson
 
@@ -205,10 +315,10 @@ Everything else under `java` comes from `GenModel`. This one comes from `GenApi`
 the consumer side of the same boundary the CGo wrapper exports. It needs **Java 22 or
 later**; the records above still compile on 17.
 
-| Field | Type      | Notes                                                                                              |
-| ----- | --------- | -------------------------------------------------------------------------------------------------- |
-| `pkg` | `string?` | Defaults to `<java.pkg>.api`. Setting it equal to `java.pkg` is reported **(CFG010)** — see below. |
-| `lib` | `string?` | Defaults to [`go.cgo.lib`](#go), then to the last segment of `go.module`, then to `genffi`.        |
+| Field | Type      | Notes                                                                                                                                        |
+| ----- | --------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| `pkg` | `string?` | Defaults to `<java.pkg>.api`, and is **required without one (CFG012)**. Setting it equal to `java.pkg` is reported **(CFG010)** — see below. |
+| `lib` | `string?` | Defaults to [`go.cgo.lib`](#go), then to the last segment of `go.module`, then to `genffi`.                                                  |
 
 The two halves default to **different packages** because the namespaces are independent:
 nothing stops `GenModel` and `GenApi` from each declaring a `Status`, and both would write
@@ -252,9 +362,60 @@ resolved directories, which means they may sit anywhere relative to each other:
 Files are written **only when their content changes**, so a re-run that produces
 identical output touches nothing and `verbose` reports `NO CHANGES`.
 
+**Scaffolds** are the exception, and only when you ask for one:
+[`go.cgo.init`](#cgoinit--the-scaffolded-factory) and
+[`go.impl.scaffold`](#implscaffold--the-skeletons-written-once) are written when absent and
+never compared afterwards — `skipped` in `files`, `EXISTS, LEFT ALONE` under `verbose`, and
+counted separately in the CLI's summary line. What a re-run may still say about one is that
+it has [drifted](#drift). Both are files whose purpose is to be filled in, and both say so in
+place of `DO NOT EDIT`:
+
+```
+// Scaffolded by genffi. Yours to edit.
+```
+
 Each target is written as it completes, so a failure part-way through leaves the
 earlier targets' files on disk. Under `strict`, input problems are reported before any
 writing starts.
+
+### Drift
+
+A scaffold is never rewritten, which leaves one question it still has to be able to answer:
+**is this still the file genffi would write today?** Fill in a method and the answer is yes —
+you changed the body, not the shape. Rename an interface in `GenApi` and the answer is no,
+and nothing on disk would say so.
+
+So each scaffold's banner ends with a fingerprint of the code genffi generated beneath it:
+
+```
+// genffi:scaffold 1fd0f270c6c3
+```
+
+Later runs compare that against the fingerprint of the scaffold they _would_ write — so the
+comparison is generated-to-generated, and your edits are never part of it. When the two
+differ, the file comes back `drifted` instead of `skipped`, `verbose` says
+`DRIFTED, LEFT ALONE`, and the CLI names the file on stderr:
+
+```
+genffi: 1 scaffold has fallen behind the definitions and was left alone:
+
+  - gen-fold/example/internal/clib/init.go
+
+Move it aside and re-run to get the current version, then merge your code back in.
+```
+
+The file is still not touched, and the exit code is still `0`: the file is yours, genffi did
+what it promised, and a build that opted into a scaffold did not ask to be failed by one.
+
+Two consequences worth knowing:
+
+- **A file with no fingerprint reports nothing.** That is the case after the `gen.go` →
+  `impl.go` migration below, or if you delete the line — deliberately, because genffi never
+  saw the original and would be guessing. Delete the file once to get a fingerprinted
+  scaffold back.
+- **A genffi upgrade that changes the skeletons drifts every scaffold**, once. That is not a
+  false positive: your copy really does predate the current shape. Rewording the banner does
+  not, because the fingerprint covers the body only.
 
 ### Everything genffi writes says so
 
@@ -273,12 +434,16 @@ skip the file. The same line is used in Java and in the emitted `validate.ts`, `
 the `Makefile`, and — JSON having no comments — a root `$comment` in `schema.json`,
 which is a standard draft-07 annotation that validators ignore.
 
-Two deliberate exceptions:
+Three deliberate exceptions:
 
 - the **Go implementation stubs** carry the banner _and_ a note beneath it. They are the
   one target you are invited to fill in, but `write()` still rewrites them whenever the
   api changes, so both halves have to be said: implement the api package in a file of
   your own and keep `impl/gen.go` as the list of what is still missing.
+- a **scaffold** — `go.cgo.init`, or the stubs under `go.impl.scaffold` — carries
+  `// Scaffolded by genffi. Yours to edit.` instead. It is written once and then belongs to
+  you, so claiming otherwise would mislead the reader, and telling `go vet` and
+  `golangci-lint` to skip a file you maintain by hand would be worse.
 - **`java.additionalClasses`** content is passed through byte-identically, in both its
   verbatim and its generator form. genffi decides where that file lands, not what it
   says, so it does not sign it. Emit your own banner if you want one.
