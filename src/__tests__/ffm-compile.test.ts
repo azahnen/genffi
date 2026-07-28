@@ -11,7 +11,7 @@ import { dirname, join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import { generateApi } from "../common/api.ts";
 import type { File } from "../common/io.ts";
-import { generateJavaApi } from "../java/api.ts";
+import { generateJavaApi, JAVA_RELEASE } from "../java/api.ts";
 
 /**
  * Compiles the `GenApi`-driven Java binding for every definitions file in the repository.
@@ -20,7 +20,10 @@ import { generateJavaApi } from "../java/api.ts";
  * different floors: the model records are Java 17, and `java.lang.foreign` did not leave
  * preview until 22. Nothing here runs — that is `ffm-build.test.ts`, which needs Go too.
  */
-const RELEASE = 22;
+// From the emitter, not restated here: `JAVA_RELEASE` is the floor `java.lang.foreign`
+// imposes on the generated binding, and it is what `package-info.java` tells consumers to
+// compile with. A test carrying its own copy could pass while the two disagreed.
+const RELEASE = JAVA_RELEASE;
 
 const jdk = (() => {
   const home = process.env.JAVA_HOME;

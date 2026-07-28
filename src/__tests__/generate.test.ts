@@ -55,6 +55,7 @@ describe("generate", () => {
     expect(tree("all")).toEqual([
       "all/go/example/api/gen.go",
       "all/go/example/impl/gen.go",
+      "all/go/example/internal/clib/main/.gitignore",
       "all/go/example/internal/clib/main/Makefile",
       "all/go/example/internal/clib/main/clib.go",
       "all/go/example/model/consts.go",
@@ -76,6 +77,7 @@ describe("generate", () => {
       "all/java/com/example/model/api/StoreSource.java",
       "all/java/com/example/model/api/StoreStatus.java",
       "all/java/com/example/model/api/Stores.java",
+      "all/java/com/example/model/api/package-info.java",
       "all/schema/schema.json",
       "all/ts/validate.ts",
     ]);
@@ -102,6 +104,7 @@ describe("generate", () => {
       "api-only/java/com/example/api/Store.java",
       "api-only/java/com/example/api/StoreCfg.java",
       "api-only/java/com/example/api/Stores.java",
+      "api-only/java/com/example/api/package-info.java",
     ]);
     expect(result.files.every((f) => f.target === "java.api")).toBe(true);
   });
@@ -405,6 +408,107 @@ describe("the factory scaffold", () => {
   });
 });
 
+// The third scaffold, and the one that makes a fresh output tree a Go module at all rather
+// than a directory the toolchain refuses to look at. `go-build.test.ts` compiles this exact
+// file for every fixture, which is the only way to know that a banner inside a *structured*
+// file is still something the toolchain accepts.
+describe("the module scaffold", () => {
+  const modCfg = (
+    dir: string,
+    module = "github.com/example/blobstore",
+  ): Cfg => ({
+    source: "examples/fold-model.ts",
+    outDir: `${out}/${dir}`,
+    go: { pkgPrefix: "example", module, mod: {}, api: {} },
+  });
+
+  const path = "go/go.mod";
+
+  // At the Go target's own directory, not next to the packages: `go.module` names the module
+  // root, and an import is `<module>/<pkgPrefix><pkg>`, so the tree hangs off exactly there.
+  it("should write go.mod at the module root", () => {
+    const { files } = generate(modCfg("mod"));
+
+    expect(files.find((f) => f.target === "go.mod")).toEqual({
+      path: join(out, "mod", path),
+      status: "written",
+      target: "go.mod",
+    });
+
+    const content = readFileSync(join(out, "mod", path), "utf8");
+
+    expect(content).toContain("module github.com/example/blobstore");
+    expect(content).toContain("go 1.24");
+    // Two directives and nothing else: the emitted Go imports this module and the standard
+    // library only, so a `require` would be an invention. Asserted per line, since the note
+    // above talks *about* requires.
+    expect(content.split("\n").filter((line) => /^[a-z]/.test(line))).toEqual([
+      "module github.com/example/blobstore",
+      "go 1.24",
+    ]);
+    expect(content.split("\n")[0]).toBe(
+      "// Scaffolded by genffi. Yours to edit.",
+    );
+  });
+
+  it("should take a go directive from the config", () => {
+    generate({
+      ...modCfg("mod-version"),
+      go: { ...modCfg("mod-version").go!, mod: { version: "1.25" } },
+    });
+
+    expect(readFileSync(join(out, "mod-version", path), "utf8")).toContain(
+      "go 1.25",
+    );
+  });
+
+  // The point of it being a scaffold: `go mod tidy` and every `require` the consumer adds
+  // survive, because genffi never writes the file a second time.
+  it("should leave a tidied go.mod alone", () => {
+    const full = join(out, "mod-tidied", path);
+
+    generate(modCfg("mod-tidied"));
+
+    const mine = `${readFileSync(full, "utf8")}\nrequire github.com/example/dep v1.2.3\n`;
+    writeFileSync(full, mine);
+
+    const { files } = generate(modCfg("mod-tidied"));
+
+    expect(files.find((f) => f.target === "go.mod")?.status).toBe("skipped");
+    expect(readFileSync(full, "utf8")).toBe(mine);
+  });
+
+  // The payoff of fingerprinting this one in particular. Renaming `go.module` rewrites every
+  // generated import, and the frozen go.mod would go on declaring the old path — a build
+  // failure that says nothing about the rename.
+  it("should report drift when go.module is renamed", () => {
+    generate(modCfg("mod-renamed"));
+
+    const { files } = generate(
+      modCfg("mod-renamed", "github.com/example/other"),
+    );
+
+    expect(files.find((f) => f.target === "go.mod")?.status).toBe("drifted");
+    expect(readFileSync(join(out, "mod-renamed", path), "utf8")).toContain(
+      "module github.com/example/blobstore",
+    );
+  });
+
+  it("should not be written unless go.mod is configured", () => {
+    generate({
+      source: "examples/fold-model.ts",
+      outDir: `${out}/no-mod`,
+      go: {
+        pkgPrefix: "example",
+        module: "github.com/example/blobstore",
+        api: {},
+      },
+    });
+
+    expect(existsSync(join(out, "no-mod", path))).toBe(false);
+  });
+});
+
 // `go.impl.scaffold` is the same treatment for the other fill-in-the-blanks file, with one
 // difference that decides whether it is safe at all: the rewrite it replaces *did something*
 // — it reported a method nobody had implemented — so the scaffolded form has to carry that
@@ -526,7 +630,8 @@ describe("the generated banner", () => {
         continue;
       }
 
-      const prefix = path.endsWith("Makefile") ? "#" : "//";
+      // The two files whose language does not have `//`: make and gitignore both take `#`.
+      const prefix = /Makefile$|\.gitignore$/.test(path) ? "#" : "//";
 
       expect(content.split("\n")[0], path).toBe(`${prefix} ${marker}`);
     }

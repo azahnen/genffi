@@ -101,16 +101,50 @@ and a block selecting neither is **CFG006**.
 
 ## `go`
 
-| Field       | Type          | Notes                                                                                                      |
-| ----------- | ------------- | ---------------------------------------------------------------------------------------------------------- |
-| `module`    | `string`      | **Required.** Your Go module path; interpolated into the generated imports. **(CFG007)**                   |
-| `path`      | `string?`     | Root for every Go file, under `outDir`. Default `go`.                                                      |
-| `pkgPrefix` | `string?`     | Prepended to each sub-target's package. Omit it — or use `""` — to generate straight into the module root. |
-| `label`     | `string?`     | Display name for `verbose`.                                                                                |
-| `model`     | `GoModelCfg?` | Structs, constructors, consts, enums. From `GenModel`. Default pkg `model`.                                |
-| `api`       | `GoPkgCfg?`   | Go interface definitions. From `GenApi`. Default pkg `api`.                                                |
-| `cgo`       | `GoCgoCfg?`   | The `//export`ed C-ABI wrapper, plus the `Makefile` that links it. Default pkg `internal/clib`.            |
-| `impl`      | `GoImplCfg?`  | Implementation stubs that `panic("not implemented yet")`. Default pkg `impl`.                              |
+| Field       | Type          | Notes                                                                                                                                     |
+| ----------- | ------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
+| `module`    | `string`      | **Required.** Your Go module path; interpolated into the generated imports. **(CFG007)**                                                  |
+| `path`      | `string?`     | Root for every Go file, under `outDir`. Default `go`.                                                                                     |
+| `pkgPrefix` | `string?`     | Prepended to each sub-target's package. Omit it — or use `""` — to generate straight into the module root.                                |
+| `label`     | `string?`     | Display name for `verbose`.                                                                                                               |
+| `mod`       | `GoModCfg?`   | `go.mod` at the module root, [written once](#mod--the-module-file). `mod: {}` is enough.                                                  |
+| `model`     | `GoModelCfg?` | Structs, constructors, consts, enums. From `GenModel`. Default pkg `model`.                                                               |
+| `api`       | `GoPkgCfg?`   | Go interface definitions. From `GenApi`. Default pkg `api`.                                                                               |
+| `cgo`       | `GoCgoCfg?`   | The `//export`ed C-ABI wrapper, the `Makefile` that links it and a `.gitignore` for what that leaves behind. Default pkg `internal/clib`. |
+| `impl`      | `GoImplCfg?`  | Implementation stubs that `panic("not implemented yet")`. Default pkg `impl`.                                                             |
+
+### `mod` — the module file
+
+`mod: {}` writes `go.mod` at the Go target's own directory, which is the **module root**:
+`go.module` is what an import is built from — `<module>/<pkgPrefix><pkg>` — so the package
+tree hangs off exactly there.
+
+| Field     | Type      | Notes                                          |
+| --------- | --------- | ---------------------------------------------- |
+| `version` | `string?` | The `go` directive. Default `1.24`, see below. |
+
+```go
+module github.com/example/blobstore
+
+go 1.24
+```
+
+Two directives and nothing else — the emitted Go imports this module and the standard
+library, and nothing more, so a `require` would be an invention. `1.24` is not a guess
+either: it is the version genffi's own toolchain suites compile every fixture under, so it is
+the one the generated code is known to build with.
+
+A [scaffold](#writing), like the two above: written when absent, then yours. `go mod tidy`
+and every `require` you add survive, because genffi never writes it a second time — and the
+Go toolchain keeps the banner across a tidy, which `go-build.test.ts` relies on by compiling
+this exact file for every fixture. Renaming `go.module` in your config is reported as
+[drift](#drift), which is the case this fingerprint earns its keep on: every generated import
+changes and a frozen `go.mod` would go on declaring the old path, failing the build with an
+error that says nothing about the rename.
+
+> Only for a tree that is its **own** module. Generating into a directory inside an existing
+> module writes a _nested_ one, which the parent then excludes — genffi does not look for a
+> `go.mod` above its output directory, so that is yours to know.
 
 ### `model.filePrefixes`
 
@@ -213,7 +247,7 @@ func (initStub) Stores() api.Stores { return impl.NewStores() }
 func NewInit() initStub { return initStub{} }
 ```
 
-One of two files genffi writes and does not own:
+One of three files genffi writes and does not own:
 
 - **Written once.** Every later run finds it and leaves it alone, however far it has
   diverged — `skipped` in `files`, `EXISTS, LEFT ALONE` under `verbose`. Delete it to get
@@ -325,6 +359,12 @@ nothing stops `GenModel` and `GenApi` from each declaring a `Status`, and both w
 `<pkg>/Status.java`, the second silently overwriting the first. Point them at one package
 only if you know the names cannot collide.
 
+The emitted package includes a **`package-info.java`** carrying the three commands this
+binding needs — `make shared`, `javac --release 22`, and the `java` invocation with
+`--enable-native-access` and the library path — with **this** project's library name and
+package already substituted. It is the Java-side counterpart of the CGo target's `Makefile`:
+the same knowledge, in the file Java has for the purpose.
+
 See [the Java binding](java-binding.md) for what is emitted and what it requires at
 runtime.
 
@@ -363,7 +403,7 @@ Files are written **only when their content changes**, so a re-run that produces
 identical output touches nothing and `verbose` reports `NO CHANGES`.
 
 **Scaffolds** are the exception, and only when you ask for one:
-[`go.cgo.init`](#cgoinit--the-scaffolded-factory) and
+[`go.mod`](#mod--the-module-file), [`go.cgo.init`](#cgoinit--the-scaffolded-factory) and
 [`go.impl.scaffold`](#implscaffold--the-skeletons-written-once) are written when absent and
 never compared afterwards — `skipped` in `files`, `EXISTS, LEFT ALONE` under `verbose`, and
 counted separately in the CLI's summary line. What a re-run may still say about one is that
@@ -440,7 +480,7 @@ Three deliberate exceptions:
   one target you are invited to fill in, but `write()` still rewrites them whenever the
   api changes, so both halves have to be said: implement the api package in a file of
   your own and keep `impl/gen.go` as the list of what is still missing.
-- a **scaffold** — `go.cgo.init`, or the stubs under `go.impl.scaffold` — carries
+- a **scaffold** — `go.mod`, `go.cgo.init`, or the stubs under `go.impl.scaffold` — carries
   `// Scaffolded by genffi. Yours to edit.` instead. It is written once and then belongs to
   you, so claiming otherwise would mislead the reader, and telling `go vet` and
   `golangci-lint` to skip a file you maintain by hand would be worse.

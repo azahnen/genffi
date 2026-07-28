@@ -163,6 +163,11 @@ The handle arrives inside the future, not in the `try` header, so it has to be c
 `--enable-native-access` for whatever loads the binding — a warning today, an error in a
 future release.
 
+Both facts, and the `java.library.path` the library has to be found on, are emitted with
+your own values filled in as `<java.api.pkg>/package-info.java`. Nothing enforces them:
+genffi does not own your build, so a missing flag surfaces as a JVM warning or an
+`UnsatisfiedLinkError` rather than as a diagnostic here.
+
 ### 64-bit only
 
 Pointers and `size_t` are taken to be eight bytes when computing struct layouts. `size_t`

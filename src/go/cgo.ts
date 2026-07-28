@@ -70,6 +70,30 @@ clean:
 `;
 
 /**
+ * What `make shared` leaves in this directory, ignored by name.
+ *
+ * The three library names are the same platform triple the Makefile computes, and the header
+ * is what `-buildmode=c-shared` writes beside it — so all four are derived from `lib` and
+ * none of them is a guess. Every one is build output that a consumer would otherwise notice
+ * only by finding a 4 MB `.dylib` in a diff.
+ *
+ * **Rewritten**, not scaffolded, unlike the two files next to it: every line follows from
+ * `go.cgo.lib`, so renaming the library has to rename these with it. There is nothing here a
+ * consumer would want to add — this directory holds the wrapper, the Makefile and their
+ * products, and nothing else.
+ */
+const gitignore = (lib: string): string => `# ${GENERATED}
+#
+# The products of \`make shared\`, which land here unless OUT says otherwise — with
+# \`make shared OUT=…\` they are yours to ignore wherever you sent them.
+
+lib${lib}.so
+lib${lib}.dylib
+${lib}.dll
+lib${lib}.h
+`;
+
+/**
  * The factory `InitLibrary` asks for every `@singleton`, in the `cgo` package — the one
  * function a consumer writes by hand. The name used to be written unconditionally, which
  * made it an unstated requirement on the consumer's own code (#18); `go.cgo.factory`
@@ -114,6 +138,7 @@ export const generateCgoWrapper = (
       generateClib(api, module, pkg, pkgApi, specialTypes, factory),
     ),
     { path: `${pkg}/main/Makefile`, content: makefile(lib) },
+    { path: `${pkg}/main/.gitignore`, content: gitignore(lib) },
   );
 
   if (init) {

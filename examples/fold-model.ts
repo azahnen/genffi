@@ -163,10 +163,13 @@ export default {
     path: ".",
     pkgPrefix: "example",
     module: "github.com/example/blobstore",
+    // `mod` and `cgo.init` are the two scaffolds: `go.mod` makes the committed tree an
+    // actual Go module — `cd examples/gen-fold && go build ./...` builds it as it stands —
+    // and `init` writes the factory `InitLibrary` calls, wired to the `impl` stubs below.
+    // Both are written once, so re-running this example never touches either again; they
+    // are the only committed files here that genffi does not rewrite.
+    mod: {},
     api: {},
-    // `init` scaffolds the factory `InitLibrary` calls, wired to the `impl` stubs below —
-    // written once, so re-running this example never touches it again. It is the only
-    // committed file here that genffi does not rewrite.
     cgo: { init: true },
     impl: {},
   },

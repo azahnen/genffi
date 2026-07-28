@@ -145,11 +145,11 @@ export const validateCfg = (cfg: Cfg): Diagnostic[] => {
   // Go generator hangs off a sub-target. A `go` block with none of them is therefore a
   // complete, valid-looking configuration that writes no files and says nothing — the
   // one shape where "enabled by key presence" reads as a promise genffi does not keep.
-  if (go && !go.model && !go.api && !go.cgo && !go.impl) {
+  if (go && !go.mod && !go.model && !go.api && !go.cgo && !go.impl) {
     diagnostics.push({
       code: "CFG011",
       message:
-        "`go` is configured but selects no generator, so nothing would be written — add at least one of `model`, `api`, `cgo`, `impl` (an empty object is enough, e.g. `api: {}`), or drop `go`.",
+        "`go` is configured but selects no generator, so nothing would be written — add at least one of `mod`, `model`, `api`, `cgo`, `impl` (an empty object is enough, e.g. `api: {}`), or drop `go`.",
     });
   }
 

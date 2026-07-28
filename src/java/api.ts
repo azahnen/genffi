@@ -798,6 +798,83 @@ ${methods}${producers(i, lang, folds, "", (p) => chainField(lang, p).name)}}
 `;
 };
 
+//=== package documentation ===
+
+/**
+ * The `javac --release` the binding needs. Not a preference: `java.lang.foreign` left preview
+ * in 22, so 21 cannot compile `Ffi` at all. Exported because it is a fact about the emitted
+ * code that a build script — genffi's own toolchain suites included — would otherwise
+ * hardcode a second time.
+ */
+export const JAVA_RELEASE = 22;
+
+/**
+ * `package-info.java`: how to build and run this binding, with this project's own library
+ * name, package and release filled in.
+ *
+ * The knowledge was documented and nowhere else — a consumer read
+ * `docs/java-binding.md` and substituted three values by hand, while the Go half of the same
+ * boundary has shipped its `Makefile` all along. This is that asymmetry closed, in the one
+ * file Java has for the purpose. Rewritten rather than scaffolded: it is documentation
+ * derived entirely from the config, so it has to follow a renamed library.
+ *
+ * A `pom.xml` or `build.gradle` would be the other way to say all this, and is deliberately
+ * not what this is: the consumer already has one, and a generator that writes into a build
+ * system it cannot see would be overstepping. Documentation of the flags is the part genffi
+ * actually knows.
+ */
+const generatePackageInfo = (pkg: string, lib: string): string => `/**
+ * The FFM binding to the {@code ${lib}} shared library, generated from the same
+ * {@code GenApi} as the CGo wrapper it calls.
+ *
+ * <h2>1. Build the library</h2>
+ *
+ * The Go side is generated too, along with the {@code Makefile} that links it. From the
+ * generated {@code <cgo.pkg>/main} directory:
+ *
+ * <pre>{@code
+ * make shared              # -> lib${lib}.dylib, lib${lib}.so or ${lib}.dll
+ * make shared OUT=../..    # somewhere else
+ * }</pre>
+ *
+ * <p>The name is load-bearing: {@code Ffi} calls
+ * {@code System.loadLibrary("${lib}")}, which resolves exactly what the Makefile
+ * produces on each platform. Renaming the file breaks the lookup.
+ *
+ * <h2>2. Compile</h2>
+ *
+ * <pre>{@code
+ * javac --release ${JAVA_RELEASE} -d classes ${pkg.replaceAll(".", "/")}/*.java
+ * }</pre>
+ *
+ * <p>${JAVA_RELEASE} is a floor rather than a preference — {@code java.lang.foreign} left
+ * preview there, so nothing older compiles {@code Ffi} at all. {@code GenModel} records, if
+ * you generate those too, still compile on 17.
+ *
+ * <h2>3. Run</h2>
+ *
+ * <pre>{@code
+ * java --enable-native-access=ALL-UNNAMED \\
+ *      -Djava.library.path=<the directory holding the library> \\
+ *      -cp classes <your main class>
+ * }</pre>
+ *
+ * <p>Both flags earn their place. Without {@code --enable-native-access} the JVM warns on
+ * every restricted call today and is documented to refuse them in a future release; name your
+ * own module instead of {@code ALL-UNNAMED} if you have one. Without the library path
+ * {@code System.loadLibrary} has nowhere to look.
+ *
+ * <p>To point at one exact file instead of a search path — a test fixture, or a build that
+ * puts the library somewhere unusual — set
+ * {@code -Dgenffi.library.${lib}=/path/to/lib${lib}.so} and {@code Ffi} loads that and
+ * nothing else.
+ *
+ * <p>Generated — do not edit. See {@code docs/java-binding.md} for the memory contract and
+ * what each class here is for.
+ */
+package ${pkg};
+`;
+
 //=== entry point ===
 
 export const generateJavaApi = (
@@ -813,6 +890,7 @@ export const generateJavaApi = (
   const files: File[] = [
     toFile("Ffi", pkg, generateFfi(api, exports, layouts, lang, lib, pkg)),
     toFile("FfiException", pkg, generateException(pkg)),
+    toFile("package-info", pkg, generatePackageInfo(pkg, lib)),
     ...api.enums.map((e) => toFile(e.name, pkg, generateEnum(e, pkg))),
     ...api.structs.map((s) =>
       toFile(s.name, pkg, generateRecord(s, lang, pkg)),

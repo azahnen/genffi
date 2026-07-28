@@ -14,6 +14,7 @@ import {
 import {
   generateCgoWrapper,
   generateGoApi,
+  generateGoMod,
   generateGoModel,
   generateGoStubs,
   libraryName,
@@ -38,7 +39,10 @@ export {
   type WrittenFile,
 } from "./common/io.js";
 export { type Diagnostic, formatDiagnostics } from "./common/validate.js";
-export { generateJavaApi } from "./java/api.js";
+// `JAVA_RELEASE` alongside the generator: a build script driving `javac` needs the floor the
+// emitted binding imposes, and the generated `package-info.java` is otherwise the only place
+// that states it.
+export { generateJavaApi, JAVA_RELEASE } from "./java/api.js";
 export type {
   ClassGenerator,
   ClassGenerators,
@@ -126,6 +130,14 @@ export type GoCgoCfg = GoPkgCfg & {
   init?: boolean;
 };
 
+export type GoModCfg = {
+  /**
+   * The `go` directive. Defaults to the version genffi's own toolchain suites compile every
+   * fixture under, which is the one the emitted Go is known to build with.
+   */
+  version?: string;
+};
+
 export type GoImplCfg = GoPkgCfg & {
   /**
    * Write the skeletons **once**, as `impl.go`, instead of rewriting `gen.go` on every run:
@@ -166,6 +178,20 @@ export type GoCfg = GenCfg & {
    * `model.pkg` — which is one — meaning two different things.
    */
   pkgPrefix?: string;
+  /**
+   * Write `go.mod` at the Go target's output directory — which is the module root, since
+   * that is what `module` names — declaring `module` and a `go` directive and nothing else.
+   * The emitted code imports this module and the standard library only.
+   *
+   * A **scaffold**, like `cgo.init` and `impl.scaffold`: written when absent and left alone
+   * from then on, so a `go mod tidy` and every `require` you add survive. Enabled by the key
+   * being present, as every Go sub-target is — `mod: {}` is enough.
+   *
+   * Only for a tree that is its **own** module. Generating into a directory inside an
+   * existing module writes a *nested* one, which the parent module then excludes — genffi
+   * does not look for a `go.mod` above the output directory, so that is yours to know.
+   */
+  mod?: GoModCfg;
   model?: GoModelCfg;
   api?: GoPkgCfg;
   impl?: GoImplCfg;
@@ -449,6 +475,16 @@ export const generate = (cfg: Cfg): GenerateResult => {
   if (go) {
     const goBase = basePathOf(cfg, go, "go");
     const goPkgPrefix = go.pkgPrefix ? `${go.pkgPrefix}/` : "";
+
+    // Ahead of the packages, and outside the `go.api` branch the wrapper and stubs sit in:
+    // the module is what every one of them is written *into*, a model-only tree included.
+    if (go.mod) {
+      emit(
+        generateGoMod(go.label || "Go module", go.module, go.mod.version),
+        goBase,
+        "go.mod",
+      );
+    }
 
     if (go.model) {
       const code: Result = generateGoModel(

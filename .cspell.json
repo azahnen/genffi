@@ -51,6 +51,8 @@
     "JPKG",
     "lefthook",
     "libblobstore",
+    "libcustom",
+    "libdemo",
     "libfoo",
     "malloc",
     "marshalers",

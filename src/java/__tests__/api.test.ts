@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { generateApi } from "../../common/api.ts";
-import { generateJavaApi } from "../api.ts";
+import { generateJavaApi, JAVA_RELEASE } from "../api.ts";
 
 /**
  * String comparison over the Java binding.
@@ -26,12 +26,39 @@ describe("generateJavaApi", () => {
     expect(generated.files.map((f) => f.path)).toEqual([
       "com/example/api/Ffi.java",
       "com/example/api/FfiException.java",
+      // How to build and run this binding, with this project's library name, package and
+      // --release filled in — the one file Java has for the purpose.
+      "com/example/api/package-info.java",
       "com/example/api/Kind.java",
       "com/example/api/Point.java",
       "com/example/api/Registry.java",
       "com/example/api/Session.java",
       "com/example/api/View.java",
     ]);
+  });
+
+  // The point of emitting it at all: the three commands used to live in `docs/java-binding.md`
+  // with placeholders, and in `ffm-build.test.ts` with real values. A consumer substituted the
+  // library name, the package and the release by hand. Here they are already substituted — so
+  // each one has to actually come from the arguments, not from prose.
+  it("should document the build with this project's own values filled in", () => {
+    const info = generated.files.find((f) =>
+      f.path.endsWith("package-info.java"),
+    )?.content;
+
+    expect(info).toContain(`javac --release ${JAVA_RELEASE} -d classes`);
+    expect(info).toContain("com/example/api/*.java");
+    expect(info).toContain("--enable-native-access=ALL-UNNAMED");
+    expect(info).toContain("-Djava.library.path=");
+    // The library name in all three of its forms: what `make shared` produces, what
+    // `System.loadLibrary` resolves, and the property that overrides the search entirely.
+    expect(info).toContain("libdemo.dylib, libdemo.so or demo.dll");
+    expect(info).toContain('System.loadLibrary("demo")');
+    expect(info).toContain("-Dgenffi.library.demo=/path/to/libdemo.so");
+    // Javadoc, so it has to precede the package clause to attach to anything.
+    expect(info?.indexOf("/**")).toBeLessThan(
+      info?.indexOf(`package ${pkg};`) as number,
+    );
   });
 });
 

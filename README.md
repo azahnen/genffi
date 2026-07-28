@@ -175,18 +175,18 @@ rendered per target (e.g. a Java `Identifiers` interface, Go `const` blocks).
 
 ## Targets
 
-| Target             | Output                                                                                     | Maturity                                       |
-| ------------------ | ------------------------------------------------------------------------------------------ | ---------------------------------------------- |
-| **JSON Schema**    | `schema.json`                                                                              | ✅ Stable — backbone of the model pipeline     |
-| **Java model**     | Records, interfaces (Jackson `@JsonSubTypes` polymorphism), `Identifiers`                  | ✅ Most complete data target                   |
-| **Java binding**   | An FFM (Panama) caller for the shared library: records, enums, handles, folds, `Ffi`       | ✅ Compiled and run end to end; needs Java 22+ |
-| **Go model**       | Structs, interfaces, constructors w/ defaults, consts, enums                               | ✅ Stable                                      |
-| **Go api**         | Go `interface` definitions for the API                                                     | ✅ Stable                                      |
-| **Go CGo wrapper** | `package main` with `//export`ed C-ABI functions, C typedefs, handle tables, `InitLibrary` | ✅ The centerpiece                             |
-| **Go stubs**       | Impl skeletons (`panic("not implemented yet")`) to fill in, rewritten or scaffolded once   | ✅ Stable                                      |
-| **Shared library** | A `Makefile` next to the wrapper that links it with `-buildmode=c-shared`                  | ✅ Stable                                      |
-| **TS validators**  | Ajv-based `validate.ts`                                                                    | ✅ Runs; `ajv` is the consumer's to install    |
-| **JS / N-API**     | _Currently a copy of the Go CGo wrapper_                                                   | ❌ Incomplete — not real Node bindings yet     |
+| Target             | Output                                                                                                                                                | Maturity                                       |
+| ------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------- |
+| **JSON Schema**    | `schema.json`                                                                                                                                         | ✅ Stable — backbone of the model pipeline     |
+| **Java model**     | Records, interfaces (Jackson `@JsonSubTypes` polymorphism), `Identifiers`                                                                             | ✅ Most complete data target                   |
+| **Java binding**   | An FFM (Panama) caller for the shared library: records, enums, handles, folds, `Ffi`, and a `package-info.java` with the exact build and run commands | ✅ Compiled and run end to end; needs Java 22+ |
+| **Go model**       | Structs, interfaces, constructors w/ defaults, consts, enums                                                                                          | ✅ Stable                                      |
+| **Go api**         | Go `interface` definitions for the API                                                                                                                | ✅ Stable                                      |
+| **Go CGo wrapper** | `package main` with `//export`ed C-ABI functions, C typedefs, handle tables, `InitLibrary`                                                            | ✅ The centerpiece                             |
+| **Go stubs**       | Impl skeletons (`panic("not implemented yet")`) to fill in, rewritten or scaffolded once                                                              | ✅ Stable                                      |
+| **Shared library** | A `Makefile` next to the wrapper that links it with `-buildmode=c-shared`, plus a `.gitignore` for its products                                       | ✅ Stable                                      |
+| **TS validators**  | Ajv-based `validate.ts`                                                                                                                               | ✅ Runs; `ajv` is the consumer's to install    |
+| **JS / N-API**     | _Currently a copy of the Go CGo wrapper_                                                                                                              | ❌ Incomplete — not real Node bindings yet     |
 
 ---
 
@@ -348,7 +348,7 @@ defaults to `false` so that a new rule can never break an existing build.
 | `schema`  | `{ path?, label? }?`                                                              | Emit JSON Schema.                                                                                                                                                                                                                                           |
 | `ts`      | `{ path?, label?, commandNs?, commandBase? }?`                                    | Emit Ajv validators. The two names key the `validate<Ns>` dispatcher; default `Command` / `Base`.                                                                                                                                                           |
 | `java`    | `{ pkg?, api?, path?, classSuffixes?, additionalClasses?, hooks?, jacksonPkg? }?` | Emit Java. `pkg` selects the `GenModel` records and `api` the `GenApi` binding — either alone is enough, so a model-free definitions file is fine. `hooks` and `additionalClasses` allow project-specific extension; `jacksonPkg` reaches a shaded Jackson. |
-| `go`      | `GoCfg?`                                                                          | Emit Go. Sub-keys `model` / `api` / `cgo` / `impl` each toggle their generator; `cgo` and `impl` need `api`. `cgo.init` scaffolds the factory you own; `impl.scaffold` writes the skeletons once instead of rewriting them.                                 |
+| `go`      | `GoCfg?`                                                                          | Emit Go. Sub-keys `mod` / `model` / `api` / `cgo` / `impl` each toggle their generator; `cgo` and `impl` need `api`. `mod` writes `go.mod`, `cgo.init` the factory you own, and `impl.scaffold` the skeletons — all three once, never rewritten.            |
 
 `generate()` returns `{ diagnostics, files }` — everything wrong with the input whether
 or not `strict` acted on it, and every file produced, marked `written`, `unchanged`,

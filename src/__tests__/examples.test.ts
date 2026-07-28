@@ -5,6 +5,7 @@ import { generateApi } from "../common/api.ts";
 import {
   generateCgoWrapper,
   generateGoApi,
+  generateGoMod,
   generateGoStubs,
 } from "../go/index.ts";
 import { generateJsonSchema } from "../json-schema/index.ts";
@@ -81,6 +82,7 @@ describe("examples/gen-fold is up to date", () => {
   // mirrors scripts/example-fold.ts, including the `example/` package prefix that
   // generate() prepends
   const results = [
+    generateGoMod("mod", module),
     generateGoApi("api", api, "example/api", [], {}),
     generateCgoWrapper(
       "cgo",

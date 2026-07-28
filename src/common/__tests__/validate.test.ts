@@ -119,6 +119,17 @@ describe("validateCfg", () => {
     ).toEqual(["CFG011"]);
   });
 
+  // `mod` is a generator like the rest of them — a tree with a `go.mod` and nothing else is
+  // odd but not empty, and CFG011 is about writing nothing at all.
+  it("should accept a go target that only selects mod", () => {
+    expect(
+      validateCfg({
+        source: "examples/model.ts",
+        go: { module: "m", mod: {} },
+      }),
+    ).toEqual([]);
+  });
+
   // Both are only read inside `if (go.api)`, so without it they generate nothing and
   // say nothing.
   it("should reject go.cgo or go.impl without go.api", () => {

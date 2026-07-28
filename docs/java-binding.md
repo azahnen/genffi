@@ -51,6 +51,10 @@ Nothing in a signature a caller can see mentions a `MemorySegment`.
 
 ## Requirements
 
+Everything in this section is also emitted, filled in for your project, as
+`<java.api.pkg>/package-info.java` — the library name, the `--release`, and the two flags
+below. Read that file if you would rather not substitute anything by hand.
+
 - **Java 22 or later.** FFM left preview in 22. The `GenModel` records still compile on
   17 — only this half moves the floor.
 - **`--enable-native-access`** for whatever loads the binding, e.g.
@@ -78,6 +82,10 @@ The name matters: it is what `System.loadLibrary` resolves, and the Makefile pro
 exactly what `System.mapLibraryName` asks for on each platform. Set it with
 [`go.cgo.lib`](configuration.md#go), which `java.api.lib` picks up by default so the two
 sides cannot drift apart.
+
+A `.gitignore` is emitted beside the Makefile, listing the three platform library names and
+the `-buildmode=c-shared` header — all four derived from the same `lib`, so a renamed library
+takes them with it.
 
 Then:
 

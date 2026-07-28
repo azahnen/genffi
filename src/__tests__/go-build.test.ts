@@ -8,6 +8,7 @@ import type { File } from "../common/io.ts";
 import {
   generateCgoWrapper,
   generateGoApi,
+  generateGoMod,
   generateGoModel,
   generateGoStubs,
 } from "../go/index.ts";
@@ -89,6 +90,10 @@ const build = ({ name, source, model }: Case) => {
   const api = generateApi(source);
 
   write(dir, [
+    // The generated `go.mod`, not a hand-written one: `go.mod: {}` is a target now, and the
+    // only way to know that a scaffold whose banner sits in a *structured* file is still
+    // something the toolchain accepts is to hand it to the toolchain.
+    ...generateGoMod("mod", module).files,
     ...generateGoApi("api", api, `${pkg}/api`, [], {}).files,
     ...generateCgoWrapper(
       "cgo",
@@ -120,8 +125,6 @@ const build = ({ name, source, model }: Case) => {
       ).files,
     );
   }
-
-  writeFileSync(join(dir, "go.mod"), `module ${module}\n\ngo 1.24\n`);
 
   return dir;
 };
@@ -194,7 +197,7 @@ describe.skipIf(!go)(`go build (${go})`, () => {
         {},
         true,
       ).files,
-      { path: "go.mod", content: `module ${module}\n\ngo 1.24\n` },
+      ...generateGoMod("mod", module).files,
     ]);
 
     expect(run(dir, ["build", "./..."])).toBe("");
@@ -235,7 +238,7 @@ describe.skipIf(!go)(`go build (${go})`, () => {
     write(dir, [
       ...generateGoApi("api", api, `${pkg}/api`, [], {}).files,
       ...stale,
-      { path: "go.mod", content: `module ${module}\n\ngo 1.24\n` },
+      ...generateGoMod("mod", module).files,
     ]);
 
     const output = run(dir, ["build", "./..."]);
@@ -267,7 +270,7 @@ describe.skipIf(!go)(`go build (${go})`, () => {
         undefined,
         {},
       ).files,
-      { path: "go.mod", content: `module ${module}\n\ngo 1.24\n` },
+      ...generateGoMod("mod", module).files,
     ]);
 
     expect(run(dir, ["build", "./..."])).toBe("");

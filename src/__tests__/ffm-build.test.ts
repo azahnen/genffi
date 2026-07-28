@@ -11,8 +11,12 @@ import { dirname, join } from "node:path";
 import { afterAll, expect, it } from "vitest";
 import { generateApi } from "../common/api.ts";
 import type { File } from "../common/io.ts";
-import { generateCgoWrapper, generateGoApi } from "../go/index.ts";
-import { generateJavaApi } from "../java/api.ts";
+import {
+  generateCgoWrapper,
+  generateGoApi,
+  generateGoMod,
+} from "../go/index.ts";
+import { generateJavaApi, JAVA_RELEASE } from "../java/api.ts";
 
 /**
  * The one test that **runs** the boundary.
@@ -34,7 +38,8 @@ const MODULE = "github.com/example/ffm";
 const PKG = "example";
 const LIB = "ffmtest";
 const JPKG = "com.example.api";
-const RELEASE = 22;
+/** The emitter's own floor — see `ffm-compile.test.ts`. */
+const RELEASE = JAVA_RELEASE;
 
 const SOURCE = "src/__tests__/ffm.fixtures.ts";
 
@@ -501,7 +506,7 @@ it.skipIf(!go || !make || !jdk)(
         { pkgImpl: `${PKG}/impl` },
       ).files,
       ...generateJavaApi("java", api, JPKG, LIB).files,
-      { path: "go.mod", content: `module ${MODULE}\n\ngo 1.24\n` },
+      ...generateGoMod("mod", MODULE).files,
       { path: `${PKG}/impl/impl.go`, content: impl },
       { path: `${JPKG.replaceAll(".", "/")}/Main.java`, content: main },
     ]);
