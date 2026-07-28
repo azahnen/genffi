@@ -148,7 +148,12 @@ export const generateJava = (
   return result;
 };
 
-const getName = (name: string, ns: string, suffixNs: string[]) => {
+/**
+ * The class name a model type is emitted under. Exported because the `GenApi` binding has
+ * to name the same class when a signature carries a `GenModel` type across, and deriving
+ * it a second time is how the two would come to disagree about `classSuffixes`.
+ */
+export const getName = (name: string, ns: string, suffixNs: string[]) => {
   return suffixNs.includes(ns) && name !== ns ? name + ns : name;
 };
 

@@ -70,6 +70,11 @@ once.
 | `CFG010` | `java.api.pkg` set equal to `java.pkg`. A `GenModel` and a `GenApi` type of the same name would write the same file, the second overwriting the first.                       |
 | `CFG011` | `go` is configured but selects no generator. Unlike `java`, every Go target hangs off a sub-key, so a bare `go` block writes nothing at all.                                 |
 | `CFG012` | `java.api` without `java.pkg` and without `java.api.pkg`. The binding's package defaults to `<java.pkg>.api`, so with the model half off there is nothing to derive it from. |
+| `CFG013` | `GenApi` names a `GenModel` type, but `go.api` has no `go.model` / `java.api` has no `java.pkg`. The api, wrapper and binding all import the generated model.                |
+
+`CFG013` is reported from the api stage rather than with the rest of these: `validateCfg`
+runs before the source is read, and until it is there is no way to know whether any model
+type is named at all.
 
 A retired code is **not reused**. The row stays so that an old build log naming it can
 still be looked up.
@@ -109,6 +114,9 @@ on.
 | `API010`  | Two methods exporting the same `<Interface>_<Method>` C symbol.                                                                                                            | [§8](api-contract.md#8-reserved-names)                                            |
 | `API011`  | An array of `Uint8Array`. Every array carries one length for the whole array, and these elements each need their own.                                                      | [§3](api-contract.md#length-carrying-types)                                       |
 | `API012`  | An `int` alias declared without its brand. It resolves back to `number`, so every use of it degrades to `float64` with nothing to detect it.                               | [§3](api-contract.md#int-is-a-marker-alias-you-declare-api012)                    |
+| `API013`  | A `GenModel` reference the model does not declare at the required depth, or an `@interface` base with no `@discriminator` — nothing can decode one.                        | [§3](api-contract.md#model-types)                                                 |
+| `API014`  | An array of a `GenModel` type. One JSON payload crosses per value; wrap the array in a model type of its own.                                                              | [§3](api-contract.md#model-types)                                                 |
+| `API015`  | A `GenModel` type as a field of a `GenApi` `export type`, whose fields all cross by value in a C struct.                                                                   | [§3](api-contract.md#model-types)                                                 |
 | `HDL001`  | A `@handle` interface no method returns, so no handle can be created.                                                                                                      | [§4](api-contract.md#handle)                                                      |
 | `FOLD001` | A `@fold` type produced by two methods. Only one chain is recorded; the other path does not exist at the C boundary. Most often caused by `extends` on a fold producer.    | [§5 R3/R4](api-contract.md#5-fold-rules)                                          |
 | `FOLD002` | A `@fold` interface no method returns.                                                                                                                                     | [§5](api-contract.md#5-fold-rules)                                                |
@@ -131,13 +139,12 @@ these.
 | -------- | ---------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------- |
 | `MDL001` | No `GenModel` namespaces, but a model target is configured.                                                                                    | [contract §1](model-contract.md#1-recognition)     |
 | `MDL002` | A type declared directly under `GenModel` rather than one namespace deep. It reaches the schema but generates no Java record and no Go struct. | [§1](model-contract.md#the-depth-rule-must-mdl002) |
-| `MDL003` | A type in a namespace whose `Base` declares `@discriminator`, but which has no such property.                                                  | [§3](model-contract.md#3-polymorphism)             |
-| `MDL004` | A `Command` namespace with no `Base` type, so the `validateCommand` dispatcher is silently omitted.                                            | [§4](model-contract.md#4-the-command-convention)   |
-| `MDL005` | A `Command.Base` not annotated `@discriminator`, so the dispatcher has no property to branch on and is silently omitted.                       | [§4](model-contract.md#4-the-command-convention)   |
+| `MDL003` | A type in a namespace whose `@interface` base declares `@discriminator`, but which has no such property.                                       | [§3](model-contract.md#3-polymorphism)             |
 
-A `ts` target with **no** `Command` namespace is the ordinary case — validators are
-generated per model type and the dispatcher simply does not apply. That is not
-reported.
+**MDL004** and **MDL005** are retired. Both reported that a namespace or base named
+something other than `Command` / `Base` would silently get no `validate<Ns>` dispatcher;
+there is no naming convention left for them to police, and a namespace with no
+discriminated base is an ordinary shape rather than a mistake. The numbers are not reused.
 
 ---
 

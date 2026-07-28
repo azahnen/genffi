@@ -1,13 +1,15 @@
 /**
- * Fixture for the TS validator target: one ordinary namespace plus a namespace
- * named exactly `Command`, so a single emitted `validate.ts` covers both code
- * paths in `generateValidators` — the per-type `validate<Ns><Type>` exports and
- * the `validateCommand` dispatcher, which only fires for that namespace name.
+ * Fixture for the TS validator target, covering both code paths in
+ * `generateValidators` in one emitted `validate.ts`.
  *
- * `Event` is a third: a union that is *shaped* like the command one but named
- * nothing like it, so the default emits per-type validators and no dispatcher
- * for it, and `ts.commandNs` / `ts.commandBase` can point the dispatcher at it
- * instead (#18).
+ * `Config` has no `@interface` base and gets per-type validators only — the
+ * shape that must *not* produce a dispatcher.
+ *
+ * `Command` and `Event` are both discriminated unions and both get one. They
+ * agree on nothing but that: different namespace names, different base names
+ * (`Base` / `Head`), different discriminators (`kind` / `type`). Neither name
+ * is part of the contract, so the fixture would look right whichever one an
+ * emitter had accidentally privileged — which is exactly why it has two.
  */
 namespace GenModel {
   export namespace Enums {
@@ -51,7 +53,8 @@ namespace GenModel {
   export namespace Event {
     /**
      * The base of the second union — named `Head`, not `Base`, and discriminated on
-     * `type`, not `kind`. Both names come from the configuration.
+     * `type`, not `kind`. It gets a dispatcher all the same: the annotations are what
+     * the emitter reads, and the names are the consumer's.
      * @interface
      * @discriminator type
      */

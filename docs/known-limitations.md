@@ -49,6 +49,33 @@ concatenate them into one `Uint8Array`.
 
 _internal #43_
 
+### A `GenModel` type is a parameter or a return type, and nothing else
+
+**Symptom.** Generation reports **API014** for `GenModel.<Ns>.<T>[]`, or **API015** for a
+model type used as a field of a `GenApi` `export type`.
+
+**Cause.** Deliberate, and the same shape of reason in both cases. A model type crosses as
+one JSON payload — a pointer and a length — so an array of them would need one length per
+element, exactly the `Uint8Array[]` problem above; and a `GenApi` struct's fields all
+cross **by value** inside a C struct, which has nowhere to put a payload of unknown
+extent.
+
+**Workaround.** Declare a `GenModel` type with the array, or the field, inside it, and
+name that. One payload then carries the lot, which is what the JSON encoding is for.
+
+### The Java JSON leg is compile-checked, not run
+
+**Symptom.** None at generation time. `src/__tests__/ffm-build.test.ts` — the one test that
+_runs_ the boundary — does not exercise a `GenModel`-typed signature.
+
+**Cause.** Running it needs a real Jackson on the class path, and the test suite stubs
+Jackson rather than downloading it, so that `npm test` needs no network. The Go half of the
+same leg _is_ run, in `go-build.test.ts`: a union goes through the exported function and
+comes back decoded, which is where a payload measured before it was encoded or a
+discriminator switch decoding into the wrong member would show up. What is unverified by
+execution is the FFM binding's own `json$write` / `json$read`, which are compiled by
+`ffm-compile.test.ts`.
+
 ### Object and array defaults are rejected
 
 **Symptom.** `@default { … }` or `@default [ … ]` aborts generation with an error.
@@ -98,22 +125,23 @@ not.
 
 ## Conventions you can now configure
 
-Three things used to assume one specific downstream project. All three are configuration
-now, with defaults that keep the convention:
+Three things used to assume one specific downstream project. Two are configuration now,
+and the third turned out to need none:
 
-| What                                      | Config                            | Default                 |
-| ----------------------------------------- | --------------------------------- | ----------------------- |
-| the namespace the dispatcher is built for | `ts.commandNs` / `ts.commandBase` | `Command` / `Base`      |
-| the factory `InitLibrary` calls           | `go.cgo.factory`                  | `NewInit`               |
-| where the Jackson annotations come from   | `java.jacksonPkg`                 | `com.fasterxml.jackson` |
+| What                                      | Config                             | Default                 |
+| ----------------------------------------- | ---------------------------------- | ----------------------- |
+| the factory `InitLibrary` calls           | `go.cgo.factory`                   | `NewInit`               |
+| where the Jackson annotations come from   | `java.jacksonPkg`                  | `com.fasterxml.jackson` |
+| the namespace the dispatcher is built for | _(none — every discriminated one)_ | —                       |
 
 The Jackson default **changed**: the emitter used to write `shadow.com.fasterxml.jackson`
 unconditionally, the shading prefix of one project, so everyone else got a polymorphic base
 that did not compile. If you shade Jackson, set `java.jacksonPkg` to your prefix.
 
-What is still fixed: a polymorphic base is recognized by `@discriminator` wherever it
-appears, but `MDL003` only checks a type literally named `Base`, and the Go and Java
-emitters name the generated marker interface after that type.
+`ts.commandNs` / `ts.commandBase` are **gone**. A `validate<Ns>` dispatcher is generated
+for every namespace whose `@interface` base carries a `@discriminator`, so there is no
+name to align — and `MDL003`, which used to look for a type literally called `Base`, finds
+the base by the same annotation. Nothing is fixed here any more.
 
 _internal #18_
 

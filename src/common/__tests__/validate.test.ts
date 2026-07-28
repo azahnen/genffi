@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { analyzeSource, generateApi } from "../api.ts";
 import type { Cfg } from "../../index.ts";
+import { generateJsonSchema } from "../../json-schema/index.ts";
+import { analyzeSource, generateApi } from "../api.ts";
 import {
   formatDiagnostics,
   validateApi,
@@ -12,6 +13,9 @@ import {
 // resolved against the repo root, which is vitest's root
 const fixture = (name: string) => `src/common/__tests__/${name}.fixtures.ts`;
 
+// `model` is on, so a definitions file naming a `GenModel` type from `GenApi` is a
+// complete configuration rather than CFG013. Fixtures that declare no model are
+// unaffected: the target is only a *requirement* once a signature names one.
 const goCfg = (source: string): Cfg => ({
   source,
   go: {
@@ -19,6 +23,7 @@ const goCfg = (source: string): Cfg => ({
     pkgPrefix: "example",
     module: "example.com/mod",
     api: {},
+    model: {},
   },
 });
 
@@ -302,6 +307,87 @@ describe("validateApi", () => {
     });
   });
 
+  describe("GenModel types in a GenApi signature", () => {
+    const source = fixture("bad-model-type");
+    const schema = generateJsonSchema("schema", source).obj;
+    const diagnostics = validateApi(generateApi(source), goCfg(source), schema);
+    const on = (member: string) =>
+      diagnostics.filter((d) => d.message.includes(member));
+
+    it("should accept a model type named at the right depth", () => {
+      expect(on("Handler.ok")).toEqual([]);
+    });
+
+    it.each([
+      ["deep", "one namespace too deep"],
+      ["loose", "one namespace too shallow"],
+    ])("should report API013 for %s, %s", (member) => {
+      expect(on(`Handler.${member}`).map((d) => d.code)).toEqual(["API013"]);
+    });
+
+    // The decode of a base *is* the discriminator switch, so a base with nothing to
+    // switch on gets no `Unmarshal` — and a signature naming it would otherwise produce
+    // Go referencing a function genffi decided not to write.
+    it("should report API013 for an interface base with no discriminator", () => {
+      const found = on("Handler.opaque");
+
+      expect(found.map((d) => d.code)).toEqual(["API013"]);
+      expect(found[0].message).toContain("@discriminator");
+    });
+
+    it("should report API014 for an array of a model type", () => {
+      expect(on("Handler.many").map((d) => d.code)).toEqual(["API014"]);
+    });
+
+    it("should report API015 for a model type as a GenApi struct field", () => {
+      expect(on("Envelope.payload").map((d) => d.code)).toEqual(["API015"]);
+    });
+
+    // Not API004. A model type is not an undeclared `GenApi` type, and telling the author
+    // to declare it inside `GenApi` is the opposite of what they wrote.
+    it("should never fall through to the unknown-type rule", () => {
+      expect(diagnostics.map((d) => d.code)).not.toContain("API004");
+    });
+
+    // The two passes only depend on each other once a signature names a model type, and
+    // the dependency is on a *target*: without one there is no `model.Base` to import.
+    describe("CFG013", () => {
+      const modelApi = generateApi("src/go/__tests__/model-type.fixtures.ts");
+      const codes = (cfg: Partial<Cfg>) =>
+        validateApi(modelApi, {
+          source: "src/go/__tests__/model-type.fixtures.ts",
+          ...cfg,
+        }).map((d) => d.code);
+
+      it("should require go.model alongside go.api", () => {
+        expect(codes({ go: { module: "m", api: {} } })).toContain("CFG013");
+        expect(
+          codes({ go: { module: "m", api: {}, model: {} } }),
+        ).not.toContain("CFG013");
+      });
+
+      it("should require java.pkg alongside java.api", () => {
+        expect(codes({ java: { api: { pkg: "a" } } })).toContain("CFG013");
+        expect(codes({ java: { pkg: "com.example", api: {} } })).not.toContain(
+          "CFG013",
+        );
+      });
+
+      // A definitions file that names no model type never made the two passes depend on
+      // each other, so neither target has anything new to require.
+      it("should say nothing when no model type is named", () => {
+        const plain = generateApi("examples/fold-model.ts");
+
+        expect(
+          validateApi(plain, {
+            source: "examples/fold-model.ts",
+            go: { module: "m", api: {} },
+          }).map((d) => d.code),
+        ).not.toContain("CFG013");
+      });
+    });
+  });
+
   describe("fold graph rules", () => {
     const codes = codesFor("bad-fold");
 
@@ -531,7 +617,11 @@ describe("validateModel", () => {
         obj: {
           definitions: {
             Command: {
-              Base: { discriminator: "kind", properties: { kind: {} } },
+              Base: {
+                interface: true,
+                discriminator: "kind",
+                properties: { kind: {} },
+              },
               Good: { properties: { kind: {}, src: {} } },
               Bad: { properties: { src: {} } },
             },
@@ -546,50 +636,56 @@ describe("validateModel", () => {
     expect(diagnostics[0].message).toContain("`GenModel.Command.Bad`");
   });
 
-  // A `ts` target with no Command namespace is the ordinary case — validators are
-  // generated per model type and the dispatcher simply does not apply. Only a Command
-  // namespace that is missing its Base is broken.
-  it("should not report a ts target that does not use the command pattern", () => {
-    expect(
-      validateModel(
-        { obj: { definitions: { Config: { A: {} } } }, namespaces: ["Config"] },
-        { source: "x.ts", ts: { path: "out" } },
-      ),
-    ).toEqual([]);
-  });
-
-  it("should report a Command namespace with no Base", () => {
-    expect(
-      validateModel(
-        {
-          obj: { definitions: { Command: { OpenStore: { properties: {} } } } },
-          namespaces: ["Command"],
+  // MDL003 used to find the base by the literal name `Base`, so a union whose base was
+  // called anything else was never checked at all — while every emitter that reads the
+  // same thing already went by the `@interface` annotation.
+  it("should find the base by annotation, not by the name `Base`", () => {
+    const diagnostics = validateModel(
+      {
+        obj: {
+          definitions: {
+            Event: {
+              Head: {
+                interface: true,
+                discriminator: "type",
+                properties: { type: {} },
+              },
+              Bad: { properties: { at: {} } },
+            },
+          },
         },
-        { source: "x.ts", ts: { path: "out" } },
-      ).map((d) => d.code),
-    ).toEqual(["MDL004"]);
+        namespaces: ["Event"],
+      },
+      modelCfg("x.ts"),
+    );
+
+    expect(diagnostics.map((d) => d.code)).toEqual(["MDL003"]);
+    expect(diagnostics[0].message).toContain("`GenModel.Event.Bad`");
+    expect(diagnostics[0].message).toContain("`Event.Head` is annotated");
   });
 
-  // The dispatcher branches on the discriminator property — it cannot use `instanceof`,
-  // the command types being type aliases (#48) — so without one there is nothing to
-  // branch on and `validateCommand` is not emitted.
-  it("should report a Command.Base with no discriminator", () => {
+  // MDL004 and MDL005 stood here and are retired with the naming convention they
+  // policed: a namespace with no discriminated base gets per-type validators and no
+  // dispatcher, which is a fact about the model rather than a mistake in it.
+  it("should report nothing for a namespace with no discriminated base", () => {
     expect(
       validateModel(
         {
           obj: {
             definitions: {
-              Command: {
-                Base: { interface: true, properties: { kind: {} } },
-                OpenStore: { properties: { kind: {} } },
+              Config: { A: { properties: {} } },
+              Command: { OpenStore: { properties: {} } },
+              Event: {
+                Head: { interface: true, properties: { type: {} } },
+                Started: { properties: { type: {} } },
               },
             },
           },
-          namespaces: ["Command"],
+          namespaces: ["Config", "Command", "Event"],
         },
         { source: "x.ts", ts: { path: "out" } },
-      ).map((d) => d.code),
-    ).toEqual(["MDL005"]);
+      ),
+    ).toEqual([]);
   });
 });
 

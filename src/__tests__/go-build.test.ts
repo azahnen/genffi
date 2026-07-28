@@ -83,18 +83,36 @@ const cases: Case[] = [
   // handle accessors — none of which the emitters can be shown to have got right by any
   // amount of string matching. Only the compiler settles it.
   { name: "async", source: "src/common/__tests__/async.fixtures.ts" },
+  // `GenModel` types in `GenApi` signatures — the one shape where the two extraction
+  // passes have to agree, and where the wrapper emits statements rather than expressions:
+  // a JSON decode is two-valued, so the parameter conversion cannot be inlined into the
+  // call the way every other one is. A snapshot cannot tell a body that binds the right
+  // locals from one that binds plausible ones.
+  {
+    name: "model-type",
+    source: "src/go/__tests__/model-type.fixtures.ts",
+    model: true,
+  },
 ];
 
 const build = ({ name, source, model }: Case) => {
   const dir = join(root, name);
   const api = generateApi(source);
+  const pkgModel = model ? `${pkg}/model` : undefined;
 
   write(dir, [
     // The generated `go.mod`, not a hand-written one: `go.mod: {}` is a target now, and the
     // only way to know that a scaffold whose banner sits in a *structured* file is still
     // something the toolchain accepts is to hand it to the toolchain.
     ...generateGoMod("mod", module).files,
-    ...generateGoApi("api", api, `${pkg}/api`, [], {}).files,
+    ...generateGoApi(
+      "api",
+      api,
+      `${pkg}/api`,
+      [],
+      {},
+      pkgModel ? { module, pkg: pkgModel } : undefined,
+    ).files,
     ...generateCgoWrapper(
       "cgo",
       api,
@@ -106,9 +124,19 @@ const build = ({ name, source, model }: Case) => {
       undefined,
       undefined,
       { pkgImpl: `${pkg}/impl` },
+      pkgModel,
     ).files,
-    ...generateGoStubs("impl", api, `${pkg}/impl`, `${pkg}/api`, module, [], {})
-      .files,
+    ...generateGoStubs(
+      "impl",
+      api,
+      `${pkg}/impl`,
+      `${pkg}/api`,
+      module,
+      [],
+      {},
+      false,
+      pkgModel,
+    ).files,
   ]);
 
   if (model) {
@@ -312,7 +340,152 @@ describe.skipIf(!go)(`go build (${go})`, () => {
       "",
     );
   }, 300_000);
+
+  /**
+   * The JSON boundary, driven end to end from inside the generated package: build the C
+   * arguments, call the exported function, read `clen` and decode what came back.
+   *
+   * A build proves the wrapper type-checks and `model.test.ts` proves the marshalers read
+   * right, and neither can see the two things that actually go wrong here — a payload
+   * measured before it was encoded, so `clen` counts the wrong thing, and a discriminator
+   * switch that decodes into the wrong member. Both produce Go that compiles and a value
+   * that is silently not the one that was sent.
+   *
+   * The Java half of this leg is compile-checked only (`ffm-compile.test.ts`): running it
+   * would need a real Jackson on the class path, and the suite deliberately stubs rather
+   * than downloads.
+   */
+  it("should round-trip a discriminated union through the exported function", () => {
+    const dir = build(named("model-type"));
+
+    const main = join(dir, pkg, "internal/clib/main");
+
+    // Two files, because Go refuses cgo in a `_test.go`: the driver that builds the C
+    // arguments has to be an ordinary source file, and the test beside it is plain Go.
+    writeFileSync(join(main, "jsondriver.go"), jsonDriver);
+    writeFileSync(join(main, "json_test.go"), jsonRoundTrip);
+
+    expect(run(dir, ["test", `./${pkg}/internal/clib/main/`])).toBe("");
+  }, 300_000);
 });
+
+/**
+ * The half that touches C. `package main` because the exported functions and the C
+ * conversions are only reachable from inside the generated package — the same reason the
+ * handle table is tested there — and an ordinary `.go` file because `go test` rejects
+ * `import "C"` in a test file.
+ */
+const jsonDriver = `package main
+
+/*
+#include <stdlib.h>
+*/
+import "C"
+
+import (
+	"unsafe"
+
+	api "github.com/example/blobstore/example/api"
+	model "github.com/example/blobstore/example/model"
+)
+
+// The implementation the wrapper calls. Deliberately not an identity: it answers an Open
+// with a Close whose Id is the length of the Src it was sent, so a payload that never
+// reached Go and came back unchanged still fails — and so does a discriminator switch that
+// decoded into the wrong member of the union.
+type echoHandler struct{}
+
+func (echoHandler) Execute(command model.Base) model.Base {
+	if open, ok := command.(*model.Open); ok {
+		return &model.Close{Kind: "Close", Id: float64(len(open.Src))}
+	}
+	return &model.Open{Kind: "Open", Src: "unexpected"}
+}
+
+func (echoHandler) Configure(settings model.Settings) {}
+
+func (echoHandler) Apply(command model.Base) (model.Settings, error) {
+	return model.Settings{}, nil
+}
+
+func (echoHandler) Peek() (model.Settings, bool) { return model.Settings{}, false }
+
+func (echoHandler) Describe(command model.Base, verbose bool) string { return "" }
+
+func (echoHandler) Classify(command model.Base) (api.Outcome, error) {
+	return api.OutcomeOK, nil
+}
+
+func (echoHandler) Receipt(command model.Base) (api.Receipt, error) {
+	return api.Receipt{}, nil
+}
+
+func (echoHandler) Weigh(command model.Base) (int64, error) { return 0, nil }
+
+func (echoHandler) Open(settings model.Settings) api.Session { return nil }
+
+func (echoHandler) Close(session api.Session) {}
+
+// callExecute drives Handler_Execute exactly as a foreign caller would: C-allocated
+// argument, a clen cell to read the extent out of, and the result released afterwards.
+func callExecute(payload []byte) []byte {
+	handler = echoHandler{}
+
+	in := C.CBytes(payload)
+	defer C.free(in)
+
+	var clen C.size_t
+	out := Handler_Execute((*C.char)(in), C.size_t(len(payload)), &clen)
+	defer FreeBytes(out)
+
+	return C.GoBytes(unsafe.Pointer(out), C.int(clen))
+}
+`;
+
+const jsonRoundTrip = `package main
+
+import (
+	"encoding/json"
+	"testing"
+
+	model "github.com/example/blobstore/example/model"
+)
+
+// The whole point of clen: it has to measure the *encoding*, not the Go value it came
+// from, and a struct has no length at all. Read the answer back through the discriminator,
+// so a switch that decoded into the wrong member is a wrong value rather than a wrong type.
+func TestExecuteRoundTripsJSON(t *testing.T) {
+	sent, err := json.Marshal(&model.Open{Kind: "Open", Src: "abcde"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := model.UnmarshalBase(callExecute(sent))
+	if err != nil {
+		t.Fatalf("decoding the response: %v", err)
+	}
+
+	closed, ok := got.(*model.Close)
+	if !ok {
+		t.Fatalf("response is %T, want *model.Close", got)
+	}
+	if closed.Id != 5 {
+		t.Errorf("Id = %v, want 5 (the length of %q)", closed.Id, "abcde")
+	}
+}
+
+// A payload whose bytes are not the declared type is a boundary violation, and Execute is
+// not @throws — so the wrapper panics rather than calling the method with a zero value.
+func TestExecutePanicsOnUndecodableBytes(t *testing.T) {
+	defer func() {
+		if recover() == nil {
+			t.Fatal("no panic for a payload that is not a Command")
+		}
+	}()
+
+	callExecute([]byte(\`{"kind":"NoSuchCommand"}\`))
+}
+`;
 
 // `package main` again: the table and its accessors are unexported, which is exactly why
 // they can only be tested from inside the generated package.

@@ -2,6 +2,7 @@ import type { ApiType, FunctionType, InterfaceType } from "../common/api.ts";
 import type { Generator } from "../common/index.ts";
 import type { Result } from "../common/io.ts";
 import type { Special } from "../common/lang.ts";
+import { MODEL_PKG } from "./lang.ts";
 import { funcHeaderPkg, generateFile } from "./shared.ts";
 
 /**
@@ -45,6 +46,11 @@ export const generateGoStubs = (
    * every run. See `GoImplCfg.scaffold`.
    */
   scaffold: boolean = false,
+  /**
+   * The Go model package, when `GenApi` names a `GenModel` type — the stub signatures are
+   * the api's, so they name `model.<T>` too. See `generateGoApi`.
+   */
+  pkgModel?: string,
 ) => {
   const result: Result = { name, files: [] };
 
@@ -64,7 +70,7 @@ export const generateGoStubs = (
       "",
       pkg,
       filePrefixes,
-      generateStubs(api, module, pkg, pkgApi, specialTypes, scaffold),
+      generateStubs(api, module, pkg, pkgApi, specialTypes, scaffold, pkgModel),
       scaffold ? SCAFFOLD_NOTE : REWRITTEN_NOTE,
       scaffold,
     ),
@@ -81,20 +87,23 @@ export const generateStubs =
     pkgApi: string,
     special: Special,
     scaffold: boolean = false,
+    pkgModel?: string,
   ): Generator =>
   (_name: string, pkg: string): string => {
     const body = api.interfaces.map(intfaceToGo(special, scaffold)).join("\n");
 
-    // Only emitted when a signature actually names a type from the api package. A
-    // surface built entirely from basic types — the command-bus pattern's
-    // `(Uint8Array) => Uint8Array` is exactly that — references nothing from it, and
-    // Go rejects the unused import.
-    const imports = body.includes("api.")
-      ? `\nimport api "${module}/${pkgApi}"\n`
-      : "";
+    // Only emitted when a signature actually names a type from the package. A surface
+    // built entirely from basic types references nothing from the api package, and Go
+    // rejects the unused import; the model package is the same question asked twice.
+    const imports = [
+      ...(body.includes("api.") ? [`import api "${module}/${pkgApi}"`] : []),
+      ...(pkgModel && body.includes(`${MODEL_PKG}.`)
+        ? [`import ${MODEL_PKG} "${module}/${pkgModel}"`]
+        : []),
+    ];
 
     const code = `package ${pkg}
-		${imports}
+		${imports.length > 0 ? `\n${imports.join("\n")}\n` : ""}
 ${body}
 
     `;

@@ -6,12 +6,12 @@ consumer what to write — [`docs/`](../docs) is the contract, this is the demon
 **Each example owns exactly one story.** None of them repeats a pattern or an axis that
 another already shows, so if you are looking for a construct, exactly one file has it.
 
-| Read this                                | To see                                                                                       | Run                       | Output                               |
-| ---------------------------------------- | -------------------------------------------------------------------------------------------- | ------------------------- | ------------------------------------ |
-| [`model.ts`](./model.ts)                 | the **typed service** (P2): structs, enums, `int`, arrays, byte payloads, handles, async     | `npm run example`         | `gen/` — every target                |
-| [`command-model.ts`](./command-model.ts) | the **command bus** (P1): one byte-in / byte-out function, richness in the JSON model        | `npm run example:command` | `gen-command/` — every target        |
-| [`fold-model.ts`](./fold-model.ts)       | `@handle` + `@fold` navigation, two levels deep, and where `extends` is and is not safe      | `npm run example:fold`    | `gen-fold/` — Go only, **committed** |
-| [`data-model.ts`](./data-model.ts)       | a model with **no API at all** — genffi as a plain DTO generator, plus the Java naming knobs | `npm run example:data`    | `gen-data/` — everything but the FFI |
+| Read this                                | To see                                                                                          | Run                       | Output                               |
+| ---------------------------------------- | ----------------------------------------------------------------------------------------------- | ------------------------- | ------------------------------------ |
+| [`model.ts`](./model.ts)                 | the **typed service** (P2): structs, enums, `int`, arrays, byte payloads, handles, async        | `npm run example`         | `gen/` — every target                |
+| [`command-model.ts`](./command-model.ts) | the **command bus** (P1): one function taking and returning a `GenModel` union, carried as JSON | `npm run example:command` | `gen-command/` — every target        |
+| [`fold-model.ts`](./fold-model.ts)       | `@handle` + `@fold` navigation, two levels deep, and where `extends` is and is not safe         | `npm run example:fold`    | `gen-fold/` — Go only, **committed** |
+| [`data-model.ts`](./data-model.ts)       | a model with **no API at all** — genffi as a plain DTO generator, plus the Java naming knobs    | `npm run example:data`    | `gen-data/` — everything but the FFI |
 
 New to genffi? Read `model.ts` first: it is the only one that drives every target, and its
 header says what it deliberately leaves to the others.

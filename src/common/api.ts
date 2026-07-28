@@ -57,6 +57,60 @@ const basicTypeArguments = new RegExp(
 export const normalizeTypeName = (type: string): string =>
   type.replaceAll(basicTypeArguments, "$1");
 
+/**
+ * The fully-qualified name of a type, if it is one `GenModel` declares.
+ *
+ * `tc.getFullyQualifiedName` is what `inspect` already uses to decide which *declarations*
+ * belong to which namespace; this is the same question asked about a *use*. It has to be,
+ * because `tc.typeToString` prints a namespaced alias under its short name — a parameter
+ * typed `GenModel.Command.Base` prints as `Base`, which is indistinguishable from a
+ * `GenApi` struct of that name.
+ */
+const modelNameOf = (
+  type: ts.Type,
+  tc: ts.TypeChecker,
+): ModelType | undefined => {
+  const symbol = type.aliasSymbol ?? type.getSymbol();
+
+  if (!symbol) {
+    return undefined;
+  }
+
+  const fqn = tc.getFullyQualifiedName(symbol).replace(/".*"\./, "");
+
+  return isModelType(fqn) ? (fqn as ModelType) : undefined;
+};
+
+/**
+ * The name the rest of the pipeline knows a parameter or return type by: the
+ * fully-qualified one for a `GenModel` type, and what `tc.typeToString` prints for
+ * everything else.
+ *
+ * The array arm is not for support but for *refusal*. An `Array<T>` reference names
+ * `Array`, not `T`, so reading it off the reference alone would leave
+ * `GenModel.Command.Base[]` recorded as the plain `Base[]` — a custom-type array, which
+ * the emitters would happily marshal element by element into a C struct that does not
+ * exist. Recording it under its real name is what lets API014 report it.
+ */
+export const typeNameOf = (type: ts.Type, tc: ts.TypeChecker): string => {
+  const own = modelNameOf(type, tc);
+
+  if (own) {
+    return own;
+  }
+
+  if (tc.isArrayType(type)) {
+    const [element] = tc.getTypeArguments(type as ts.TypeReference);
+    const inner = element && modelNameOf(element, tc);
+
+    if (inner) {
+      return `${inner}[]`;
+    }
+  }
+
+  return normalizeTypeName(tc.typeToString(type));
+};
+
 export type BasicArrayType =
   | "boolean[]"
   | "number[]"
@@ -66,7 +120,47 @@ export type BasicArrayType =
 
 export type CustomType = Capitalize<string>;
 
-export type Type = BasicType | BasicArrayType | CustomType;
+/**
+ * A `GenModel` type named from `GenApi`, recorded under its **fully-qualified** name —
+ * `GenModel.Command.Base`, never the `Base` that `tc.typeToString` prints.
+ *
+ * The qualification is not decoration. The two extraction passes have separate namespaces
+ * and nothing stops `GenApi` and `GenModel.Command` from each declaring a `Base`, so the
+ * short name cannot say which pipeline a type belongs to — and a model type is marshaled
+ * as JSON while a `GenApi` struct crosses by value, which is not a difference any emitter
+ * may guess at.
+ */
+export type ModelType = `GenModel.${string}`;
+
+export type Type = BasicType | BasicArrayType | CustomType | ModelType;
+
+export const modelPrefix = "GenModel.";
+
+export const isModelType = (type: string): boolean =>
+  type.startsWith(modelPrefix);
+
+/** A `GenModel` type reference, resolved to the namespace and type it names. */
+export type ModelRef = { ns: string; name: string; type: ModelType };
+
+/**
+ * `GenModel.Command.Base` → `{ ns: "Command", name: "Base" }`, and `null` at any other
+ * depth.
+ *
+ * The two dotted parts after the prefix are the same depth rule the model pipeline
+ * applies (MDL002): a type declared directly under `GenModel`, or one nested deeper, has
+ * no schema definition to marshal against. Reported as API013 rather than guessed at.
+ */
+export const modelTypeOf = (type: string): ModelRef | null => {
+  if (!isModelType(type)) {
+    return null;
+  }
+
+  const parts = type.substring(modelPrefix.length).split(".");
+
+  return parts.length === 2 && parts.every(Boolean)
+    ? { ns: parts[0], name: parts[1], type: type as ModelType }
+    : null;
+};
 
 export type VarType = { name: string; type: Type; enum?: boolean };
 
@@ -138,7 +232,54 @@ export type ApiType = {
   enums: StructType[];
   /** Marker aliases the source declares — see `markerTypes`. */
   markers?: MarkerType[];
+  /**
+   * The distinct `GenModel` types this api names, in first-seen order. Derived rather
+   * than re-derived: validation needs it to check each one against the schema, and the
+   * Go emitters need it to decide whether the api, wrapper and stub packages import the
+   * model package at all.
+   */
+  models?: ModelRef[];
 };
+
+/** Every type a function mentions, in signature order: parameters, then the return. */
+const typesOf = (f: FunctionType): string[] => [
+  ...f.params.map((p) => p.type),
+  f.returnType,
+];
+
+/**
+ * The `GenModel` types an api names, deduplicated by fully-qualified name. Array element
+ * types are included so that API014 has something to report — the reference is recorded,
+ * the emitters are what refuse it.
+ */
+export const modelsOf = (api: ApiType): ModelRef[] => {
+  const seen = new Map<string, ModelRef>();
+
+  const add = (type: string) => {
+    const ref = modelTypeOf(elementOf(type));
+
+    if (ref && !seen.has(ref.type)) {
+      seen.set(ref.type, ref);
+    }
+  };
+
+  for (const i of api.interfaces) {
+    for (const f of i.functions) {
+      typesOf(f).forEach(add);
+    }
+  }
+  for (const s of api.structs) {
+    s.properties.forEach((p) => {
+      add(p.type);
+    });
+  }
+
+  return [...seen.values()];
+};
+
+/** `T[]` → `T`, anything else unchanged. */
+export const elementOf = (type: string): string =>
+  type.endsWith("[]") ? type.slice(0, -2) : type;
 
 export const generateApi = (source: string): ApiType =>
   analyzeSource(source).api;
@@ -226,7 +367,7 @@ const analyze = (program: ts.Program): ApiType => {
         for (const prop of nodeType.getProperties()) {
           const propType = tc.getTypeOfSymbolAtLocation(prop, node);
           const propDocTags = prop.getJsDocTags(tc);
-          const propTypeName = normalizeTypeName(tc.typeToString(propType));
+          const propTypeName = typeNameOf(propType, tc);
 
           const parsed = parseFunction(
             prop.getName(),
@@ -281,15 +422,13 @@ const analyze = (program: ts.Program): ApiType => {
       } else if (name.startsWith("GenApi.")) {
         const props = nodeType
           .getProperties()
-          .map((prop) => {
-            const propType = tc.getTypeOfSymbolAtLocation(prop, node);
-            const propTypeName = normalizeTypeName(tc.typeToString(propType));
-
-            return {
-              name: prop.getName(),
-              type: propTypeName as Type,
-            };
-          })
+          .map((prop) => ({
+            name: prop.getName(),
+            type: typeNameOf(
+              tc.getTypeOfSymbolAtLocation(prop, node),
+              tc,
+            ) as Type,
+          }))
           .filter((f) => f !== null);
 
         structs.push({
@@ -340,7 +479,7 @@ const analyze = (program: ts.Program): ApiType => {
     enum: enumNames.has(v.type),
   });
 
-  return {
+  const api: ApiType = {
     interfaces: interfaces.map((i) => ({
       ...i,
       functions: i.functions.map((f) => ({
@@ -355,6 +494,13 @@ const analyze = (program: ts.Program): ApiType => {
     enums,
     ...(markers.length > 0 ? { markers } : {}),
   };
+
+  // Collected from the finished api for the same reason the `enum` flags are: it is a
+  // question about the whole surface, and a walk in declaration order would answer it
+  // once per emitter instead of once here.
+  const models = modelsOf(api);
+
+  return { ...api, ...(models.length > 0 ? { models } : {}) };
 };
 
 // Three dead helpers stood here and are gone (#15), all early sketches that the emitters
@@ -404,6 +550,24 @@ export const isUnreadablePromise = (type: string): boolean =>
   type === "Promise" || type.startsWith("Promise<");
 
 /**
+ * The single type a `Promise` return resolves to, or `undefined` for anything else — a
+ * bare `Promise`, a nested one, or a type that is not a promise at all. Those keep their
+ * printed spelling so that `unwrapPromise` still refuses them and ASY002 still names them.
+ */
+const promiseArgument = (
+  type: ts.Type,
+  tc: ts.TypeChecker,
+): ts.Type | undefined => {
+  if (type.getSymbol()?.getName() !== "Promise") {
+    return undefined;
+  }
+
+  const args = tc.getTypeArguments(type as ts.TypeReference);
+
+  return args.length === 1 ? args[0] : undefined;
+};
+
+/**
  * One member of a `GenApi` interface, read as a *signature* rather than as text.
  *
  * This used to match `/\(([^)]*)\)\s*=>\s*([^\s]+)/` against the printed type, and the
@@ -446,15 +610,23 @@ const parseFunction = (
 
   const params = signature.getParameters().map((param) => ({
     name: param.getName(),
-    type: normalizeTypeName(
-      tc.typeToString(
-        tc.getTypeOfSymbolAtLocation(param, param.valueDeclaration ?? at),
-      ),
+    type: typeNameOf(
+      tc.getTypeOfSymbolAtLocation(param, param.valueDeclaration ?? at),
+      tc,
     ) as Type,
   }));
 
+  // `Promise<GenModel.Command.Base>` is a reference named `Promise`, so the model name
+  // lives on the *argument* and reading the promise itself would only ever see `Promise`.
+  // Re-print it around the resolved argument and `unwrapPromise` takes it apart as usual;
+  // a promise with no single argument is left alone so that ASY002 still reports it.
+  const returned = signature.getReturnType();
+  const promised = promiseArgument(returned, tc);
+
   const { returnType, async } = unwrapPromise(
-    normalizeTypeName(tc.typeToString(signature.getReturnType())),
+    promised
+      ? `Promise<${typeNameOf(promised, tc)}>`
+      : typeNameOf(returned, tc),
   );
 
   const throws = docTags.some((tag) => tag.name === "throws");

@@ -23,27 +23,33 @@ npm run example:data     # model only         → examples/gen-data/  (gitignore
 
 ### P1 — Command bus
 
-One `@singleton` with a single byte-in / byte-out method. The entire FFI surface is one
-function that never changes shape; all the domain richness moves into `GenModel` as a
-discriminated union carried as JSON.
+One `@singleton` with a single method whose parameter and return type are a `GenModel`
+union. The entire FFI surface is one function that never changes shape; all the domain
+richness moves into `GenModel` as a discriminated union carried as JSON.
 
 ```ts
 namespace GenApi {
   /** @singleton */
   export interface CommandHandler {
-    execute: (command: Uint8Array) => Uint8Array;
+    /** @throws */
+    execute: (command: GenModel.Command.Base) => GenModel.Command.Base;
   }
 }
 ```
 
-Your implementation deserializes the bytes into a `Command`, switches on the
-discriminator, and serializes a response back.
+Your implementation receives a `Command`, switches on the discriminator, and returns
+another one. The JSON is genffi's: the generated `Unmarshal<Base>` decodes on the way in
+and `Marshal<Base>` encodes on the way out, so the Go signature is
+`Execute(command model.Base) (model.Base, error)` and nothing in it is bytes.
+
+At the C boundary it still is — `char*` plus a `size_t` — which is what makes the ABI
+stable: adding a command changes `GenModel` and nothing else.
 
 **Drives:** every target. **Shown by:** [`examples/command-model.ts`](../examples/command-model.ts).
 **Choose it when** you want a minimal, stable ABI and would rather version the protocol
-as JSON than the boundary as C signatures. See
-[model-contract §4](model-contract.md#4-the-command-convention) for the `Command` /
-`Base` naming requirement.
+as JSON than the boundary as C signatures. **Depends on:**
+[api-contract § Model types](api-contract.md#model-types) and
+[model-contract §4](model-contract.md#4-dispatchers).
 
 ### P2 — Typed service
 
@@ -132,6 +138,11 @@ downstream consumer ships.
 `GenModel` with **no `GenApi`** — JSON Schema, Java records, Go structs and Ajv
 validators, with no FFI boundary at all. genffi as a plain DTO generator, and the mirror
 image of A5.
+
+The [dispatchers](model-contract.md#4-dispatchers) come with it: `validate<Ns>` in
+TypeScript, `Marshal<T>` / `Unmarshal<T>` in Go — including the discriminator switch for a
+polymorphic base — and Jackson's `@JsonSubTypes` in Java. None of them needs a boundary to
+be worth having.
 
 There is nothing to configure away except the API targets: no `go.api` / `cgo` / `impl`,
 and no `java.api`.

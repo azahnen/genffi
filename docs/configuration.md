@@ -372,18 +372,17 @@ runtime.
 
 ## `ts`
 
-`GenCfg` — `path` (default `ts`) and `label` — plus the two names the dispatcher is keyed
-on. One `validate.ts` is written there.
+`GenCfg` and nothing else — `path` (default `ts`) and `label`. One `validate.ts` is
+written there.
 
-| Field         | Type      | Notes                                                                                     |
-| ------------- | --------- | ----------------------------------------------------------------------------------------- |
-| `commandNs`   | `string?` | The `GenModel` namespace that gets a `validate<Ns>(data)` dispatcher. Default `Command`.  |
-| `commandBase` | `string?` | The `@discriminator`-carrying type inside it, excluded from the branches. Default `Base`. |
+Every namespace whose `@interface` base carries a `@discriminator` gets a
+`validate<Ns>(data)` dispatcher; a namespace of plain data types gets per-type validators
+and no dispatcher, which is the ordinary case and is not reported. See
+[the model contract](model-contract.md#4-dispatchers).
 
-A model with no such namespace is the ordinary case: per-type validators are still
-generated and nothing is reported. A namespace **without** the base, or a base without
-`@discriminator`, is the half-configured shape — **MDL004** / **MDL005**. See
-[the model contract](model-contract.md#4-the-command-convention).
+> `commandNs` / `commandBase` stood here and are gone. They named the _one_ namespace and
+> base that got a dispatcher, so a model calling its envelope anything else silently got
+> none — a setting for a question that turned out to have an answer in the annotations.
 
 **`ts` requires `schema` (CFG009).** The emitted validators read the schema at runtime,
 so the schema target has to write it. The import specifier is computed from the two

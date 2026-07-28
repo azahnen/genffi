@@ -13,6 +13,7 @@ import type { File } from "../common/io.ts";
 import { constsNs, enumsNs } from "../common/schema.ts";
 import { generateJava } from "../java/index.ts";
 import { generateJsonSchema } from "../json-schema/index.ts";
+import { jacksonStubs } from "./jackson.fixtures.ts";
 
 /**
  * Compiles the generated Java, and runs it. Two defects (#58, #59) shipped in
@@ -62,48 +63,6 @@ const write = (dir: string, files: File[]) => {
     mkdirSync(dirname(full), { recursive: true });
     writeFileSync(full, content);
   }
-};
-
-/**
- * Jackson, stubbed to the declared shape of the two annotations a polymorphic base wears —
- * enough to compile them, which is what is under test. No consumer of this repository has
- * the real jar on a classpath, and the *package* is the point: it is `java.jacksonPkg`
- * (#18), so the stubs are generated into whichever package the case asked the emitter for.
- * A case whose stub package and configured package disagreed would fail to compile, which
- * is exactly the assertion.
- */
-const jacksonStubs = (jacksonPkg: string): File[] => {
-  const dir = `${jacksonPkg.replaceAll(".", "/")}/annotation`;
-
-  return [
-    {
-      path: `${dir}/JsonTypeInfo.java`,
-      content: `package ${jacksonPkg}.annotation;
-
-public @interface JsonTypeInfo {
-  enum Id { NAME }
-  enum As { EXISTING_PROPERTY }
-  Id use();
-  As include();
-  String property();
-  boolean visible() default false;
-}
-`,
-    },
-    {
-      path: `${dir}/JsonSubTypes.java`,
-      content: `package ${jacksonPkg}.annotation;
-
-public @interface JsonSubTypes {
-  @interface Type {
-    Class<?> value();
-    String name();
-  }
-  Type[] value();
-}
-`,
-    },
-  ];
 };
 
 type Case = {

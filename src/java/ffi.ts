@@ -2,6 +2,7 @@ import type { ApiType, StructType, Type } from "../common/api.ts";
 import { containmentOrder, type Layout } from "../common/clayout.ts";
 import type { CExport, ExportParam, Exports } from "../common/exports.ts";
 import { needsLength } from "../common/lang.ts";
+import { JACKSON } from "./data.ts";
 import type { JavaLang } from "./lang.ts";
 
 /**
@@ -125,6 +126,46 @@ const helpers = `
     return p.address() == 0 || len == 0
         ? new byte[0]
         : p.reinterpret(len).toArray(C_CHAR);
+  }
+`;
+
+/**
+ * The JSON codec a `GenModel` parameter or return type goes through, emitted only when
+ * the api names one. That is what keeps Jackson off the dependency list of every binding
+ * that does not need it — the FFM half is otherwise the JDK and nothing else.
+ *
+ * A polymorphic base needs no special case here: the generated record carries
+ * `@JsonTypeInfo` / `@JsonSubTypes`, so naming the base as the target class is enough for
+ * Jackson to build the right subtype.
+ */
+const json = `
+  private static final ObjectMapper JSON = new ObjectMapper();
+
+  static byte[] json$write(Object value) {
+    try {
+      return value == null ? new byte[0] : JSON.writeValueAsBytes(value);
+    } catch (Exception e) {
+      throw new FfiException(e);
+    }
+  }
+
+  /**
+   * Reads the payload the library allocated. A zero-length one means the call produced no
+   * value — a {@code @throws} method that failed, whose error the caller reads from
+   * {@code cerr} instead — so it is null rather than a parse failure.
+   */
+  static <T> T json$read(MemorySegment p, long len, Class<T> type) {
+    byte[] data = bytes(p, len);
+
+    if (data.length == 0) {
+      return null;
+    }
+
+    try {
+      return JSON.readValue(data, type);
+    } catch (Exception e) {
+      throw new FfiException(e);
+    }
   }
 `;
 
@@ -461,8 +502,17 @@ export const generateFfi = (
   lang: JavaLang,
   lib: string,
   pkg: string,
+  /**
+   * Where Jackson is imported from — `java.jacksonPkg`, the same configurable prefix the
+   * `GenModel` records already use for `@JsonSubTypes`, so a shaded copy is reachable
+   * from both halves. Only read when the api names a model type.
+   */
+  jacksonPkg: string = JACKSON,
 ): string => {
   const async = api.interfaces.some((i) => i.functions.some((f) => f.async));
+  // Emitted only when something crosses as JSON, so a binding that names no model type
+  // neither imports Jackson nor requires it on the class path.
+  const models = (api.models ?? []).length > 0;
   const ordered = containmentOrder(api.structs);
   const elements = elementTypes(api, exports, lang);
 
@@ -493,7 +543,7 @@ export const generateFfi = (
 
   return `package ${pkg};
 
-${IMPORTS}
+${IMPORTS}${models ? `\nimport ${jacksonPkg}.databind.ObjectMapper;` : ""}
 
 /**
  * The native boundary. Generated — do not edit.
@@ -511,7 +561,7 @@ ${IMPORTS}
 @SuppressWarnings("restricted")
 final class Ffi {
 ${preamble(lib, async)}
-${helpers}
+${helpers}${models ? json : ""}
   //=== FIXED FREE FUNCTIONS ===
 
   private static final MethodHandle FreeString$MH =

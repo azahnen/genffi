@@ -8,7 +8,7 @@ import { isStringEnum } from "../common/api.ts";
 import type { Generator } from "../common/index.ts";
 import type { Result } from "../common/io.ts";
 import { firstLetterUpperCase } from "../common/schema.ts";
-import { go } from "./lang.ts";
+import { go, MODEL_PKG } from "./lang.ts";
 import { funcHeader, generateFile } from "./shared.ts";
 
 export const generateGoApi = (
@@ -17,21 +17,27 @@ export const generateGoApi = (
   pkg: string,
   _dataNs: string[],
   filePrefixes: Record<string, string> = {},
+  /**
+   * The Go model package, when `GenApi` names a `GenModel` type — the interface methods
+   * then take and return `model.<T>` and this package has to import it. Unset for a
+   * definitions file that names none, which is what keeps the import list empty for every
+   * api that had one before.
+   */
+  model?: { module: string; pkg: string },
 ) => {
   const result: Result = { name, files: [] };
 
   result.files.push(
-    generateFile("gen", "", pkg, filePrefixes, generateApi(api)),
+    generateFile("gen", "", pkg, filePrefixes, generateApi(api, model)),
   );
 
   return result;
 };
 
 const generateApi =
-  (api: ApiType): Generator =>
+  (api: ApiType, model?: { module: string; pkg: string }): Generator =>
   (_name: string, pkg: string): string => {
-    const code = `package ${pkg}  
-
+    const body = `
 ${api.enums.map(enumToGo).join("\n")}
 
 ${api.structs.map(structToGo).join("\n")}
@@ -39,7 +45,16 @@ ${api.structs.map(structToGo).join("\n")}
 ${api.interfaces.map(intfaceToGo).join("\n")}
       `;
 
-    return code;
+    // Derived from the emitted body, as the wrapper and the stubs derive theirs: Go
+    // rejects an unused import, and an api that declares a model type in one method and
+    // not in another still imports the package exactly once.
+    const imports =
+      model && body.includes(`${MODEL_PKG}.`)
+        ? `\nimport ${MODEL_PKG} "${model.module}/${model.pkg}"\n`
+        : "";
+
+    return `package ${pkg}
+${imports}${body}`;
   };
 
 const intfaceToGo = (i: InterfaceType): string => {

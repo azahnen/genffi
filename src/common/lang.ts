@@ -1,4 +1,5 @@
 import type { BasicType, FunctionType, InterfaceType, VarType } from "./api.ts";
+import { isModelType } from "./api.ts";
 
 export type TypeMapping = Record<BasicType, string>;
 
@@ -7,11 +8,20 @@ export type ValueMapping = Record<BasicType, (value: string) => string>;
 export type TypeMapper = TypeMapping & {
   toArray: (type: string) => string;
   toCustom?: (type: string) => string;
+  /**
+   * A `GenModel` type, given by its fully-qualified name. Kept apart from `toCustom`
+   * because the two answer opposite questions: a `GenApi` custom type is a C declaration
+   * this target emitted, while a model type is a JSON payload and has none — routing one
+   * through the other produced `C.GenModel.Command.Base`, a type nothing declares.
+   */
+  toModel?: (type: string) => string;
 };
 
 export type ValueMapper = ValueMapping & {
   toArray: (type: string, value: string) => string;
   toCustom?: (type: string, value: string) => string;
+  /** See `TypeMapper.toModel`. */
+  toModel?: (type: string, value: string) => string;
 };
 export type LangMapper = {
   type: (type: string, apiPkg?: string) => string;
@@ -24,9 +34,13 @@ export type LangMapper = {
 /**
  * Types that cannot describe their own extent in C and therefore need a
  * `<name>_length` companion carried alongside them across the boundary.
+ *
+ * A `GenModel` type is here because it crosses as its JSON encoding: `char*` plus a
+ * length, exactly the `Uint8Array` shape, and for the same reason — a payload containing
+ * a null byte has to survive, and `strlen` would truncate it.
  */
 export const needsLength = (type: string): boolean =>
-  type.endsWith("[]") || type === "Uint8Array";
+  type.endsWith("[]") || type === "Uint8Array" || isModelType(type);
 
 /**
  * `api.interfaces`, reordered so that every interface producing a `@fold` is visited
@@ -143,6 +157,11 @@ export type Special = {
       /** The interface whose method produces this fold — see `bridgeToLang`. */
       producer: string;
       params: string[];
+      /**
+       * Statements the chain's own parameters need before `returnType` can be evaluated —
+       * a `GenModel` decode, today. Replayed with the chain, ahead of it.
+       */
+      pre: string[];
       returnType: string;
     };
   };
@@ -212,6 +231,23 @@ export type BridgeMapping = {
   /** The body of an async method's `_Await`: collect the result and marshal it out. */
   asyncAwait: (f: FunctionType, returnsHandle: boolean) => string[];
 
+  /**
+   * Statements that have to run before the call, for a parameter whose conversion is not
+   * one expression. A JSON decode is the case that needed it: it yields a value *and* an
+   * error, so it cannot be inlined into the argument list the way `C.GoString(x)` is.
+   *
+   * `zero` is the export's own return type, which a statement bailing out early needs to
+   * produce a value of — only the caller can compute it. `paramOut` names whatever local
+   * these statements bound.
+   */
+  paramPre?: (p: VarType, f: FunctionType, zero: string) => string[];
+  /**
+   * The rendered return type of an export, for a body that has to return before it has a
+   * value. The mirror question to `return` and answered from the same three arguments, so
+   * that a caller bailing out does not have to re-derive which shape it is in.
+   */
+  zero?: (type: string, handle: boolean, fold: boolean) => string;
+
   paramRet: (f: FunctionType) => string[];
   return: (type: string, handle: boolean, fold: boolean) => string;
   funcDef: (
@@ -224,7 +260,12 @@ export type BridgeMapping = {
 
 export const typeToLang = (
   type: string,
-  { toArray, toCustom = (type: string) => type, ...mapping }: TypeMapper,
+  {
+    toArray,
+    toCustom = (type: string) => type,
+    toModel,
+    ...mapping
+  }: TypeMapper,
 ): string => {
   const isArray = type.endsWith("[]");
   const typ = isArray ? type.substring(0, type.length - 2) : type;
@@ -235,6 +276,17 @@ export const typeToLang = (
     }
     if (type[0] === type[0].toLowerCase()) {
       throw new Error(`Unknown type: ${type}`);
+    }
+    // Ahead of `toCustom`, which every capitalized name would otherwise reach. A target
+    // that declares no `toModel` has no spelling for a model type, and saying so is the
+    // point — silently falling through emits a plausible name for a type that does not
+    // exist. API014 refuses the array form, so only the scalar one is answered here.
+    if (isModelType(typ) && !isArray) {
+      if (!toModel) {
+        throw new Error(`No mapping for GenModel type: ${type}`);
+      }
+
+      return toModel(typ);
     }
   }
 
@@ -249,6 +301,7 @@ export const valueToLang = (
   {
     toArray,
     toCustom = (_type: string, value: string) => value,
+    toModel,
     ...mapping
   }: ValueMapper,
   type: string,
@@ -264,6 +317,15 @@ export const valueToLang = (
     }
     if (type[0] === type[0].toLowerCase()) {
       throw new Error(`Unknown type: ${type}`);
+    }
+    if (isModelType(typ) && !isArray) {
+      if (!toModel) {
+        throw new Error(`No mapping for GenModel type: ${type}`);
+      }
+
+      return type === "void"
+        ? toModel(typ, value)
+        : `${prefix}${toModel(typ, value)}`;
     }
   }
 
@@ -306,6 +368,23 @@ export const bridgeToLang = (
   // handle and clearing it are two different accessor calls now that both go through the
   // lock, so the emitter cannot derive one from the other.
   const cleanup = closer ? bridge.cleanup(bridge.typeToName(closerType)) : "";
+
+  // Ahead of every body shape, and outside the fold branch below, because a parameter has
+  // to be decoded whichever of the three the method turns out to be — and a fold producer
+  // records this chain link's parameters, so the prologue belongs with them. A closer's
+  // one parameter is the handle, which needs none.
+  const zero = bridge.zero
+    ? bridge.zero(
+        f.returnType,
+        special.handle.includes(f.returnType),
+        special.fold.includes(f.returnType),
+      )
+    : "";
+  const prologue =
+    closer || !bridge.paramPre
+      ? []
+      : f.params.flatMap((p) => bridge.paramPre?.(p, f, zero) ?? []);
+
   const returnsNew = [];
 
   if (special.handle.includes(f.returnType)) {
@@ -323,7 +402,10 @@ export const bridgeToLang = (
     special.fold.includes(f.returnType),
   );
   const paramsFolded = i.fold ? special.folded[i.name]?.params || [] : [];
-  const folded = i.fold ? `${special.folded[i.name]?.returnType || ""}\n` : "";
+  const foldedPre = i.fold ? special.folded[i.name]?.pre || [] : [];
+  const folded = i.fold
+    ? `${[...foldedPre, special.folded[i.name]?.returnType || ""].join("\n  ")}\n`
+    : "";
 
   const newParams = bridge.paramRet(f);
 
@@ -344,10 +426,16 @@ export const bridgeToLang = (
     const multi = Object.hasOwn(special.folded, i.name);
     const params = multi ? special.folded[i.name].params : paramHandle;
     const ret = multi ? special.folded[i.name].returnType : bridge.folded(obj);
+    // The chain's own prologue accumulates with its parameters, and for the same reason:
+    // both are replayed inside every export below this link, so a producer that takes a
+    // `GenModel` type needs its decode replayed too — the navigation expression names the
+    // local that decode bound.
+    const pre = multi ? special.folded[i.name].pre : [];
 
     special.folded[f.returnType] = {
       producer: i.name,
       params: [...params, ...paramsIn],
+      pre: [...pre, ...prologue],
       returnType: bridge.call(ret, func, paramsOut),
     };
     return "";
@@ -359,11 +447,17 @@ export const bridgeToLang = (
   // answer yet when `_Start` returns. Kept in step with `exportsOf`, which describes the
   // same pair for the Java target.
   if (f.async) {
+    // The prologue goes in `_Start`, ahead of the `go` statement. That is where the rest
+    // of the argument marshaling already happens — the Go spec evaluates a `go`
+    // statement's arguments in the calling goroutine — and it is what keeps the memory
+    // contract intact: the caller still only has to keep its arguments alive for the
+    // duration of `_Start`. A decode that fails has no `cerr` to write into, `cerr`
+    // belonging to `_Await`, so `paramPre` hands back an already-failed future instead.
     const start = bridge.funcDef(
       `${cfunc}_Start`,
       [...paramsFolded, ...paramHandle, ...paramsIn].join(", "),
       bridge.futureReturn,
-      `${folded}${bridge.asyncStart(i, f, obj, paramsOut).join("\n  ")}`,
+      `${folded}${[...prologue, ...bridge.asyncStart(i, f, obj, paramsOut)].join("\n  ")}`,
     );
 
     const await_ = bridge.funcDef(
@@ -384,10 +478,12 @@ export const bridgeToLang = (
     ...newParams,
   ].join(", ");
 
+  const before = prologue.length > 0 ? `${prologue.join("\n  ")}\n  ` : "";
+
   return bridge.funcDef(
     cfunc,
     allParams,
     returnType,
-    `${folded}${returns}${cleanup}`,
+    `${folded}${before}${returns}${cleanup}`,
   );
 };

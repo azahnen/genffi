@@ -1,4 +1,14 @@
 import type { ApiType, BasicType, Type } from "../common/api.ts";
+import { isModelType, modelTypeOf } from "../common/api.ts";
+import { getName } from "./index.ts";
+
+/**
+ * The `GenModel` half of the Java target, as the `GenApi` binding needs to see it: the
+ * package the records were emitted into and the `classSuffixes` that shaped their names.
+ * Both come from the same `java` config, and taking them rather than re-deriving them is
+ * what keeps the binding and the records agreeing on what a class is called.
+ */
+export type JavaModel = { pkg: string; classSuffixes: string[] };
 
 /**
  * The three parallel spellings of one type on the Java side of the boundary.
@@ -31,6 +41,7 @@ export type JavaLang = {
   isStruct: (t: Type) => boolean;
   isEnum: (t: Type) => boolean;
   isHandle: (t: Type) => boolean;
+  isModel: (t: Type) => boolean;
 };
 
 /** `int64` on the Go side of an exported function, i.e. `long long`. */
@@ -100,7 +111,7 @@ const strides: Record<BasicType, number> = {
 
 const basic = (t: Type): t is BasicType => Object.hasOwn(types, t);
 
-export const javaLang = (api: ApiType): JavaLang => {
+export const javaLang = (api: ApiType, model?: JavaModel): JavaLang => {
   const structs = new Set(api.structs.map((s) => s.name));
   const enums = new Set(api.enums.map((e) => e.name));
   const handles = new Set(
@@ -112,12 +123,40 @@ export const javaLang = (api: ApiType): JavaLang => {
   const isStruct = (t: Type) => structs.has(t);
   const isEnum = (t: Type) => enums.has(t);
   const isHandle = (t: Type) => handles.has(t);
+  const isModel = (t: Type) => isModelType(t);
+
+  /**
+   * The fully-qualified record a `GenModel` type was emitted as. Qualified because the
+   * two halves of the Java target land in different packages by construction — CFG010
+   * keeps them apart — so the binding cannot refer to a record by its simple name.
+   */
+  const modelClass = (t: Type): string => {
+    const ref = modelTypeOf(t);
+
+    if (!ref || !model) {
+      throw new Error(`No Java model package for: ${t}`);
+    }
+
+    return `${model.pkg}.${getName(ref.name, ref.ns, model.classSuffixes)}`;
+  };
 
   const type = (t: Type): string =>
-    isArray(t) ? `${type(elem(t))}[]` : basic(t) ? types[t] : t;
+    isArray(t)
+      ? `${type(elem(t))}[]`
+      : basic(t)
+        ? types[t]
+        : isModel(t)
+          ? modelClass(t)
+          : t;
 
   const boxed = (t: Type): string =>
-    isArray(t) ? `${type(elem(t))}[]` : basic(t) ? boxes[t] : t;
+    isArray(t)
+      ? `${type(elem(t))}[]`
+      : basic(t)
+        ? boxes[t]
+        : isModel(t)
+          ? modelClass(t)
+          : t;
 
   const layout = (t: Type): string => {
     if (isArray(t)) {
@@ -131,6 +170,11 @@ export const javaLang = (api: ApiType): JavaLang => {
     }
     if (isHandle(t)) {
       return HANDLE_LAYOUT;
+    }
+    // Its JSON encoding, so the same `char*` a `Uint8Array` is — and, unlike a struct, no
+    // `$LAYOUT` of its own, because nothing declared it in C.
+    if (isModel(t)) {
+      return "C_POINTER";
     }
 
     return `${t}$LAYOUT`;
@@ -150,7 +194,8 @@ export const javaLang = (api: ApiType): JavaLang => {
       return HANDLE_CARRIER;
     }
 
-    // A struct crosses by value; FFM binds a GroupLayout to a MemorySegment either way.
+    // A struct crosses by value; FFM binds a GroupLayout to a MemorySegment either way,
+    // and so does the pointer a model type's payload arrives through.
     return "MemorySegment";
   };
 
@@ -186,6 +231,7 @@ export const javaLang = (api: ApiType): JavaLang => {
     isStruct,
     isEnum,
     isHandle,
+    isModel,
   };
 };
 

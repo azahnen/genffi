@@ -3,9 +3,14 @@ import * as ts from "typescript";
 
 import type { Cfg } from "../index.ts";
 import { javaReserved } from "../java/lang.ts";
-import { COMMAND } from "../js/index.ts";
 import type { ApiType, InterfaceType, Loc, VarType } from "./api.ts";
-import { basicTypes, isUnreadablePromise } from "./api.ts";
+import {
+  basicTypes,
+  elementOf,
+  isModelType,
+  isUnreadablePromise,
+  modelTypeOf,
+} from "./api.ts";
 import { foldOrder } from "./lang.ts";
 import { constsNs, enumsNs, firstLetterToLowerCase } from "./schema.ts";
 
@@ -198,9 +203,6 @@ export const validateTsDiagnostics = (
 // GenApi
 // ---------------------------------------------------------------------------
 
-const elementOf = (type: string) =>
-  type.endsWith("[]") ? type.slice(0, -2) : type;
-
 /**
  * Identifiers the CGo wrapper introduces into the scope of an exported function. A
  * parameter sharing one of these names shadows it and the emitted Go stops compiling —
@@ -218,6 +220,9 @@ const reservedNames = new Set([
   "init",
   "api",
   "clib",
+  // The alias the wrapper imports the Go model package under, whatever `go.model.pkg`
+  // calls it — fixed for the same reason `api` and `clib` are, and shadowed the same way.
+  "model",
   "C",
   // An async method's `_Start` hands its marshaled arguments to a goroutine as closure
   // parameters, so that the conversions happen in the calling goroutine while the C
@@ -228,6 +233,11 @@ const reservedNames = new Set([
   "future",
   "fut",
   "recv",
+  // A `GenModel` return type is marshaled to JSON before it can be measured, so the bytes
+  // need a local of their own next to the `result` the call produced. The two per-parameter
+  // names the decode introduces — `<name>_value` and `<name>_err` — are derived rather than
+  // fixed, so they cannot be listed here; they collide the same way `<name>_length` does.
+  "result_json",
 ]);
 
 const promiseMessage = (code: "ASY001" | "ASY002" | "ASY005"): string => {
@@ -246,9 +256,31 @@ const upperFirst = (value: string) =>
 
 const basic = new Set<string>(basicTypes);
 
-export const validateApi = (api: ApiType, cfg: Cfg): Diagnostic[] => {
+/**
+ * The schema definition of `<ns>.<name>`, or `null` when the model does not declare one at
+ * the depth the marshalers need.
+ *
+ * `undefined` — meaning "no schema to look in" — is a third answer, and the one a caller
+ * driving `validateApi` with only half the input gets: the reference is then taken on
+ * trust, the same latitude every other rule gives it.
+ */
+const modelLookup =
+  (schema?: any) =>
+  (ns: string, name: string): any => {
+    const definitions = schema?.definitions;
+
+    return definitions ? (definitions[ns]?.[name] ?? null) : undefined;
+  };
+
+export const validateApi = (
+  api: ApiType,
+  cfg: Cfg,
+  /** The JSON Schema the model pass produced, so a `GenModel` reference can be resolved. */
+  schema?: any,
+): Diagnostic[] => {
   const diagnostics: Diagnostic[] = [];
   const { interfaces, structs, enums, markers } = api;
+  const modelDeclares = modelLookup(schema);
 
   // Checked before anything else, and regardless of whether there are interfaces: an
   // unbranded marker is not an error anywhere downstream, it just quietly stops being a
@@ -279,6 +311,30 @@ export const validateApi = (api: ApiType, cfg: Cfg): Diagnostic[] => {
     return diagnostics;
   }
 
+  // A `GenModel` type in a signature makes the two extraction passes dependent on each
+  // other for the first time: the api package's method takes `model.Base`, so the model
+  // target has to have emitted one. Reported here rather than in `validateCfg`, which runs
+  // before the source is read and cannot know whether any model type is named at all.
+  const models = api.models ?? [];
+
+  if (models.length > 0) {
+    const named = models.map((m) => `\`${m.type}\``).join(", ");
+
+    if (cfg.go?.api && !cfg.go.model) {
+      diagnostics.push({
+        code: "CFG013",
+        message: `\`GenApi\` names ${named}, but \`go.model\` is not configured — the generated api, wrapper and stub packages import the model package for the type and its marshalers, and nothing else emits it. Add \`go: { model: {} }\`.`,
+      });
+    }
+
+    if (cfg.java?.api && !cfg.java.pkg) {
+      diagnostics.push({
+        code: "CFG013",
+        message: `\`GenApi\` names ${named}, but \`java.pkg\` is not configured — the binding takes and returns the generated records, and only the \`GenModel\` half emits them. Add \`java: { pkg: … }\`.`,
+      });
+    }
+  }
+
   const declared = new Set([
     ...structs.map((s) => s.name),
     ...enums.map((e) => e.name),
@@ -291,18 +347,24 @@ export const validateApi = (api: ApiType, cfg: Cfg): Diagnostic[] => {
   );
 
   /**
-   * `promiseCode` is the diagnostic to raise when a type still names `Promise` after
-   * extraction. Which one depends on the position, and only the caller knows it: a
-   * `Promise` in a return position means the extractor could not read it (**ASY002**),
-   * while in a parameter (**ASY001**) or a struct field (**ASY005**) it is a shape that
-   * has no asynchronous meaning at all.
+   * `position` is where in a declaration the type was written, and two rules read it
+   * because the same shape means different things in each place. A `Promise` in a return
+   * position is one the extractor could not take apart (**ASY002**), while in a parameter
+   * (**ASY001**) or a struct field (**ASY005**) it is a shape with no asynchronous meaning
+   * at all; and a `GenModel` type is a supported parameter or return (it crosses as JSON)
+   * but not a supported struct field (**API015**), because the C struct carries its fields
+   * by value and there is nowhere in it to put a payload of unknown extent.
    */
   const checkType = (
     type: string | undefined,
     where: string,
     loc?: Loc,
-    promiseCode: "ASY001" | "ASY002" | "ASY005" = "ASY002",
+    position: "param" | "return" | "field" = "return",
   ) => {
+    const promiseCode = (
+      { param: "ASY001", return: "ASY002", field: "ASY005" } as const
+    )[position];
+
     // A **guard, not a case**, since #17: the regex parser could split a parameter into a
     // fragment with no colon and hand on a parameter with no type at all, which reached the
     // emitters as `Cannot read properties of undefined`. `tc.typeToString` always returns
@@ -360,6 +422,57 @@ export const validateApi = (api: ApiType, cfg: Cfg): Diagnostic[] => {
       return;
     }
 
+    // A `GenModel` type, which crosses as JSON bytes rather than as a C declaration —
+    // so none of the rules below apply to it and none of them could answer it: it is
+    // neither basic nor `declared`, and the unknown-type arm would tell the author to
+    // declare it inside `GenApi`, which is the opposite of what they wrote.
+    if (isModelType(element)) {
+      const ref = modelTypeOf(element);
+
+      if (type.endsWith("[]")) {
+        diagnostics.push({
+          code: "API014",
+          message: `${where} has the type \`${type}\` — an array of \`GenModel\` types cannot cross the boundary. One JSON payload crosses per value, so declare a \`GenModel\` type with the array as a field and name that instead.`,
+          ...at(loc),
+        });
+      } else if (position === "field") {
+        diagnostics.push({
+          code: "API015",
+          message: `${where} has the type \`${type}\` — a \`GenModel\` type cannot be a field of a \`GenApi\` \`export type\`, whose fields all cross by value in a C struct. Name it as a parameter or return type instead, or declare the field inside a \`GenModel\` type of its own.`,
+          ...at(loc),
+        });
+      } else if (!ref) {
+        diagnostics.push({
+          code: "API013",
+          message: `${where} names \`${type}\`, which is not a \`GenModel\` type — a model type is nested exactly one namespace deep, as \`GenModel.<Namespace>.<Type>\` (MDL002).`,
+          ...at(loc),
+        });
+      } else {
+        const def = modelDeclares(ref.ns, ref.name);
+
+        if (def === null) {
+          diagnostics.push({
+            code: "API013",
+            message: `${where} names \`${type}\`, which the model does not declare — only symbols in \`cfg.source\` are collected, so a type imported from another file is invisible to the model pass.`,
+            ...at(loc),
+          });
+        } else if (def?.interface && !def.anyOf && !def.discriminator) {
+          // A marker-interface base becomes a Go `interface`, which `json.Unmarshal` has
+          // no concrete type to fill in — the decode is the discriminator switch, and
+          // without a `@discriminator` there is nothing to switch on. Refused rather than
+          // emitted, because the missing `Unmarshal<Base>` would surface as a Go compile
+          // error in generated code naming a function genffi decided not to write.
+          diagnostics.push({
+            code: "API013",
+            message: `${where} names \`${type}\`, an \`@interface\` base with no \`@discriminator\` — it becomes a Go interface, and decoding one means reading a discriminator to find the concrete type. Annotate the base \`@discriminator <prop>\`, or name a concrete type instead.`,
+            ...at(loc),
+          });
+        }
+      }
+
+      return;
+    }
+
     // Every other array carries one `_length` for the whole array, which is enough
     // because every element is fixed-width or NUL-terminated. `Uint8Array` elements are
     // neither: each one needs its own extent, and there is nowhere in the C shape to put
@@ -389,7 +502,7 @@ export const validateApi = (api: ApiType, cfg: Cfg): Diagnostic[] => {
         prop.type,
         `property \`${struct.name}.${prop.name}\``,
         struct.loc,
-        "ASY005",
+        "field",
       );
     }
   }
@@ -433,7 +546,7 @@ export const validateApi = (api: ApiType, cfg: Cfg): Diagnostic[] => {
           param.type,
           `parameter \`${param.name}\` of ${where}`,
           fn.loc,
-          "ASY001",
+          "param",
         );
 
         if (param.type === "void") {
@@ -775,63 +888,41 @@ export const validateModel = (
       continue;
     }
 
+    // The base is found by its `@interface` annotation, not by being called `Base`. It
+    // used to be the literal string, which made this rule blind to a base under any other
+    // name — while every emitter that reads the same thing (`src/java/index.ts`,
+    // `src/go/model.ts`, `src/js/index.ts`) already went by the annotation. The name is
+    // no longer part of the contract at all, so there is nothing left for it to be.
     const members: Record<string, any> = definitions[ns] ?? {};
-    const base = members.Base;
+    const found = Object.entries(members).find(([, m]) => m?.interface);
 
-    if (!base?.discriminator) {
+    if (!found?.[1]?.discriminator) {
       continue;
     }
 
+    const [baseName, base] = found;
     const discriminator = base.discriminator as string;
 
     for (const [name, member] of Object.entries(members)) {
-      if (name === "Base" || !member?.properties) {
+      if (name === baseName || !member?.properties) {
         continue;
       }
 
       if (!Object.hasOwn(member.properties, discriminator)) {
         diagnostics.push({
           code: "MDL003",
-          message: `\`GenModel.${ns}.${name}\` has no \`${discriminator}\` property, but \`${ns}.Base\` is annotated \`@discriminator ${discriminator}\` — polymorphic dispatch cannot tell it apart from its siblings.`,
+          message: `\`GenModel.${ns}.${name}\` has no \`${discriminator}\` property, but \`${ns}.${baseName}\` is annotated \`@discriminator ${discriminator}\` — polymorphic dispatch cannot tell it apart from its siblings.`,
         });
       }
     }
   }
 
-  // The two names the dispatcher is keyed on, `ts.commandNs` / `ts.commandBase` by
-  // configuration and `Command` / `Base` by default (#18). Reported against whatever this
-  // build actually asked for, or the message would name a convention the config overrode.
-  const commandNs = cfg.ts?.commandNs ?? COMMAND.ns;
-  const commandBase = cfg.ts?.commandBase ?? COMMAND.base;
-  const commands = definitions[commandNs];
-
-  // Only worth reporting when the namespace exists but the base does not: a `ts` target
-  // with no such namespace at all is the ordinary case — validators are generated per
-  // model type and the dispatcher simply does not apply.
-  if (cfg.ts && commands && !commands[commandBase]) {
-    diagnostics.push({
-      code: "MDL004",
-      message: `\`GenModel.${commandNs}\` has no \`${commandBase}\` type — the \`validate${commandNs}\` dispatcher is only generated for a namespace named exactly \`${commandNs}\` holding a type named exactly \`${commandBase}\`, so it will be silently omitted. Found: ${
-        Object.keys(commands)
-          .map((k) => `\`${k}\``)
-          .join(", ") || "nothing"
-      }. Both names are \`ts.commandNs\` / \`ts.commandBase\` if the model calls them something else.`,
-    });
-  }
-
-  // The dispatcher branches on the discriminator property (it cannot use `instanceof`:
-  // the command types are type aliases with no runtime value — see #48), so without one
-  // there is nothing to branch on and the dispatcher is not emitted at all.
-  if (
-    cfg.ts &&
-    commands?.[commandBase] &&
-    !commands[commandBase].discriminator
-  ) {
-    diagnostics.push({
-      code: "MDL005",
-      message: `\`GenModel.${commandNs}.${commandBase}\` is not annotated \`@discriminator <prop>\` — the \`validate${commandNs}\` dispatcher tells the commands apart by that property, so it will be silently omitted. Annotate \`${commandBase}\` with the property every command carries, e.g. \`@discriminator kind\`.`,
-    });
-  }
+  // MDL004 and MDL005 stood here and are retired. Both reported that a namespace or base
+  // *named something other than* `Command` / `Base` would silently get no `validate<Ns>`
+  // dispatcher — a warning about a naming convention that no longer exists: a dispatcher
+  // is now emitted for every namespace whose `@interface` base carries a
+  // `@discriminator`, and the absence of one is a fact about the model rather than a
+  // mistake in it. Their numbers are not reused.
 
   return diagnostics;
 };

@@ -61,6 +61,7 @@ describe("generate", () => {
       "all/go/example/model/consts.go",
       "all/go/example/model/daemonconfig.go",
       "all/go/example/model/enums.go",
+      "all/go/example/model/json.go",
       "all/go/example/model/storeconfig.go",
       "all/go/example/model/util.go",
       "all/java/com/example/model/DaemonConfig.java",

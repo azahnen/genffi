@@ -57,6 +57,9 @@ below. Read that file if you would rather not substitute anything by hand.
 
 - **Java 22 or later.** FFM left preview in 22. The `GenModel` records still compile on
   17 — only this half moves the floor.
+- **Jackson**, at compile time and at run time, **but only if a signature names a
+  [`GenModel` type](#model-types)**. A binding built from basic types and `GenApi`
+  declarations alone needs nothing but the JDK, which is what it always needed.
 - **`--enable-native-access`** for whatever loads the binding, e.g.
   `--enable-native-access=ALL-UNNAMED` on the class path. Without it the JVM warns today
   and will refuse in a future release.
@@ -145,19 +148,20 @@ traversal from the root. That is the trade-off `@fold` exists to make.
 
 ## Types
 
-| `GenApi`      | Java                   | C                        |
-| ------------- | ---------------------- | ------------------------ |
-| `boolean`     | `boolean`              | `short`                  |
-| `number`      | `double`               | `double`                 |
-| `int`         | `int`                  | `int`                    |
-| `bigint`      | `long`                 | `long long`              |
-| `string`      | `String`               | `char*`                  |
-| `Uint8Array`  | `byte[]`               | `char*` + `size_t`       |
-| `T[]`         | `T[]`                  | `T*` + `size_t`          |
-| `export type` | a `record`, by value   | `struct`, by value       |
-| `export enum` | an `enum`              | `enum`, ordinals         |
-| `@handle`     | its wrapper class      | `long long`              |
-| `Promise<T>`  | `CompletableFuture<T>` | a `_Start`/`_Await` pair |
+| `GenApi`            | Java                   | C                        |
+| ------------------- | ---------------------- | ------------------------ |
+| `boolean`           | `boolean`              | `short`                  |
+| `number`            | `double`               | `double`                 |
+| `int`               | `int`                  | `int`                    |
+| `bigint`            | `long`                 | `long long`              |
+| `string`            | `String`               | `char*`                  |
+| `Uint8Array`        | `byte[]`               | `char*` + `size_t`       |
+| `T[]`               | `T[]`                  | `T*` + `size_t`          |
+| `export type`       | a `record`, by value   | `struct`, by value       |
+| `export enum`       | an `enum`              | `enum`, ordinals         |
+| `@handle`           | its wrapper class      | `long long`              |
+| `Promise<T>`        | `CompletableFuture<T>` | a `_Start`/`_Await` pair |
+| `GenModel.<Ns>.<T>` | the generated record   | `char*` + `size_t`       |
 
 Note the API half uses **primitives** where the model half uses boxed types. The model
 records need nullability for `@default`; these are FFI values and have nowhere for a null
@@ -165,6 +169,29 @@ to mean anything.
 
 `@optional` returns `OptionalLong`, `OptionalDouble`, `OptionalInt` or `Optional<T>` as
 the type allows. `@throws` throws `FfiException`, unchecked.
+
+### Model types
+
+A signature naming a [`GenModel` type](api-contract.md#model-types) takes and returns the
+record the **model** half emitted, from `<java.pkg>` — the one place the two halves of the
+Java target meet, and why `java.pkg` becomes required alongside `java.api` (CFG013):
+
+```java
+Base result = CommandHandler.execute(new OpenStore("/data"));
+```
+
+`Ffi` marshals it with a private `ObjectMapper`, imported from `java.jacksonPkg` so a
+shaded copy works here exactly as it does on the records. A polymorphic base needs nothing
+extra: the record half already wears `@JsonTypeInfo` / `@JsonSubTypes`, so naming the base
+is enough for Jackson to build the right subtype.
+
+The encoding is computed once, into a local, because the call needs it twice — the pointer
+and the `size_t` beside it — and the length belongs to the encoding rather than to the
+record.
+
+`Ffi.json$read` returns **null** for a zero-length payload. That is what a `@throws`
+method whose call failed leaves behind, and its error arrives through `cerr` as an
+`FfiException` before the return value is ever read.
 
 ### Async → `CompletableFuture<T>`
 

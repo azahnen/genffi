@@ -1,8 +1,33 @@
+import { modelTypeOf } from "../common/api.ts";
 import {
   langMapper,
   type TypeMapper,
   type ValueMapper,
 } from "../common/lang.ts";
+import { firstLetterUpperCase } from "../common/schema.ts";
+
+/**
+ * The alias every generated Go file imports the model package under, whatever
+ * `go.model.pkg` calls it — the same trick `api` and `clib` already use, and what keeps
+ * the type mapping below a pure function of the declared name. `model` is reserved as a
+ * parameter name for exactly this reason (API009).
+ */
+export const MODEL_PKG = "model";
+
+/** `GenModel.Command.Base` → `model.Base`, the Go model package's spelling of it. */
+export const modelToGo = (type: string): string => {
+  const ref = modelTypeOf(type);
+
+  if (!ref) {
+    throw new Error(`Not a GenModel type: ${type}`);
+  }
+
+  return `${MODEL_PKG}.${firstLetterUpperCase(ref.name)}`;
+};
+
+/** The `Marshal<T>` / `Unmarshal<T>` pair `src/go/model.ts` emitted for `type`. */
+export const modelFunc = (prefix: "Marshal" | "Unmarshal", type: string) =>
+  `${MODEL_PKG}.${prefix}${modelToGo(type).slice(MODEL_PKG.length + 1)}`;
 
 const typeMapperGo: TypeMapper = {
   boolean: "bool",
@@ -13,6 +38,7 @@ const typeMapperGo: TypeMapper = {
   Uint8Array: "[]byte",
   void: "",
   toArray: (type: string) => `[]${type}`,
+  toModel: modelToGo,
 };
 
 /**
@@ -59,6 +85,9 @@ const typeMapperCgo: TypeMapper = {
   void: "",
   toArray: (type: string) => `*${type}`,
   toCustom: (type: string) => `C.${type}`,
+  // Its JSON encoding, so the same C shape as a `Uint8Array` and — unlike `toCustom`
+  // above — nothing declared in the header for it to name.
+  toModel: () => "*C.char",
 };
 
 const valueMapperCgo: ValueMapper = {
@@ -72,6 +101,10 @@ const valueMapperCgo: ValueMapper = {
   toArray: (type: string, value: string) =>
     `CMapSlice(${value}, ${elementConverter("C", type)})`,
   toCustom: (type: string, value: string) => `C${type}(${value})`,
+  // `value` is already the JSON bytes: `bridgeToLang` runs the marshal as a statement
+  // ahead of the return, because `*clen` has to measure the encoding rather than the Go
+  // value it came from. From here on it is a `[]byte` like any other.
+  toModel: (_type: string, value: string) => `(*C.char)(C.CBytes(${value}))`,
 };
 
 export const cgo = langMapper(typeMapperCgo, valueMapperCgo);

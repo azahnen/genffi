@@ -6,7 +6,7 @@ exports[`examples/command-model.ts > should extract the documented shape 1`] = `
   "interfaces": [
     {
       "functions": [
-        "execute",
+        "execute throws",
       ],
       "name": "CommandHandler",
       "tags": [

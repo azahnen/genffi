@@ -25,7 +25,7 @@ import {
   generateJava,
   type Hooks,
 } from "./java/index.js";
-import { COMMAND, generateJsValidators } from "./js/index.js";
+import { generateJsValidators } from "./js/index.js";
 import { generateJsonSchema, type SchemaResult } from "./json-schema/index.js";
 
 export type { Definition, DefinitionOrBoolean } from "typescript-json-schema";
@@ -66,26 +66,15 @@ export type GenLangCfg = GenCfg & {
 };
 
 /**
- * The TypeScript validator target. `GenCfg` plus the two names the `validate<Ns>`
- * dispatcher is keyed on.
+ * The TypeScript validator target.
  *
- * They used to be hard-coded to one downstream project's vocabulary (#18). Defaulting them
- * to the same strings keeps every existing config working, while a project that calls its
- * message envelope something else can now say so instead of silently getting no dispatcher.
+ * `commandNs` / `commandBase` stood here and are gone. They named the one namespace and
+ * base type that got a `validate<Ns>` dispatcher, which was a convention first and a
+ * configuration second — and configuration for a question nobody should have had to
+ * answer. A dispatcher is now emitted for **every** namespace whose `@interface` base
+ * carries a `@discriminator`, so there is no name to align and nothing to set.
  */
-export type TsCfg = GenCfg & {
-  /**
-   * The `GenModel` namespace whose members get a dispatcher — `validate<commandNs>(data)`,
-   * branching on the discriminator. Defaults to `Command`. A model with no such namespace
-   * is the ordinary case and reports nothing.
-   */
-  commandNs?: string;
-  /**
-   * The type inside it carrying `@discriminator`, excluded from the branches because it is
-   * the base rather than a case. Defaults to `Base`.
-   */
-  commandBase?: string;
-};
+export type TsCfg = GenCfg;
 
 export type GoPkgCfg = {
   pkg?: string;
@@ -400,7 +389,10 @@ export const generate = (cfg: Cfg): GenerateResult => {
     source,
   );
 
-  stage([...validateApi(api, cfg), ...validateModel(schema, cfg)], source);
+  stage(
+    [...validateApi(api, cfg, schema.obj), ...validateModel(schema, cfg)],
+    source,
+  );
 
   if (schemaCfg) {
     emit(schema, basePathOf(cfg, schemaCfg, "schema"), "schema");
@@ -423,7 +415,6 @@ export const generate = (cfg: Cfg): GenerateResult => {
         tsBase,
         schemaCfg && basePathOf(cfg, schemaCfg, "schema"),
       ),
-      { ns: ts.commandNs ?? COMMAND.ns, base: ts.commandBase ?? COMMAND.base },
     );
 
     emit(code, tsBase, "ts");
@@ -466,6 +457,13 @@ export const generate = (cfg: Cfg): GenerateResult => {
         java.api.lib ||
           go?.cgo?.lib ||
           (go?.module ? libraryName(go.module) : "genffi"),
+        // The model half as the binding needs to see it. `java.pkg` is what selects it,
+        // and CFG013 reports a `GenApi` naming a model type without one — so an api that
+        // needs the records is either given them or has already said why it was not.
+        java.pkg
+          ? { pkg: java.pkg, classSuffixes: java.classSuffixes || [] }
+          : undefined,
+        java.jacksonPkg,
       );
 
       emit(binding, javaBase, "java.api");
@@ -486,11 +484,21 @@ export const generate = (cfg: Cfg): GenerateResult => {
       );
     }
 
+    // Resolved once, ahead of the sub-targets: the api, the wrapper and the stubs each
+    // import the model package when a signature names a `GenModel` type, and each of them
+    // deriving the path itself is three chances to derive it differently. `undefined`
+    // without a `go.model` target, which is CFG013 for an api that needs one — so what
+    // reaches an emitter here is either a package that exists or a run that already
+    // reported why it does not.
+    const pkgModel = go.model
+      ? `${goPkgPrefix}${go.model.pkg || "model"}`
+      : undefined;
+
     if (go.model) {
       const code: Result = generateGoModel(
         go.label || "Go model",
         schema.obj,
-        `${goPkgPrefix}${go.model.pkg || "model"}`,
+        pkgModel as string,
         dataNs,
         go.model.filePrefixes ?? {},
       );
@@ -505,6 +513,7 @@ export const generate = (cfg: Cfg): GenerateResult => {
         `${goPkgPrefix}${go.api.pkg || "api"}`,
         [],
         {},
+        pkgModel ? { module: go.module, pkg: pkgModel } : undefined,
       );
 
       emit(code, goBase, "go.api");
@@ -527,6 +536,7 @@ export const generate = (cfg: Cfg): GenerateResult => {
           go.cgo.init
             ? { pkgImpl: go.impl && `${goPkgPrefix}${go.impl.pkg || "impl"}` }
             : undefined,
+          pkgModel,
         );
 
         emit(code, goBase, "go.cgo");
@@ -542,6 +552,7 @@ export const generate = (cfg: Cfg): GenerateResult => {
           [],
           {},
           go.impl.scaffold,
+          pkgModel,
         );
 
         emit(code, goBase, "go.impl");

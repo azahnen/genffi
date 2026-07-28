@@ -205,26 +205,25 @@ See [`examples/model.ts`](./examples/model.ts).
 
 ### 2. Command handler (single JSON function)
 
-Collapse the FFI surface to **one** byte-in / byte-out function, and move all the
-domain richness into the **data model** as a discriminated union of commands carried
-as JSON:
+Collapse the FFI surface to **one** function, and move all the domain richness into the
+**data model** as a discriminated union of commands carried as JSON:
 
 ```ts
 namespace GenApi {
   /** @singleton */
   export interface CommandHandler {
-    execute: (command: Uint8Array) => Uint8Array; // the entire FFI surface
+    /** @throws */
+    execute: (command: GenModel.Command.Base) => GenModel.Command.Base;
   }
 }
 
 namespace GenModel {
   export namespace Command {
-    // `Command` by default — `ts.commandNs` if you call it something else
     /**
      * @interface                     // marks the polymorphic base
      * @discriminator kind            // property that tells subtypes apart
      */
-    export type Base = { kind: string }; // `Base` by default — `ts.commandBase`
+    export type Base = { kind: string };
 
     export type OpenStore = { kind: "OpenStore"; src: string };
     export type CloseStore = { kind: "CloseStore"; id: number };
@@ -232,15 +231,14 @@ namespace GenModel {
 }
 ```
 
-Your Go/impl `execute` deserializes the JSON bytes into a `Command`, switches on the
-`kind` discriminator, and serializes a JSON response back out. Use this when you want a
-minimal, stable ABI (one function that never changes shape) and prefer to evolve the
-protocol as versioned JSON.
+Your Go `Execute` receives a `model.Base`, switches on the `kind` discriminator, and
+returns another one — genffi generates the `Unmarshal<Base>` that decodes it and the
+`Marshal<Base>` that encodes the answer. Use this when you want a minimal, stable ABI (one
+function that never changes shape) and prefer to evolve the protocol as versioned JSON.
 
-> The dispatcher is generated for **one** namespace and its base type. `Command` / `Base`
-> are the defaults; renaming either without setting `ts.commandNs` / `ts.commandBase`
-> silently disables `validateCommand`. See
-> [`docs/model-contract.md`](./docs/model-contract.md#4-the-command-convention).
+> A `GenModel` type may be named as a parameter or return type of **any** `GenApi` method;
+> it crosses as `char*` plus a `size_t`, and the marshaling is generated on both sides. See
+> [`docs/api-contract.md`](./docs/api-contract.md#model-types).
 
 See [`examples/command-model.ts`](./examples/command-model.ts).
 
@@ -346,7 +344,7 @@ defaults to `false` so that a new rule can never break an existing build.
 | `verbose` | `boolean?`                                                                        | Log per-file `UPDATED` / `NO CHANGES` / `LEFT ALONE`.                                                                                                                                                                                                       |
 | `dryRun`  | `boolean?`                                                                        | Compare against disk and report, but write nothing.                                                                                                                                                                                                         |
 | `schema`  | `{ path?, label? }?`                                                              | Emit JSON Schema.                                                                                                                                                                                                                                           |
-| `ts`      | `{ path?, label?, commandNs?, commandBase? }?`                                    | Emit Ajv validators. The two names key the `validate<Ns>` dispatcher; default `Command` / `Base`.                                                                                                                                                           |
+| `ts`      | `{ path?, label? }?`                                                              | Emit Ajv validators, plus a `validate<Ns>` dispatcher for every namespace with a discriminated base.                                                                                                                                                        |
 | `java`    | `{ pkg?, api?, path?, classSuffixes?, additionalClasses?, hooks?, jacksonPkg? }?` | Emit Java. `pkg` selects the `GenModel` records and `api` the `GenApi` binding — either alone is enough, so a model-free definitions file is fine. `hooks` and `additionalClasses` allow project-specific extension; `jacksonPkg` reaches a shaded Jackson. |
 | `go`      | `GoCfg?`                                                                          | Emit Go. Sub-keys `mod` / `model` / `api` / `cgo` / `impl` each toggle their generator; `cgo` and `impl` need `api`. `mod` writes `go.mod`, `cgo.init` the factory you own, and `impl.scaffold` the skeletons — all three once, never rewritten.            |
 

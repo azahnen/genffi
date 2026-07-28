@@ -70,6 +70,16 @@ export const generateGoModel = (
   }
 
   result.files.push(
+    generateFile(
+      "json",
+      "",
+      pkg,
+      filePrefixes,
+      generateJson(definitions, dataNs),
+    ),
+  );
+
+  result.files.push(
     generateFile("consts", "", pkg, filePrefixes, generateConsts(consts)),
   );
 
@@ -180,6 +190,168 @@ func New${name}(`;
 
     return code;
   };
+
+/**
+ * The JSON boundary of the model package: one `Marshal<T>` / `Unmarshal<T>` pair per type.
+ *
+ * They exist because a `GenApi` method may name a model type, and a model type crosses the
+ * C barrier as JSON — so *something* has to encode and decode it, and the CGo wrapper is
+ * the wrong place: it is `package main` and cannot declare methods on these types, and a
+ * decode is two-valued where the wrapper's marshaling is one expression per parameter.
+ *
+ * They are emitted for **every** model type rather than only the referenced ones, and for
+ * a model with no `GenApi` at all. The polymorphic half is the reason: `Unmarshal<Base>`
+ * is the Go counterpart of the `@JsonSubTypes` Java already gets and the `validate<Ns>`
+ * TypeScript already gets, and a consumer writing the Go side by hand needed it just as
+ * much before any of this crossed a boundary.
+ */
+const generateJson =
+  (definitions: Record<string, any>, dataNs: string[]): Generator =>
+  (_name: string, pkg: string): string => {
+    const bodies: string[] = [];
+
+    for (const [ns, entries] of Object.entries(definitions)) {
+      if (!dataNs.includes(ns)) {
+        continue;
+      }
+
+      // `interface` and `discriminator` are genffi's own schema annotations, so neither is
+      // on `Definition`.
+      const members = Object.entries(
+        entries as Record<
+          string,
+          Definition & { interface?: unknown; discriminator?: unknown }
+        >,
+      );
+      const base = members.find(([, def]) => def?.interface);
+      const discriminator = base?.[1]?.discriminator;
+
+      for (const [key, def] of members) {
+        const name = firstLetterUpperCase(key);
+
+        // The `!anyOf` test is the same one `generateGoModel` applies above, and for the
+        // same reason: an `@interface` over a *union* arrives as `anyOf` and is emitted as
+        // a struct of embedded pointers, which decodes like any other struct. Only the
+        // marker-interface form is a Go `interface`, and that is the one `json.Unmarshal`
+        // cannot fill in — it fails at run time with `cannot unmarshal object into Go
+        // value of type model.Base`. Read the discriminator off the payload first, then
+        // decode into the member it names.
+        if (def === base?.[1] && !def.anyOf) {
+          // Without a discriminator there is nothing to read, so no pair is emitted and
+          // API013 refuses the type in a `GenApi` signature.
+          if (typeof discriminator !== "string") {
+            continue;
+          }
+
+          bodies.push(
+            unionJson(
+              name,
+              discriminator,
+              members.filter(([, member]) => member !== def),
+            ),
+          );
+          continue;
+        }
+
+        // Concrete types are decoded into a value. A union member's `Is<Base>()` has a
+        // pointer receiver, so `Unmarshal<Base>` hands back `&v` — but the type named
+        // directly in a signature is the value, and both spellings are wanted.
+        bodies.push(`
+// Unmarshal${name} decodes a ${name} from its JSON representation.
+func Unmarshal${name}(data []byte) (${name}, error) {
+	var value ${name}
+	err := json.Unmarshal(data, &value)
+	return value, err
+}
+
+// Marshal${name} encodes a ${name} as JSON. It panics rather than returning an error:
+// every field of a generated type is JSON-representable by construction, so a failure
+// here is a bug in genffi and not a condition a caller can act on.
+func Marshal${name}(value ${name}) []byte {
+	data, err := json.Marshal(value)
+	if err != nil {
+		panic(fmt.Sprintf("marshaling ${name}: %v", err))
+	}
+	return data
+}`);
+      }
+    }
+
+    // Go rejects an unused import, and a model with no data namespaces — one that is all
+    // `Consts` and `Enums` — emits no body at all.
+    const imports =
+      bodies.length === 0 ? "" : `\nimport (\n\t"encoding/json"\n\t"fmt"\n)\n`;
+
+    return `
+package ${pkg}
+${imports}${bodies.join("\n")}
+`;
+  };
+
+/** The `Marshal`/`Unmarshal` pair for a polymorphic base and the members it dispatches to. */
+const unionJson = (
+  name: string,
+  discriminator: string,
+  members: [string, Definition][],
+): string => {
+  const cases = members
+    .map(([key, def]) => {
+      const member = firstLetterUpperCase(key);
+      // The literal the member is recognized by: the `const` its discriminator property
+      // carries, falling back to the type's own name when the model declares the property
+      // without pinning it — the same rule the TypeScript dispatcher applies.
+      const literal = def.properties?.[discriminator]
+        ? getValue(
+            def.properties[discriminator],
+            "",
+            true,
+            `${key}.${discriminator}`,
+          )
+        : `"${key}"`;
+
+      return `	case ${literal}:
+		value := &${member}{}
+		if err := json.Unmarshal(data, value); err != nil {
+			return nil, err
+		}
+		return value, nil`;
+    })
+    .join("\n");
+
+  return `
+// Unmarshal${name} decodes a ${name} from JSON, dispatching on its "${discriminator}"
+// discriminator. A ${name} is an interface, so there is no concrete type for
+// json.Unmarshal to fill in until the discriminator has been read.
+func Unmarshal${name}(data []byte) (${name}, error) {
+	var probe struct {
+		Discriminator string \`json:"${discriminator}"\`
+	}
+	if err := json.Unmarshal(data, &probe); err != nil {
+		return nil, err
+	}
+
+	switch probe.Discriminator {
+${cases}
+	}
+
+	return nil, fmt.Errorf("unknown ${name} ${discriminator}: %q", probe.Discriminator)
+}
+
+// Marshal${name} encodes a ${name} as JSON, or nil for a nil value — which is what a
+// method that returned an error left behind, and what the caller reads as a zero-length
+// payload rather than the four bytes of a JSON "null".
+func Marshal${name}(value ${name}) []byte {
+	if value == nil {
+		return nil
+	}
+
+	data, err := json.Marshal(value)
+	if err != nil {
+		panic(fmt.Sprintf("marshaling ${name}: %v", err))
+	}
+	return data
+}`;
+};
 
 const generateUtil =
   (): Generator =>

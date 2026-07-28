@@ -28,7 +28,7 @@ const fieldsOf = (name: string, type: string) =>
     .map((line) => line.trim());
 
 describe("generateGoModel", () => {
-  it("should emit one lowercased file per type, plus consts, enums and util", () => {
+  it("should emit one lowercased file per type, plus json, consts, enums and util", () => {
     expect(result.name).toBe("go");
     expect(result.files.map((file) => file.path)).toEqual([
       "example/model/storeconfig.go",
@@ -39,6 +39,7 @@ describe("generateGoModel", () => {
       "example/model/either.go",
       "example/model/left.go",
       "example/model/right.go",
+      "example/model/json.go",
       "example/model/consts.go",
       "example/model/enums.go",
       "example/model/util.go",

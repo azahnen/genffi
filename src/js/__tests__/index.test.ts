@@ -23,7 +23,7 @@ describe("generateJsValidators", () => {
     expect(result.files.map((file) => file.path)).toEqual(["validate.ts"]);
   });
 
-  it("should emit both the per-type validators and the Command dispatcher", () => {
+  it("should emit both the per-type validators and every dispatcher", () => {
     expect(validator.content).toMatchSnapshot();
   });
 
@@ -68,37 +68,36 @@ describe("generateJsValidators", () => {
     );
   });
 
-  // Both names were the emitter's own vocabulary until #18, so a model whose envelope is
-  // called anything else got no dispatcher and no explanation. `Event` in the fixture is
-  // that model: same shape, different names, and it must come out with per-type validators
-  // only — until the configuration points the dispatcher at it, discriminator and all.
-  it("should emit no dispatcher for a union that is not the configured one", () => {
-    expect(validator.content).toMatch(/export const validateEventStarted =/);
-    expect(validator.content).not.toMatch(/export const validateEvent =/);
-  });
-
-  it("should dispatch on the configured namespace and base", () => {
-    const custom = generateJsValidators(
-      schema,
-      "test",
-      "validate",
-      "./s.json",
-      {
-        ns: "Event",
-        base: "Head",
-      },
-    ).files[0].content;
-
-    expect(custom).toMatch(
+  // The dispatcher used to be generated for one namespace picked by name, so a union
+  // called anything but `Command` got none and no explanation. `Event` in the fixture is
+  // that model — a different namespace name, a different base name and a different
+  // discriminator — and it now gets a dispatcher of its own off its annotations alone.
+  it("should dispatch every discriminated union, whatever it is named", () => {
+    expect(validator.content).toMatch(
       /export const validateEvent = \(data: \{ type: string/,
     );
-    expect(custom).toMatch(
+    expect(validator.content).toMatch(
       /if \(data\.type === "Started"\) \{validateEventStarted\(data\); return;\}/,
     );
-    // The base is excluded from the branches, and the other union no longer gets one.
-    expect(custom).not.toMatch(/validateEventHead\(data\); return;/);
-    expect(custom).not.toMatch(/export const validateCommand =/);
-    expect(custom).toMatch(/throw new Error\("invalid Event"\)/);
+    expect(validator.content).toMatch(/throw new Error\("invalid Event"\)/);
+  });
+
+  // The base describes what the members have in common, so validating against it would
+  // accept every one of them — it is the union, not a case of it.
+  it("should exclude the base from the branches", () => {
+    expect(validator.content).not.toMatch(/validateEventHead\(data\); return;/);
+    expect(validator.content).not.toMatch(
+      /validateCommandBase\(data\); return;/,
+    );
+  });
+
+  // A namespace of plain data types has nothing to branch on, and that is an ordinary
+  // shape rather than a mistake: per-type validators, no dispatcher, no diagnostic.
+  it("should emit no dispatcher for a namespace with no discriminated base", () => {
+    expect(validator.content).toMatch(
+      /export const validateConfigStoreConfig =/,
+    );
+    expect(validator.content).not.toMatch(/export const validateConfig =/);
   });
 
   // import *assertions* were replaced by import *attributes*, and the old `assert`

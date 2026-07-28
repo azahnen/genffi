@@ -7,32 +7,56 @@ import {
 } from "../json-schema/index.js";
 
 /**
- * The namespace whose members get a `validate<Ns>` dispatcher, and the base type inside it
- * that is excluded from the branches. Defaults, because they used to be written into the
- * emitter as one downstream project's vocabulary (#18) — see `TsCfg.commandNs`.
- */
-export const COMMAND = { ns: "Command", base: "Base" };
-
-/**
+ * `COMMAND = { ns: "Command", base: "Base" }` stood here and is gone, along with the
+ * `command` parameter that carried `ts.commandNs` / `ts.commandBase` down to the emitter.
+ * A dispatcher used to be generated for exactly one namespace, picked by name; it is now
+ * generated for every namespace that declares a discriminated base, which is the property
+ * the dispatcher actually needs. Naming the namespace something else no longer omits it.
+ *
  * @param schemaImport module specifier the emitted file reads `schema.json` from,
  *   relative to its own directory. `generate()` derives it from the two `basePath`s,
  *   which is the only place that knows where the schema target actually wrote (#52).
- * @param command which namespace the dispatcher is generated for, and which member of it
- *   is the base rather than a case.
  */
 export const generateJsValidators = (
   schema: Definition,
   name: string,
   fileName: string = "validate",
   schemaImport: string = "./schema.json",
-  command: { ns: string; base: string } = COMMAND,
 ) => {
-  const code = generateValidators(schema, schemaImport, command);
+  const code = generateValidators(schema, schemaImport);
 
   return {
     name,
     files: [{ path: `${fileName}.ts`, content: code }],
   };
+};
+
+/**
+ * The member of a namespace annotated `@interface`, and the property its `@discriminator`
+ * names — the two things a dispatcher needs, and the only two. A namespace with no such
+ * member, or a base with no discriminator, has nothing to branch on and gets no
+ * dispatcher; that is an ordinary shape, not a mistake, which is why nothing reports it.
+ */
+const discriminatedBase = (
+  entries: Record<string, unknown>,
+): { base: Definition; name: string; discriminator: string } | undefined => {
+  for (const [name, def] of Object.entries(
+    entries as Record<
+      string,
+      | (Definition & { interface?: unknown; discriminator?: unknown })
+      | undefined
+    >,
+  )) {
+    if (
+      typeof def === "object" &&
+      def?.interface &&
+      typeof def.discriminator === "string"
+    ) {
+      return { base: def, name, discriminator: def.discriminator };
+    }
+  }
+
+  return undefined;
 };
 
 /**
@@ -76,11 +100,7 @@ const discriminatorType = (
       : "string";
 };
 
-const generateValidators = (
-  schema: Definition,
-  schemaImport: string,
-  command: { ns: string; base: string },
-) => {
+const generateValidators = (schema: Definition, schemaImport: string) => {
   const definitions = schema.definitions || {};
 
   // No `import { … } from "../index.ts"`: genffi emits no TypeScript model types, so
@@ -182,36 +202,26 @@ export const validate${ns}${key} = (data: any) => validate(validators['${ns}/${k
     }
   }
 
+  // The union types are TypeScript *type aliases* — `export type OpenStore = {…}` — so
+  // there is no runtime value to put on the right of `instanceof`, and the emitted
+  // dispatcher threw before it validated anything (#48). Dispatch on the discriminator the
+  // model already declares instead. The base is never one of the branches: it describes
+  // what the members have in common, and validating against it would accept every one of
+  // them.
   for (const [ns, entries] of Object.entries(definitions)) {
-    if (ns !== command.ns) {
+    const found = discriminatedBase(entries as Record<string, unknown>);
+
+    if (!found) {
       continue;
     }
 
-    // `discriminator` is one of genffi's own annotations, so it is not on `Definition`.
-    const base = (
-      entries as Record<
-        string,
-        (Definition & { discriminator?: unknown }) | undefined
-      >
-    )[command.base];
-
-    // The command types are TypeScript *type aliases* — `export type OpenStore = {…}` —
-    // so there is no runtime value to put on the right of `instanceof`, and the emitted
-    // dispatcher threw before it validated anything (#48). Dispatch on the discriminator
-    // the model already declares instead; `validateModel` reports a base without one
-    // (MDL005), so the dispatcher is simply not emitted in that case.
-    const discriminator =
-      typeof base === "object" ? base?.discriminator : undefined;
-
-    if (typeof discriminator !== "string") {
-      continue;
-    }
+    const { base, name: baseName, discriminator } = found;
 
     code += `
 export const validate${ns} = (data: { ${discriminator}: ${discriminatorType(base, discriminator)} }) => {
             `;
     for (const [key, def] of Object.entries(entries)) {
-      if (key === command.base) {
+      if (key === baseName) {
         continue;
       }
       code += `

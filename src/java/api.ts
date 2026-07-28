@@ -19,7 +19,7 @@ import type { File, Result } from "../common/io.ts";
 import { needsLength } from "../common/lang.ts";
 import { firstLetterToLowerCase } from "../common/schema.ts";
 import { generateFfi } from "./ffi.ts";
-import { javaLang, type JavaLang } from "./lang.ts";
+import { javaLang, type JavaLang, type JavaModel } from "./lang.ts";
 
 /**
  * The `GenApi`-driven Java target: ordinary Java classes over the C ABI that
@@ -152,6 +152,11 @@ const marshal = (lang: JavaLang, type: Type, expr: string): string => {
   if (type === "Uint8Array") {
     return `Ffi.bytes(arena, ${expr})`;
   }
+  // Its JSON encoding, and from there the `Uint8Array` path unchanged — which is the
+  // whole of what a model type is at the boundary.
+  if (lang.isModel(type)) {
+    return `Ffi.bytes(arena, Ffi.json$write(${expr}))`;
+  }
   if (type === "boolean") {
     return `(short) (${expr} ? 1 : 0)`;
   }
@@ -180,7 +185,7 @@ const releaseReturn = (lang: JavaLang, type: Type): string[] => {
   if (type === "string") {
     return [`Ffi.freeString(${RET});`];
   }
-  if (type === "Uint8Array") {
+  if (type === "Uint8Array" || lang.isModel(type)) {
     return [`Ffi.freeBytes(${RET});`];
   }
   if (lang.isStruct(type)) {
@@ -206,6 +211,13 @@ const readReturn = (lang: JavaLang, e: CExport): string => {
   }
   if (type === "Uint8Array") {
     return `Ffi.bytes(${RET}, ${LEN})`;
+  }
+  // The target class is what tells Jackson which subtype to build, and for a polymorphic
+  // base that is the `@JsonTypeInfo` the record half already carries — so the binding
+  // names the base and the annotations do the dispatch, exactly as a hand-written caller
+  // would have had to.
+  if (lang.isModel(type)) {
+    return `Ffi.json$read(${RET}, ${LEN}, ${lang.type(type)}.class)`;
   }
   if (type === "boolean") {
     return `${RET} == 1`;
@@ -284,6 +296,21 @@ const methodBody = (lang: JavaLang, e: CExport, source: Source): string => {
     lines.push(`MemorySegment ${CERR} = arena.allocate(Ffi.C_POINTER);`);
   }
 
+  // A `GenModel` argument is encoded once, into a local, because the call needs it twice
+  // — the pointer and the `size_t` beside it — and the length is a property of the
+  // *encoding*, not of the record. Inlining it would ask a record for a `.length` it does
+  // not have, and encoding it twice would be two allocations and two chances to disagree.
+  const encoded = new Map<string, string>();
+
+  for (const [i, p] of e.params.entries()) {
+    if (p.kind === "value" && lang.isModel(p.v.type)) {
+      const local = `${p.v.name}$json`;
+
+      encoded.set(p.v.name, local);
+      lines.push(`byte[] ${local} = Ffi.json$write(${source(p, i)});`);
+    }
+  }
+
   const args = e.params.flatMap((p, i) => {
     switch (p.kind) {
       case "clen":
@@ -297,11 +324,16 @@ const methodBody = (lang: JavaLang, e: CExport, source: Source): string => {
       case "future":
         return [FUTURE];
       case "value": {
-        const expr = source(p, i);
+        const local = encoded.get(p.v.name);
+        const expr = local ?? source(p, i);
+        // The local already holds `byte[]`, so it takes the `Uint8Array` path from here —
+        // which is what a model type is at the boundary, and the reason `marshal` has
+        // nothing left to do for it.
+        const type = local ? "Uint8Array" : p.v.type;
 
-        return needsLength(p.v.type)
-          ? [marshal(lang, p.v.type, expr), lengthArg(expr)]
-          : [marshal(lang, p.v.type, expr)];
+        return needsLength(type)
+          ? [marshal(lang, type, expr), lengthArg(expr)]
+          : [marshal(lang, type, expr)];
       }
     }
   });
@@ -823,7 +855,11 @@ export const JAVA_RELEASE = 22;
  * system it cannot see would be overstepping. Documentation of the flags is the part genffi
  * actually knows.
  */
-const generatePackageInfo = (pkg: string, lib: string): string => `/**
+const generatePackageInfo = (
+  pkg: string,
+  lib: string,
+  api: ApiType,
+): string => `/**
  * The FFM binding to the {@code ${lib}} shared library, generated from the same
  * {@code GenApi} as the CGo wrapper it calls.
  *
@@ -850,7 +886,16 @@ const generatePackageInfo = (pkg: string, lib: string): string => `/**
  * <p>${JAVA_RELEASE} is a floor rather than a preference — {@code java.lang.foreign} left
  * preview there, so nothing older compiles {@code Ffi} at all. {@code GenModel} records, if
  * you generate those too, still compile on 17.
- *
+ *${
+   (api.models ?? []).length > 0
+     ? `
+ * <p><b>Jackson is required on the class path</b>, at compile time and at run time. The
+ * signatures here carry {@code GenModel} types, which cross the boundary as JSON, and
+ * {@code Ffi} marshals them with {@code ObjectMapper}. A binding whose signatures name no
+ * model type needs nothing but the JDK.
+ *`
+     : ""
+ }
  * <h2>3. Run</h2>
  *
  * <pre>{@code
@@ -882,15 +927,26 @@ export const generateJavaApi = (
   api: ApiType,
   pkg: string,
   lib: string,
+  /**
+   * The `GenModel` half of the Java target, when `GenApi` names a model type: the binding
+   * then takes and returns the generated records and marshals them with Jackson. CFG013
+   * is what reports a `java.api` that would need this with no `java.pkg` configured.
+   */
+  model?: JavaModel,
+  jacksonPkg?: string,
 ): Result => {
-  const lang = javaLang(api);
+  const lang = javaLang(api, model);
   const exports = exportsOf(api);
   const layouts = layoutsOf(api.structs, api.enums);
 
   const files: File[] = [
-    toFile("Ffi", pkg, generateFfi(api, exports, layouts, lang, lib, pkg)),
+    toFile(
+      "Ffi",
+      pkg,
+      generateFfi(api, exports, layouts, lang, lib, pkg, jacksonPkg),
+    ),
     toFile("FfiException", pkg, generateException(pkg)),
-    toFile("package-info", pkg, generatePackageInfo(pkg, lib)),
+    toFile("package-info", pkg, generatePackageInfo(pkg, lib, api)),
     ...api.enums.map((e) => toFile(e.name, pkg, generateEnum(e, pkg))),
     ...api.structs.map((s) =>
       toFile(s.name, pkg, generateRecord(s, lang, pkg)),

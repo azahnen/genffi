@@ -106,6 +106,8 @@ nested, or with a union inside — is reported as **ASY002** rather than as a ge
 | `void`       | _(nothing)_ | _(nothing)_        |
 | `T[]`        | `[]T`       | `*T` + length      |
 
+Plus [`GenModel` types](#model-types), which cross as JSON.
+
 `void` is a **return type only**; as a parameter it is an error **(API008)**.
 `Promise<void>` is a valid async return, and produces an `_Await` with no return value.
 
@@ -170,6 +172,72 @@ Nothing but the capitalization is checked before the emitters run, which is why 
 unknown capitalized name used to reach the generated C verbatim. A lowercase unknown
 throws `Unknown type`, and a tuple throws `Tuples not supported`, both from inside the
 emitters with no location.
+
+### Model types
+
+A `GenApi` method **MAY** name a [`GenModel`](model-contract.md) type as a parameter or a
+return type. Write it fully qualified — the same path the declaration has:
+
+```ts
+namespace GenApi {
+  /** @singleton */
+  export interface CommandHandler {
+    /** @throws */
+    execute: (command: GenModel.Command.Base) => GenModel.Command.Base;
+  }
+}
+```
+
+It crosses **as JSON**, which is the whole of what makes it different from a custom type:
+
+| Target | What it becomes                                                                                         |
+| ------ | ------------------------------------------------------------------------------------------------------- |
+| C      | `char*` plus a `size_t` — the `Uint8Array` shape, and nothing declared in the header                    |
+| Go     | `model.<Type>`, decoded and encoded by the generated `Unmarshal<T>` / `Marshal<T>` (see model-contract) |
+| Java   | the generated record, marshaled with Jackson — see [java-binding](java-binding.md#model-types)          |
+
+So the api interface and the implementation stubs are typed, the wrapper does the
+marshaling, and the boundary carries bytes. Adding a case to a command union is a change
+to `GenModel` and to nothing at the C ABI.
+
+The qualification is not style. `tc.typeToString` prints a namespaced alias under its short
+name, so `GenModel.Command.Base` and a `GenApi` struct called `Base` are the same string —
+and one crosses as JSON while the other crosses by value. genffi reads the fully-qualified
+name instead, which is why the source has to carry one.
+
+#### Decoding can fail, and `@throws` is where it is reported
+
+The bytes a caller hands over may not be the declared type. With [`@throws`](#6-method-tags)
+the decode error is written to `cerr` **before the method is called**, and the export
+returns without calling it. Without `@throws` the wrapper **panics** — the same policy an
+unknown handle or a twice-awaited future already gets, because calling the method with a
+zero value would be worse than stopping.
+
+For an [async](#7-async-methods) method the decode still happens in `_Start`, where the
+arguments are marshaled — but `cerr` belongs to `_Await`, so a failure comes back as an
+already-completed future carrying the error. The caller awaits it exactly as it would any
+other.
+
+#### What is not allowed
+
+| Code     | Rejected                                                                                                |
+| -------- | ------------------------------------------------------------------------------------------------------- |
+| `API013` | a reference that is not `GenModel.<Ns>.<Type>` — too deep or too shallow, so the model emitted nothing  |
+| `API013` | a type the model does not declare (only symbols in `cfg.source` are collected)                          |
+| `API013` | an `@interface` base with no `@discriminator` — a Go interface with no way to find the concrete type    |
+| `API014` | an **array** of a model type — one JSON payload crosses per value; wrap the array in a model type       |
+| `API015` | a model type as a **field** of a `GenApi` `export type`, whose fields all cross by value in a C struct  |
+| `CFG013` | `go.api` without `go.model`, or `java.api` without `java.pkg` — there is then no package to import from |
+
+`CFG013` is the one place the two extraction passes depend on each other: naming a model
+type from `GenApi` is what makes the model target a requirement rather than a choice.
+
+> `Enforced by:` `src/common/api.ts` (`typeNameOf`, `modelTypeOf`, `modelsOf`),
+> `src/common/validate.ts`, `src/go/lang.ts` (`modelToGo`), `src/go/cgo.ts` (`paramPre`,
+> `returnBytes`), `src/java/lang.ts` · `src/go/__tests__/model-type.test.ts`,
+> `src/common/__tests__/bad-model-type.fixtures.ts`,
+> `src/__tests__/go-build.test.ts` — which compiles the wrapper and **runs** a union
+> through the exported function
 
 ### Enum member order is part of the ABI
 
@@ -511,9 +579,10 @@ The generated wrapper introduces identifiers into the scope of every exported fu
 A parameter **MUST NOT** use one of them **(API009)**:
 
 `handle`, `folded`, `result`, `ok`, `err`, `cerr`, `cok`, `clen`, `init`, `api`,
-`clib`, `C`, `future`, `fut`, `recv`
+`clib`, `model`, `C`, `future`, `fut`, `recv`, `result_json`
 
-The last three belong to async. `future` is the `_Await` parameter; `fut` and `recv` are
+`result_json` holds the encoding of a [model-typed](#model-types) return, which has to
+exist before `clen` can measure it. `future`, `fut` and `recv` belong to async. `future` is the `_Await` parameter; `fut` and `recv` are
 _closure_ parameters of the goroutine `_Start` spawns, so a declared parameter of the same
 name would be **shadowed** rather than duplicated — the goroutine would quietly read the
 wrong value instead of failing to compile.
@@ -525,7 +594,9 @@ Two further name rules:
   so do two interfaces of the same name **(API010)**. An async method claims **two**
   symbols, `_Start` and `_Await`, and both are checked.
 - A parameter that is length-carrying claims `<name>_length` as well, so two parameters
-  named `x` and `x_length` collide.
+  named `x` and `x_length` collide. A [model-typed](#model-types) parameter claims
+  `<name>_value` and `<name>_err` the same way, for the local its decode binds and the
+  error beside it.
 
 > `Enforced by:` `src/common/validate.ts` (`reservedNames`, `API010`) ·
 > `src/common/__tests__/validate.test.ts`

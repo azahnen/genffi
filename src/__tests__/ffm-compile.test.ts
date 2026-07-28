@@ -11,7 +11,11 @@ import { dirname, join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import { generateApi } from "../common/api.ts";
 import type { File } from "../common/io.ts";
+import { constsNs, enumsNs } from "../common/schema.ts";
 import { generateJavaApi, JAVA_RELEASE } from "../java/api.ts";
+import { generateJava } from "../java/index.ts";
+import { generateJsonSchema } from "../json-schema/index.ts";
+import { jacksonStubs } from "./jackson.fixtures.ts";
 
 /**
  * Compiles the `GenApi`-driven Java binding for every definitions file in the repository.
@@ -62,6 +66,35 @@ const write = (dir: string, files: File[]) => {
   }
 };
 
+/**
+ * The sources whose binding needs more than itself to compile: `GenModel` types in the
+ * signatures mean the records, and the records mean Jackson. Named so the two places that
+ * have to know — the case list and the extra-files hook — cannot drift apart.
+ */
+const MODEL_TYPES = [
+  "src/go/__tests__/model-type.fixtures.ts",
+  "examples/command-model.ts",
+];
+
+const MODEL_PKG = "com.example.model";
+
+/** The records the binding's signatures name, plus the Jackson they and it need. */
+const modelFiles = (source: string, pkg: string): File[] => {
+  const schema = generateJsonSchema("schema", source);
+
+  return [
+    ...generateJava(
+      "model",
+      schema.obj,
+      pkg,
+      schema.namespaces.filter((ns) => ns !== constsNs && ns !== enumsNs),
+      [],
+      [],
+    ).files,
+    ...jacksonStubs("com.fasterxml.jackson"),
+  ];
+};
+
 const sources = [
   "examples/model.ts",
   "examples/fold-model.ts",
@@ -75,6 +108,10 @@ const sources = [
   // generated as separate private methods — several ways for the emitted Java not to
   // compile that no snapshot would catch.
   "src/common/__tests__/async.fixtures.ts",
+  // `GenModel` types in the signatures, which is the case where the binding is not
+  // self-contained: it names classes the *other* half emitted and marshals them with
+  // Jackson, so the model records and the annotation stubs have to compile alongside it.
+  MODEL_TYPES[0],
 ];
 
 const required = process.env.GENFFI_REQUIRE_COMPILERS === "1";
@@ -91,12 +128,19 @@ describe.skipIf(!jdk)(`javac --release ${RELEASE} (${jdk?.version})`, () => {
     "should compile the binding for %s",
     (source) => {
       const dir = join(root, source.replaceAll(/[^a-z0-9]/gi, "_"));
-      const files = generateJavaApi(
-        "java",
-        generateApi(source),
-        "com.example.api",
-        "x",
-      ).files;
+      const model = MODEL_TYPES.includes(source)
+        ? { pkg: MODEL_PKG, classSuffixes: [] }
+        : undefined;
+      const files = [
+        ...generateJavaApi(
+          "java",
+          generateApi(source),
+          "com.example.api",
+          "x",
+          model,
+        ).files,
+        ...(model ? modelFiles(source, model.pkg) : []),
+      ];
 
       write(dir, files);
 

@@ -5,7 +5,7 @@ import type {
   StructType,
   VarType,
 } from "../common/api.ts";
-import { isStringEnum } from "../common/api.ts";
+import { isModelType, isStringEnum } from "../common/api.ts";
 import { typeToC } from "../common/c.ts";
 import { GENERATED } from "../common/generated.ts";
 import type { Generator } from "../common/index.ts";
@@ -21,7 +21,7 @@ import {
   firstLetterToLowerCase,
   firstLetterUpperCase,
 } from "../common/schema.ts";
-import { cgo, go } from "./lang.ts";
+import { cgo, go, MODEL_PKG, modelFunc } from "./lang.ts";
 import { generateFile } from "./shared.ts";
 
 /** `github.com/example/blobstore` → `blobstore`, the conventional library name. */
@@ -120,6 +120,13 @@ export const generateCgoWrapper = (
   factory: string = FACTORY,
   /** Omitted means the consumer writes the factory, which is what genffi always did. */
   init?: InitCfg,
+  /**
+   * The Go model package, when `GenApi` names a `GenModel` type. Only the wrapper decodes
+   * and encodes them, so it is the one target that imports both — and a definitions file
+   * that names none leaves this unset and the import unwritten. CFG013 is what reports a
+   * `go.api` that would need it with no `go.model` configured.
+   */
+  pkgModel?: string,
 ) => {
   const result: Result = { name, files: [] };
 
@@ -135,7 +142,7 @@ export const generateCgoWrapper = (
       "",
       `${pkg}/main`,
       filePrefixes,
-      generateClib(api, module, pkg, pkgApi, specialTypes, factory),
+      generateClib(api, module, pkg, pkgApi, specialTypes, factory, pkgModel),
     ),
     { path: `${pkg}/main/Makefile`, content: makefile(lib) },
     { path: `${pkg}/main/.gitignore`, content: gitignore(lib) },
@@ -238,6 +245,7 @@ export const generateClib =
     pkgApi: string,
     special: Special,
     factory: string = FACTORY,
+    pkgModel?: string,
   ): Generator =>
   (_name: string, _pkg: string): string => {
     const body = `func main() {}
@@ -313,6 +321,9 @@ ${util}
       ...(body.includes("sync.") ? [`import "sync"`] : []),
       ...(body.includes("api.") ? [`import api "${module}/${pkgApi}"`] : []),
       ...(body.includes("clib.") ? [`import clib "${module}/${pkgClib}"`] : []),
+      ...(pkgModel && body.includes(`${MODEL_PKG}.`)
+        ? [`import ${MODEL_PKG} "${module}/${pkgModel}"`]
+        : []),
     ];
 
     return `package main
@@ -769,6 +780,25 @@ export const propToC = (v: VarType): string => {
   return result;
 };
 
+/**
+ * The local a decoded `GenModel` parameter is bound to. Named after the parameter rather
+ * than reusing its name, because the parameter is still in scope holding the `*C.char` —
+ * and the `Go`-typed value has to be a second identifier for the goroutine in an async
+ * `_Start` to take it as an argument. Claims `<name>_value` alongside `<name>_err`, the
+ * same way a length-carrying parameter claims `<name>_length` (API009).
+ */
+const modelLocal = (name: string) => `${name}_value`;
+
+/**
+ * The expression `*clen` measures and `C.CBytes` copies, plus whatever statement produces
+ * it. A `GenModel` result is encoded first, into a local of its own; everything else is
+ * already the value the caller returns.
+ */
+const returnBytes = (type: string, result: string): [string, ...string[]] =>
+  isModelType(type)
+    ? ["result_json", `result_json := ${modelFunc("Marshal", type)}(${result})`]
+    : [result];
+
 const cgoToGoBridge: BridgeMapping = {
   handle: "handle int64",
   future: "future int64",
@@ -778,7 +808,64 @@ const cgoToGoBridge: BridgeMapping = {
     needsLength(p.type)
       ? `${p.name} ${typeToCgo(p.type)}, ${p.name}_length C.size_t`
       : `${p.name} ${typeToCgo(p.type)}`,
-  paramOut: (p: VarType) => valueToGo(p.type, p.name),
+  // A `GenModel` parameter was decoded by `paramPre` below, into a local named after it.
+  // Nothing is converted here, and `valueMapperGo` declares no `toModel` on purpose: the
+  // conversion is two-valued, so anything reaching it would be a caller that skipped the
+  // prologue, and throwing beats emitting Go that does not compile.
+  paramOut: (p: VarType) =>
+    isModelType(p.type) ? modelLocal(p.name) : valueToGo(p.type, p.name),
+  paramPre(p: VarType, f: FunctionType, zero: string) {
+    if (!isModelType(p.type)) {
+      return [];
+    }
+
+    const err = `${p.name}_err`;
+    const decode = `${modelLocal(p.name)}, ${err} := ${modelFunc("Unmarshal", p.type)}(${valueToGo("Uint8Array", p.name)})`;
+
+    // `@throws` is the only shape with somewhere to put the failure. Without it the
+    // wrapper panics, which is the policy an unknown handle and a twice-awaited future
+    // already get: bytes that are not the declared type are a boundary violation, and
+    // calling the method with a zero value would be worse than stopping.
+    if (!f.throws) {
+      return [
+        decode,
+        `if ${err} != nil { panic(fmt.Sprintf("${p.name}: %v", ${err})) }`,
+      ];
+    }
+
+    // An async `_Start` has no `cerr` — it belongs to the `_Await` that has not been
+    // called yet — so the failure is handed over as a future that is already done. The
+    // caller awaits it exactly as it would any other and reads the error there.
+    if (f.async) {
+      return [
+        decode,
+        `if ${err} != nil {`,
+        `  fut, future := newFuture()`,
+        `  fut.err = ${err}`,
+        `  close(fut.done)`,
+        `  return future`,
+        `}`,
+      ];
+    }
+
+    // The zero value is **declared** rather than written as a literal, because there is no
+    // one literal that fits every return type: `nil` for a pointer, `0` for a scalar or an
+    // enum, `C.X{}` for a struct crossing by value. `var zero T` is all three at once and
+    // needs to know which it is — so a return shape added later cannot be got wrong here.
+    // Declared inside the `if`, so two model parameters do not collide over the name.
+    return [
+      decode,
+      `if ${err} != nil {`,
+      ...(zero ? [`  var zero ${zero}`] : []),
+      `  *cerr = C.CString(${err}.Error())`,
+      `  return${zero ? " zero" : ""}`,
+      `}`,
+    ];
+  },
+  /** The rendered return type, which `paramPre` declares a zero value of. */
+  zero(type: string, handle: boolean, fold: boolean) {
+    return this.return(type, handle, fold);
+  },
   handles: (type: string) => `${type}_handles`,
   handleValue: (type: string) =>
     `get${firstLetterUpperCase(type)}Handle(handle)`,
@@ -829,10 +916,18 @@ const cgoToGoBridge: BridgeMapping = {
       returnsNew.push(`if err != nil { *cerr = C.CString(err.Error()) }`);
     }
     if (f.returnType !== "void") {
+      // A `GenModel` result is a struct or an interface: `len()` does not apply to it, so
+      // the encoding has to exist before `*clen` can measure anything. `Marshal<T>` of a
+      // nil interface is nil, which is what the `@throws` branch above just left behind —
+      // so a failed call writes `*clen = 0` and returns a null pointer, exactly as one
+      // returning `Uint8Array` does.
+      const [value, ...marshal] = returnBytes(f.returnType, "result");
+
+      returnsNew.push(...marshal);
       if (needsLength(f.returnType)) {
-        returnsNew.push(`*clen = C.size_t(len(result))`);
+        returnsNew.push(`*clen = C.size_t(len(${value}))`);
       }
-      returnsNew.push(valueToCgoReturn(f.returnType, "result"));
+      returnsNew.push(valueToCgoReturn(f.returnType, value));
     }
     return returnsNew;
   },
@@ -843,8 +938,10 @@ const cgoToGoBridge: BridgeMapping = {
       return [valueToCgoReturn(returnType, call)];
     }
 
+    // The marshal wraps the *call*, so the one local this shape declares still holds the
+    // bytes `*clen` measures and `C.CBytes` copies.
     return [
-      `result := ${call}`,
+      `result := ${isModelType(returnType) ? `${modelFunc("Marshal", returnType)}(${call})` : call}`,
       `*clen = C.size_t(len(result))`,
       valueToCgoReturn(returnType, "result"),
     ];
@@ -930,10 +1027,13 @@ const cgoToGoBridge: BridgeMapping = {
       return lines;
     }
 
+    const [value, ...marshal] = returnBytes(f.returnType, "result");
+
+    lines.push(...marshal);
     if (needsLength(f.returnType)) {
-      lines.push(`*clen = C.size_t(len(result))`);
+      lines.push(`*clen = C.size_t(len(${value}))`);
     }
-    lines.push(valueToCgoReturn(f.returnType, "result"));
+    lines.push(valueToCgoReturn(f.returnType, value));
 
     return lines;
   },
