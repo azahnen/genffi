@@ -277,13 +277,13 @@ describe("async methods", () => {
     expect(bodyOf("ReadOnlyBlob_Size_Await")).not.toContain("getStoreHandle");
   });
 
-  it("should close the done channel after writing the payload", () => {
+  it("should publish the future after writing the payload", () => {
     const body = bodyOf("Store_Resolve_Start");
     const write = body?.indexOf("fut.result = result") ?? -1;
-    const close = body?.indexOf("close(fut.done)") ?? -1;
+    const ready = body?.indexOf("readyFuture(fut)") ?? -1;
 
     expect(write).toBeGreaterThan(-1);
-    expect(close).toBeGreaterThan(write);
+    expect(ready).toBeGreaterThan(write);
   });
 
   it("should put every out-parameter on _Await, and none on _Start", () => {
@@ -331,11 +331,20 @@ describe("async methods", () => {
     expect(bodyOf("Store_Flush_Await")).not.toContain("fut.result");
   });
 
+  it("should publish every completed operation through readyFuture", () => {
+    expect(bodyOf("Store_Flush_Start")).toContain("readyFuture(fut)");
+    // The close alone is invisible to a caller parked in Ffi_WaitAny, so no goroutine may
+    // still be doing it itself — including the already-failed future a model parameter that
+    // does not decode hands back.
+    expect(code).not.toContain("close(fut.done)");
+  });
+
   it("should emit the future registry once, with its generic surface", () => {
     expect(code).toContain("type futureSlot struct {");
     expect(code).toContain("//export Future_Poll");
     expect(code).toContain("//export Future_Free");
     expect(code).toContain("//export Future_Count");
+    expect(code).toContain("//export Ffi_WaitAny");
     expect(code.match(/type futureSlot struct/g)).toHaveLength(1);
   });
 

@@ -256,6 +256,9 @@ What follows from that:
   faster and would not.
 - **A slow listener delays the ones behind it** and grows the library's queue. It cannot
   deadlock anything, because the library is not waiting.
+- **It is not the thread async uses.** `Ffi_WaitAny` is drained by `genffi-await`, a thread of
+  its own, precisely so that a listener which awaits a future is merely slow rather than
+  blocking the thread that has to notice the completion. Two drains, one job each.
 - **An exception you throw is caught and reported to `System.err`.** It cannot reach the
   library, and it does not stop the drain thread.
 - **Closing delivers what was already posted** and drops only what comes after — see

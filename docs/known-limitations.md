@@ -161,14 +161,13 @@ method, so it was left out deliberately.
 
 _internal #68_
 
-### One blocked thread per operation in flight
+### A continuation runs on a genffi thread
 
-Each `_Await` parks a thread until its result is ready, and `Ffi.ASYNC` grows to match.
-Virtual threads do not help: a blocking downcall pins its carrier. Fine for a handful of
-concurrent operations, wrong for hundreds — drive `Future_Poll` from your own scheduler if
-you need that shape.
-
-_internal #67_
+Whatever you chain onto the returned `CompletableFuture` runs on `genffi-collect`, the pool
+that collects results — not on the thread that made the call. That is ordinary
+`CompletableFuture` behavior rather than a genffi choice, but it is worth knowing: heavy or
+blocking work in a `thenApply` occupies a pool thread. Use the `…Async` combinators with your
+own executor to place it yourself.
 
 ### A closer cannot be async
 
@@ -212,7 +211,8 @@ so a definitions file written against fire-and-forget keeps working.
 
 **Cause.** One drain thread delivers callbacks inline, so a listener that blocks delays
 every callback behind it while the library keeps posting. It cannot _deadlock_ anything —
-the library never waits — but the queue is unbounded and the backlog is real memory.
+the library never waits, and async is drained by a thread of its own, so a listener may even
+`join()` a future — but the queue is unbounded and the backlog is real memory.
 
 **Workaround.** Keep listener bodies short and hand anything slow to your own executor. A
 per-listener dispatch pool inside the binding is the obvious refinement and needs no ABI
@@ -358,5 +358,5 @@ Above that, four suites **run** what was generated:
 What is still verified by reading rather than running: the **C** and **Node** sides. There
 is no test that calls an export from C, and the JS/N-API target does not exist. The Go
 out-parameters and free functions are exercised, but only through the Java binding, and
-`Future_Poll` / `Future_Free` / `Future_Count` only from Go — no binding calls them,
-because the Java side blocks in `_Await` instead.
+`Future_Poll` / `Future_Free` / `Future_Count` only from Go — no binding calls them, because
+the Java side drains `Ffi_WaitAny` instead.

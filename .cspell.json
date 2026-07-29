@@ -19,6 +19,7 @@
     "clen",
     "clib",
     "codegen",
+    "combinators",
     "commandbus",
     "commitlint",
     "commitlintrc",

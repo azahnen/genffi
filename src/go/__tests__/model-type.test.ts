@@ -202,7 +202,9 @@ describe("the decode prologue", () => {
     const body = bodyOf("Session_Submit_Start");
 
     expect(body).toContain("fut.err = command_err");
-    expect(body).toContain("close(fut.done)");
+    // Through readyFuture like any other completion, so a caller draining Ffi_WaitAny is
+    // told about the failure rather than waiting for an operation that never started.
+    expect(body).toContain("readyFuture(fut)");
     expect(body).toContain("return future");
   });
 

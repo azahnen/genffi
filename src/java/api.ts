@@ -619,13 +619,14 @@ ${opens}
  * retains nothing, exactly as for a synchronous export. That is the property that lets
  * async reuse the whole existing memory contract.
  *
- * `_Await` blocks, so it goes to {@link Ffi.ASYNC}. It is a separate private method rather
- * than an inline lambda because it needs its own arena for the out-parameters — allocated
- * on the awaiting thread, which is where they are read.
+ * `_Await` is handed to `Ffi.pending$`, which runs it once the library reports the operation
+ * done — so it never waits, and no thread is committed to an operation still in flight. It is
+ * a separate private method rather than an inline lambda because it needs its own arena for
+ * the out-parameters, allocated on the thread that reads them.
  *
- * A `@throws` method completes the future exceptionally. The retrieval point wraps it, so
- * the caller sees a `CompletionException` (from `join`) or an `ExecutionException` (from
- * `get`) whose `getCause()` is the `FfiException`.
+ * A `@throws` method completes the future exceptionally, which `pending$` is what does. The
+ * retrieval point wraps it, so the caller sees a `CompletionException` (from `join`) or an
+ * `ExecutionException` (from `get`) whose `getCause()` is the `FfiException`.
  */
 const asyncMethod = (
   lang: JavaLang,
@@ -647,9 +648,11 @@ const asyncMethod = (
 
   const future = futureTypeOf(lang, await_);
 
+  // `pending$` takes a Supplier either way, so a void collection is one returning null —
+  // which is also exactly what a `CompletableFuture<Void>` is completed with.
   const submit = nothing
-    ? `java.util.concurrent.CompletableFuture.runAsync(() -> ${helper}(${FUTURE}), Ffi.ASYNC)`
-    : `java.util.concurrent.CompletableFuture.supplyAsync(() -> ${helper}(${FUTURE}), Ffi.ASYNC)`;
+    ? `Ffi.pending$(${FUTURE}, () -> { ${helper}(${FUTURE}); return null; })`
+    : `Ffi.pending$(${FUTURE}, () -> ${helper}(${FUTURE}))`;
 
   const startBody = methodBody(lang, start, source).replace(
     `return ${RET};`,

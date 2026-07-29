@@ -242,15 +242,32 @@ What the generated method does:
   [the contract](memory-ownership.md#the-rule) is unchanged and no shared arena is needed.
   Running it inline also means an argument that fails to marshal throws where the call was
   written, rather than inside a future.
-- **`_Await` runs on `Ffi.ASYNC`**, with its own confined arena for the out-parameters —
-  allocated on the awaiting thread, which is where they are read. An `_Await` with no
-  out-parameters needs no arena and gets none.
+- **`_Await` is deferred, not submitted.** The generated method hands it to `Ffi.pending$`
+  along with the id, and it runs when the library reports that operation done — with its own
+  confined arena for the out-parameters, allocated on the thread that reads them. An `_Await`
+  with no out-parameters needs no arena and gets none.
 
-`Ffi.ASYNC` is a cached pool of **daemon** threads named `genffi-await`, so an operation
-nobody awaits can never hold the JVM open. Deliberately not virtual threads: a blocking
-downcall pins its carrier for the whole call, so a virtual thread would commit a real one
-anyway and only obscure how many are in flight. Which is one per in-flight operation — if
-you need many, drive `Future_Poll` from your own scheduler instead.
+### What waiting costs
+
+**One thread, whatever the number in flight.** A daemon thread named `genffi-await` blocks in
+`Ffi_WaitAny` for the whole process, started on the first async call; it never waits for a
+_particular_ operation, only for the next one to finish. The `_Await` it then triggers does
+not wait at all, because the result is already there.
+
+The collection itself goes to `Ffi.ASYNC`, a cached pool of daemon threads named
+`genffi-collect` — one brief task per operation that **finishes**, rather than one parked
+thread per operation in flight. It exists because completing a `CompletableFuture` runs every
+dependent on the completing thread: a continuation that blocks, `thenApply(v -> other.join())`
+being the obvious one, would otherwise wedge the single thread that notices completions.
+
+So your continuations run on `genffi-collect`, not on the drain thread and not on the caller.
+Use the `…Async` combinators with your own executor if you need them somewhere specific.
+Deliberately not virtual threads anywhere: a blocking downcall pins its carrier, so a virtual
+thread would commit a real one and only obscure how many are committed.
+
+Two daemon threads at most, then, and neither is the other: callbacks are drained by
+`genffi-upcall`, which invokes your listeners **inline**. Keeping the two apart is what makes
+a listener that awaits a future merely slow instead of deadlocked.
 
 A `@throws` method completes the future **exceptionally**. The retrieval point wraps it, so
 `join()` throws `CompletionException` and `get()` throws `ExecutionException`, with

@@ -536,7 +536,7 @@ func BlobReader_Get_Start(handle int64, basePath *C.char, name *C.char) int64 {
         result, err := recv.Get(name)
         fut.result = result
         fut.err = err
-        close(fut.done)
+        readyFuture(fut)
     }(folded, C.GoString(name))
     return future
 }
@@ -568,13 +568,31 @@ operation nobody ever awaits never claims a slot.
 
 ### The future registry
 
-Emitted once when any method is async, alongside three generic exports:
+Emitted once when any method is async, alongside four generic exports:
 
-| Export                  | Meaning                                                          |
-| ----------------------- | ---------------------------------------------------------------- |
-| `Future_Poll(id) short` | `1` when the result is ready, `0` while it is still running      |
-| `Future_Free(id)`       | Detach and discard the result. Safe at any time, including twice |
-| `Future_Count() int64`  | Operations started and neither awaited nor freed                 |
+| Export                  | Meaning                                                                    |
+| ----------------------- | -------------------------------------------------------------------------- |
+| `Ffi_WaitAny(ms) int64` | Block until **some** operation completes and return its id; `0` on timeout |
+| `Future_Poll(id) short` | `1` when the result is ready, `0` while it is still running                |
+| `Future_Free(id)`       | Detach and discard the result. Safe at any time, including twice           |
+| `Future_Count() int64`  | Operations started and neither awaited nor freed                           |
+
+So there are three ways to wait, and a caller picks one per operation: block in the `_Await`,
+ask without waiting (`Future_Poll`), or block once for whichever operation finishes first
+(`Ffi_WaitAny`) and then collect a result already known to be there. The last is the one that
+scales — it is what lets a single thread serve every operation in flight, because an `_Await`
+on an id it has just reported does not wait at all. The Java binding runs exactly that loop;
+`docs/java-binding.md` has the shape.
+
+Two properties `Ffi_WaitAny` guarantees, and a caller depends on:
+
+- **Each id is reported once.** The result stays in the registry until an `_Await` collects
+  it, so a second report would hand one operation to two collectors.
+- **Readiness is scanned, not queued.** A caller that never calls it still completes
+  operations, and a queue of completed ids nobody drains would grow without bound.
+
+There is no `Ffi_WaitAny` shutdown to match `Callback_Shutdown`: a drain loop leaves by not
+calling it again, and nothing on the Go side is waiting for it.
 
 An id is good for **exactly one** await. An unknown or twice-awaited id **panics**, which
 is the same policy a closed handle gets: the consumer-side wrapper is what guarantees one
@@ -603,10 +621,12 @@ threads, because an append that outgrows the backing array rewrites the slice he
 
 > `Enforced by:` `src/common/api.ts` (`unwrapPromise`), `src/common/validate.ts`,
 > `src/common/exports.ts` (`exportsOf`), `src/common/lang.ts` (`bridgeToLang`),
-> `src/go/cgo.ts` (`futuresUtil`, `asyncStart`, `asyncAwait`) ·
-> `src/common/__tests__/async.fixtures.ts`, `src/go/__tests__/bridge.test.ts`,
-> `src/__tests__/go-build.test.ts`, `src/__tests__/ffm-build.test.ts` — which runs two
-> overlapping calls and fails if they serialize
+> `src/go/cgo.ts` (`futuresUtil`, `asyncStart`, `asyncAwait`), `src/java/ffi.ts`
+> (`futuresRuntime`) · `src/common/__tests__/async.fixtures.ts`,
+> `src/go/__tests__/bridge.test.ts`, `src/__tests__/go-build.test.ts` — which drives
+> `Ffi_WaitAny` under `-race` — and `src/__tests__/ffm-build.test.ts`, which runs two
+> overlapping calls and fails if they serialize, then sixteen and fails if they cost sixteen
+> threads
 
 ---
 

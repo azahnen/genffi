@@ -19,6 +19,7 @@ import "C"
 import "fmt"
 import "unsafe"
 import "sync"
+import "time"
 import api "example.com/mod/api"
 import clib "example.com/mod/test"
 
@@ -71,11 +72,16 @@ func InitLibrary() {
 // goroutine writes result/ok/err *before* closing it, and an awaiting thread reads them
 // *after* receiving from it, so the close is the happens-before edge. Adding a lock around
 // the fields would be redundant, not safer.
+//
+// \`handed\` is the exception: it is written by whichever Ffi_WaitAny reports the id and read
+// by every one after, which the close orders nothing about — so it is guarded by futures_mu,
+// like the map it lives in.
 type futureSlot struct {
 	done   chan struct{}
 	result any
 	ok     bool
 	err    error
+	handed bool
 }
 
 // A map with a monotonic counter, unlike the handle tables, which are slices that only
@@ -86,6 +92,10 @@ var (
 	futures_mu   sync.Mutex
 	futures      = map[int64]*futureSlot{}
 	futures_next int64
+	// Buffered to one, and sent without blocking: it is a *signal* that something completed,
+	// not a carrier of which one — Ffi_WaitAny re-scans on every wake, so a full buffer
+	// already says what a second send would. Dropping it is correct rather than lossy.
+	futures_wake = make(chan struct{}, 1)
 )
 
 func newFuture() (*futureSlot, int64) {
@@ -101,6 +111,40 @@ func lookupFuture(id int64) *futureSlot {
 	futures_mu.Lock()
 	defer futures_mu.Unlock()
 	return futures[id]
+}
+
+// readyFuture publishes a completed operation. Every goroutine that fills a slot ends here
+// rather than closing \`done\` itself, because the close alone is invisible to a caller parked
+// in Ffi_WaitAny — it has no channel to select on but this one.
+func readyFuture(slot *futureSlot) {
+	close(slot.done)
+
+	select {
+	case futures_wake <- struct{}{}:
+	default:
+	}
+}
+
+// handFuture claims one operation that has completed and has not been reported yet, or 0 if
+// there is none. Split out of Ffi_WaitAny so the lock is held for the scan and nothing else.
+func handFuture() int64 {
+	futures_mu.Lock()
+	defer futures_mu.Unlock()
+
+	for id, slot := range futures {
+		if slot.handed {
+			continue
+		}
+
+		select {
+		case <-slot.done:
+			slot.handed = true
+			return id
+		default:
+		}
+	}
+
+	return 0
 }
 
 // takeFuture blocks until the operation completes, then releases the slot. An id is good
@@ -155,6 +199,46 @@ func Future_Free(future int64) {
 	delete(futures, future)
 }
 
+// Ffi_WaitAny blocks until *some* started operation has completed and hands back its id, or
+// returns 0 when timeout_ms elapses first. The id is then awaited exactly as one the caller
+// has been holding all along — the matching _Await returns without waiting, because the
+// result is already there.
+//
+// This is the export that collapses the per-operation await thread: a caller runs one drain
+// loop for the whole process instead of parking a thread inside every _Await. A thread pool
+// cannot fix that on its own, because the thread is blocked in a downcall and stays blocked
+// for as long as the operation takes.
+//
+// The timeout exists so a caller's drain loop can notice its own stop flag; it is not a
+// polling interval, because the wait is a channel receive rather than a sleep. Which is also
+// why there is no shutdown here to match Callback_Shutdown: a drain loop leaves by not
+// calling this again, and nothing on the Go side is waiting for it.
+//
+// Two properties the caller depends on:
+//
+//   - **Each id is reported once.** The result stays in the registry until an _Await collects
+//     it, so a second report would hand one operation to two collectors.
+//   - **Readiness is *scanned*, not queued.** A caller that never calls this still completes
+//     operations, and a queue of completed ids nobody drains would grow without bound. The map
+//     is only ever as large as the number in flight.
+//export Ffi_WaitAny
+func Ffi_WaitAny(timeout_ms C.int) int64 {
+	timer := time.NewTimer(time.Duration(timeout_ms) * time.Millisecond)
+	defer timer.Stop()
+
+	for {
+		if id := handFuture(); id != 0 {
+			return id
+		}
+
+		select {
+		case <-futures_wake:
+		case <-timer.C:
+			return 0
+		}
+	}
+}
+
 // Future_Count is how many operations have been started and neither awaited nor freed. For
 // tests and diagnostics: a count that does not come back to zero is a leak.
 //export Future_Count
@@ -174,7 +258,7 @@ func Future_Count() int64 {
   go func(recv api.Stores, cfg api.StoreCfg) {
     result := recv.Open(cfg)
     fut.result = result
-    close(fut.done)
+    readyFuture(fut)
   }(stores, GoStoreCfg(&cfg))
   return future
 	}
@@ -211,7 +295,7 @@ func Future_Count() int64 {
   go func(recv api.Store, path string) {
     result := recv.Resolve(path)
     fut.result = result
-    close(fut.done)
+    readyFuture(fut)
   }(getStoreHandle(handle), C.GoString(path))
   return future
 	}
@@ -228,7 +312,7 @@ func Future_Count() int64 {
 		fut, future := newFuture()
   go func(recv api.Store) {
     recv.Flush()
-    close(fut.done)
+    readyFuture(fut)
   }(getStoreHandle(handle))
   return future
 	}
@@ -244,7 +328,7 @@ func Future_Count() int64 {
   go func(recv api.Store) {
     result := recv.Count()
     fut.result = result
-    close(fut.done)
+    readyFuture(fut)
   }(getStoreHandle(handle))
   return future
 	}
@@ -262,7 +346,7 @@ func Future_Count() int64 {
   go func(recv api.Store) {
     result := recv.Config()
     fut.result = result
-    close(fut.done)
+    readyFuture(fut)
   }(getStoreHandle(handle))
   return future
 	}
@@ -292,7 +376,7 @@ fut, future := newFuture()
   go func(recv api.BlobReader) {
     result := recv.List()
     fut.result = result
-    close(fut.done)
+    readyFuture(fut)
   }(folded)
   return future
 	}
@@ -313,7 +397,7 @@ fut, future := newFuture()
     result, err := recv.Get(name)
     fut.result = result
     fut.err = err
-    close(fut.done)
+    readyFuture(fut)
   }(folded, C.GoString(name))
   return future
 	}
@@ -335,7 +419,7 @@ fut, future := newFuture()
     result, ok := recv.Etag(name)
     fut.result = result
     fut.ok = ok
-    close(fut.done)
+    readyFuture(fut)
   }(folded, C.GoString(name))
   return future
 	}
@@ -360,7 +444,7 @@ fut, future := newFuture()
   go func(recv api.ReadOnlyBlob) {
     result := recv.Size()
     fut.result = result
-    close(fut.done)
+    readyFuture(fut)
   }(folded)
   return future
 	}
@@ -381,7 +465,7 @@ fut, future := newFuture()
     fut.result = result
     fut.ok = ok
     fut.err = err
-    close(fut.done)
+    readyFuture(fut)
   }(folded)
   return future
 	}

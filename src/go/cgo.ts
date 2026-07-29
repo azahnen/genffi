@@ -363,6 +363,12 @@ ${body}`;
  * The C ABI is synchronous and the operation is not, so the call has to be split in two and
  * something has to hold the result in between. That is all a future is here: a slot, a
  * readiness signal, and an id small enough to cross as an `int64`.
+ *
+ * Waiting comes in three shapes, and the caller picks one per operation: block in the
+ * `_Await` (`takeFuture`), ask without waiting (`Future_Poll`), or block once for *whichever*
+ * operation finishes first (`Ffi_WaitAny`) and then collect a result already known to be
+ * there. The last is what lets one thread serve every operation in flight, and it is the
+ * mirror of `Callback_Next` in `callbacksUtil` — same shape, and deliberately.
  */
 const futuresUtil = `
 // A pending asynchronous operation.
@@ -371,11 +377,16 @@ const futuresUtil = `
 // goroutine writes result/ok/err *before* closing it, and an awaiting thread reads them
 // *after* receiving from it, so the close is the happens-before edge. Adding a lock around
 // the fields would be redundant, not safer.
+//
+// \`handed\` is the exception: it is written by whichever Ffi_WaitAny reports the id and read
+// by every one after, which the close orders nothing about — so it is guarded by futures_mu,
+// like the map it lives in.
 type futureSlot struct {
 	done   chan struct{}
 	result any
 	ok     bool
 	err    error
+	handed bool
 }
 
 // A map with a monotonic counter, unlike the handle tables, which are slices that only
@@ -386,6 +397,10 @@ var (
 	futures_mu   sync.Mutex
 	futures      = map[int64]*futureSlot{}
 	futures_next int64
+	// Buffered to one, and sent without blocking: it is a *signal* that something completed,
+	// not a carrier of which one — Ffi_WaitAny re-scans on every wake, so a full buffer
+	// already says what a second send would. Dropping it is correct rather than lossy.
+	futures_wake = make(chan struct{}, 1)
 )
 
 func newFuture() (*futureSlot, int64) {
@@ -401,6 +416,40 @@ func lookupFuture(id int64) *futureSlot {
 	futures_mu.Lock()
 	defer futures_mu.Unlock()
 	return futures[id]
+}
+
+// readyFuture publishes a completed operation. Every goroutine that fills a slot ends here
+// rather than closing \`done\` itself, because the close alone is invisible to a caller parked
+// in Ffi_WaitAny — it has no channel to select on but this one.
+func readyFuture(slot *futureSlot) {
+	close(slot.done)
+
+	select {
+	case futures_wake <- struct{}{}:
+	default:
+	}
+}
+
+// handFuture claims one operation that has completed and has not been reported yet, or 0 if
+// there is none. Split out of Ffi_WaitAny so the lock is held for the scan and nothing else.
+func handFuture() int64 {
+	futures_mu.Lock()
+	defer futures_mu.Unlock()
+
+	for id, slot := range futures {
+		if slot.handed {
+			continue
+		}
+
+		select {
+		case <-slot.done:
+			slot.handed = true
+			return id
+		default:
+		}
+	}
+
+	return 0
 }
 
 // takeFuture blocks until the operation completes, then releases the slot. An id is good
@@ -453,6 +502,46 @@ func Future_Free(future int64) {
 	futures_mu.Lock()
 	defer futures_mu.Unlock()
 	delete(futures, future)
+}
+
+// Ffi_WaitAny blocks until *some* started operation has completed and hands back its id, or
+// returns 0 when timeout_ms elapses first. The id is then awaited exactly as one the caller
+// has been holding all along — the matching _Await returns without waiting, because the
+// result is already there.
+//
+// This is the export that collapses the per-operation await thread: a caller runs one drain
+// loop for the whole process instead of parking a thread inside every _Await. A thread pool
+// cannot fix that on its own, because the thread is blocked in a downcall and stays blocked
+// for as long as the operation takes.
+//
+// The timeout exists so a caller's drain loop can notice its own stop flag; it is not a
+// polling interval, because the wait is a channel receive rather than a sleep. Which is also
+// why there is no shutdown here to match Callback_Shutdown: a drain loop leaves by not
+// calling this again, and nothing on the Go side is waiting for it.
+//
+// Two properties the caller depends on:
+//
+//   - **Each id is reported once.** The result stays in the registry until an _Await collects
+//     it, so a second report would hand one operation to two collectors.
+//   - **Readiness is *scanned*, not queued.** A caller that never calls this still completes
+//     operations, and a queue of completed ids nobody drains would grow without bound. The map
+//     is only ever as large as the number in flight.
+//export Ffi_WaitAny
+func Ffi_WaitAny(timeout_ms C.int) int64 {
+	timer := time.NewTimer(time.Duration(timeout_ms) * time.Millisecond)
+	defer timer.Stop()
+
+	for {
+		if id := handFuture(); id != 0 {
+			return id
+		}
+
+		select {
+		case <-futures_wake:
+		case <-timer.C:
+			return 0
+		}
+	}
 }
 
 // Future_Count is how many operations have been started and neither awaited nor freed. For
@@ -557,7 +646,8 @@ func FreeArray(array *C.char) {
  * simplification. cgo cannot call one without a static shim, every caller language would
  * have to build its own stubs, and Node cannot be entered from a foreign thread at all —
  * so the library **queues** an invocation and the caller drains it on a thread of its own.
- * One mechanism, consumable from Java, Node and hand-written C alike (TODO #67).
+ * One mechanism, consumable from Java, Node and hand-written C alike — and the same one
+ * `Ffi_WaitAny` gives async, on a drain loop of its own.
  *
  * Posting never blocks. A callback method returns `void` and cannot fail, so there is
  * nothing for the implementation to wait for; the queue absorbs the difference in speed
@@ -1214,7 +1304,7 @@ const cgoToGoBridge: BridgeMapping = {
         `if ${err} != nil {`,
         `  fut, future := newFuture()`,
         `  fut.err = ${err}`,
-        `  close(fut.done)`,
+        `  readyFuture(fut)`,
         `  return future`,
         `}`,
       ];
@@ -1358,7 +1448,7 @@ const cgoToGoBridge: BridgeMapping = {
             `  ${vars.join(", ")} := ${call}`,
             ...vars.map((v) => `  fut.${v} = ${v}`),
           ]),
-      `  close(fut.done)`,
+      `  readyFuture(fut)`,
       `}(${[recv, ...paramsIn].join(", ")})`,
       `return future`,
     ];

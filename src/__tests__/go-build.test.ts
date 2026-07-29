@@ -553,11 +553,12 @@ const futures = `package main
 import (
 	"sync"
 	"testing"
+	"time"
 )
 
 // Future_Poll, Future_Free and Future_Count are the registry's own C surface: emitted
 // once, derived from no method, and bound by no consumer in this repository — the Java
-// binding blocks in _Await instead. So nothing called them until this test.
+// binding drains Ffi_WaitAny instead. So nothing called them until this test.
 func TestFutureRegistry(t *testing.T) {
 	if count := Future_Count(); count != 0 {
 		t.Fatalf("count %d before anything started, want 0", count)
@@ -636,6 +637,82 @@ func TestFuturesAreRaceFree(t *testing.T) {
 
 	if count := Future_Count(); count != 0 {
 		t.Errorf("count %d after every await, want 0", count)
+	}
+}
+
+// Ffi_WaitAny is the export that collapses the per-operation await thread, so its whole
+// contract is about *when* it returns and *how often* one id does. The timeout arguments are
+// untyped constants on purpose: a _test.go may not import "C", so C.int can be passed but
+// never named.
+func TestWaitAnyReportsACompletedOperation(t *testing.T) {
+	slot, id := newFuture()
+
+	if got := Ffi_WaitAny(20); got != 0 {
+		t.Errorf("WaitAny returned %d while the operation was still running, want 0", got)
+	}
+
+	go func() {
+		time.Sleep(5 * time.Millisecond)
+		readyFuture(slot)
+	}()
+
+	if got := Ffi_WaitAny(2000); got != id {
+		t.Fatalf("WaitAny returned %d, want the completed %d", got, id)
+	}
+
+	// Reported exactly once. The slot is still there — only an await collects it — so a
+	// second report would hand one operation to two collectors.
+	if got := Ffi_WaitAny(20); got != 0 {
+		t.Errorf("WaitAny returned %d a second time, want 0", got)
+	}
+
+	// And having been reported changes nothing about the await itself.
+	if fut := takeFuture(id); fut != slot {
+		t.Error("the awaited slot is not the one that completed")
+	}
+}
+
+// The shape a real caller's drain loop has: many operations started, all of them collected
+// from one thread. Every id comes back exactly once, and the count returns to zero.
+func TestWaitAnyDrainsEveryOperation(t *testing.T) {
+	const started = 32
+	ids := map[int64]bool{}
+
+	for i := 0; i < started; i++ {
+		slot, id := newFuture()
+		ids[id] = true
+		go readyFuture(slot)
+	}
+
+	for len(ids) > 0 {
+		id := Ffi_WaitAny(2000)
+
+		if id == 0 {
+			t.Fatalf("WaitAny timed out with %d operations left uncollected", len(ids))
+		}
+		if !ids[id] {
+			t.Fatalf("WaitAny reported %d, which was not started here or is a repeat", id)
+		}
+
+		delete(ids, id)
+		takeFuture(id)
+	}
+
+	if count := Future_Count(); count != 0 {
+		t.Errorf("count %d after every operation was collected, want 0", count)
+	}
+}
+
+// An operation freed after it completed but before it was reported. The slot is gone, so
+// there is nothing to collect and nothing to report — handing the id out anyway would only
+// panic in the caller's await.
+func TestWaitAnySkipsAFreedOperation(t *testing.T) {
+	slot, id := newFuture()
+	readyFuture(slot)
+	Future_Free(id)
+
+	if got := Ffi_WaitAny(20); got != 0 {
+		t.Errorf("WaitAny returned %d for a freed operation, want 0", got)
 	}
 }
 `;

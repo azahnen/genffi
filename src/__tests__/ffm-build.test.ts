@@ -397,6 +397,32 @@ public final class Main {
     checks++;
     eq(pending.join(), "slow:c", "the deferred result still arrives");
 
+    //=== async: waiting costs no thread per operation in flight ===
+    // Sixteen 150ms operations started at once. What used to be sixteen threads parked in
+    // sixteen blocking _Awaits is one \`genffi-await\` blocked in Ffi_WaitAny, with only the
+    // brief collections going to \`genffi-collect\` — so the count is taken while all sixteen
+    // are still running, which is the one moment a per-operation thread would be visible.
+    var many = new java.util.ArrayList<java.util.concurrent.CompletableFuture<String>>();
+
+    for (int i = 0; i < 16; i++) {
+      many.add(Factory.slowEcho("many" + i));
+    }
+
+    long committed = threads("genffi-");
+    eq(threads("genffi-await"), 1L, "one drain thread serves every operation in flight");
+
+    // Well under sixteen, and not zero: a handful of collect threads are alive from the
+    // completions above, because a cached pool keeps an idle thread for a minute.
+    if (committed >= 8L) {
+      throw new AssertionError(
+          "16 operations in flight committed " + committed + " genffi threads");
+    }
+    checks++;
+
+    for (int i = 0; i < 16; i++) {
+      eq(many.get(i).join(), "slow:many" + i, "overlapping async result " + i);
+    }
+
     //=== async: an async factory hands back a usable handle ===
     try (Session slowly = Factory.openSlowly(bundle).join()) {
       eq(slowly.head(), head, "handle registered on the awaiting thread");
@@ -593,6 +619,13 @@ public final class Main {
     checks++;
   }
 
+  /** Live threads whose name starts with the given prefix. */
+  private static long threads(String prefix) {
+    return Thread.getAllStackTraces().keySet().stream()
+        .filter(t -> t.getName().startsWith(prefix))
+        .count();
+  }
+
   private static String show(Object value) {
     return value instanceof byte[] b ? Arrays.toString(b) : String.valueOf(value);
   }
@@ -728,7 +761,7 @@ it.skipIf(!go || !make || !jdk)(
     expect(
       Number(ran.output.match(/(\d+) checks passed/)?.[1]),
       "fewer checks ran than this suite is supposed to contain",
-    ).toBeGreaterThanOrEqual(66);
+    ).toBeGreaterThanOrEqual(84);
   },
   300_000,
 );

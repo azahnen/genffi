@@ -214,9 +214,10 @@ describe("async methods", () => {
 
     expect(start).toContain("try (Arena arena = Arena.ofConfined()) {");
     expect(start).toContain("Ffi.Store_Resolve_Start$MH.invokeExact");
-    // and the blocking half is what gets handed to the pool
+    // and the collecting half is registered against the id, to be run when the library
+    // reports the operation done — not submitted to a thread that would wait for it
     expect(start).toContain(
-      "java.util.concurrent.CompletableFuture.supplyAsync(() -> await$resolve(future$), Ffi.ASYNC)",
+      "Ffi.pending$(future$, () -> await$resolve(future$))",
     );
   });
 
@@ -243,11 +244,15 @@ describe("async methods", () => {
     );
   });
 
-  it("should use runAsync for an async void method", () => {
+  // `pending$` takes a Supplier whatever the shape, so the void collection is one returning
+  // null — which is also the only value a `CompletableFuture<Void>` can be completed with.
+  it("should collect an async void method through a null-returning supplier", () => {
     expect(file("Store")).toContain(
       "public java.util.concurrent.CompletableFuture<Void> flush() {",
     );
-    expect(file("Store")).toContain("runAsync(() -> await$flush(future$)");
+    expect(file("Store")).toContain(
+      "Ffi.pending$(future$, () -> { await$flush(future$); return null; })",
+    );
     expect(file("Store")).toContain(
       "private static void await$flush(long future$)",
     );
@@ -277,27 +282,50 @@ describe("async methods", () => {
     }
   });
 
-  // Daemon, so an operation nobody awaits cannot keep the JVM alive. Not virtual threads:
-  // a blocking downcall pins its carrier, so they would cost a thread anyway.
-  it("should declare the await pool once, as daemon threads", () => {
-    expect(file("Ffi")).toContain(
-      "static final java.util.concurrent.ExecutorService ASYNC =",
-    );
+  // Daemon both, so an operation nobody awaits cannot keep the JVM alive. Not virtual
+  // threads: a blocking downcall pins its carrier, so they would cost a real one anyway.
+  it("should wait on one drain thread and collect on a pool", () => {
+    expect(file("Ffi")).toContain("Ffi_WaitAny$MH.invokeExact(250)");
+    expect(file("Ffi")).toContain(`new Thread(Ffi::drain$, "genffi-await")`);
+    expect(file("Ffi")).toContain(`new Thread(r, "genffi-collect")`);
     expect(file("Ffi")).toContain("t.setDaemon(true);");
+    expect(file("Ffi")).toContain("AWAITS.setDaemon(true);");
     expect(file("Ffi")).not.toContain("newVirtualThreadPerTaskExecutor");
   });
 
-  it("should not declare the pool for a synchronous binding", () => {
-    expect(file("Ffi")).toContain("ASYNC");
-    expect(
+  // The collection is never run on the drain thread, and that is not a preference: it
+  // completes the caller's future, which runs every dependent the caller attached — one of
+  // which blocking would wedge the only thread that notices completions.
+  it("should hand every collection to the pool, never to the drain thread", () => {
+    const drain = file("Ffi").split("private static void drain$() {")[1];
+
+    expect(drain).toContain("ASYNC.execute((Runnable) entry);");
+    expect(drain).not.toContain("entry.run()");
+  });
+
+  // The library can finish a short operation before `_Start` has even returned its id, so
+  // the drain thread may report one before `pending$` has recorded anything to hand it to.
+  // The map is the rendezvous: whoever arrives second dispatches, and exactly one does.
+  it("should rendezvous a completion that beats its own registration", () => {
+    expect(file("Ffi")).toContain("if (PENDING.put(id, settle) == READY) {");
+    expect(file("Ffi")).toContain(
+      "Object entry = PENDING.putIfAbsent(id, READY);",
+    );
+  });
+
+  it("should not declare the future runtime for a synchronous binding", () => {
+    const sync =
       files.length > 0 &&
-        generateJavaApi(
-          "sync",
-          generateApi("examples/fold-model.ts"),
-          pkg,
-          "demo",
-        ).files.find((f) => f.path.endsWith("/Ffi.java"))?.content,
-    ).not.toContain("ExecutorService ASYNC");
+      generateJavaApi(
+        "sync",
+        generateApi("examples/fold-model.ts"),
+        pkg,
+        "demo",
+      ).files.find((f) => f.path.endsWith("/Ffi.java"))?.content;
+
+    expect(file("Ffi")).toContain("ASYNC");
+    expect(sync).not.toContain("ExecutorService ASYNC");
+    expect(sync).not.toContain("Ffi_WaitAny");
   });
 });
 

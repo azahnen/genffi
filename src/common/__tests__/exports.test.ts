@@ -132,6 +132,7 @@ describe("exportsOf", () => {
       "Future_Poll",
       "Future_Free",
       "Future_Count",
+      "Ffi_WaitAny",
       // The callback registry's own surface, for the same reason: generic, emitted once,
       // and not derived from any one method. The per-method `_Args` accessors *are*
       // described, and are the half this test holds to account.

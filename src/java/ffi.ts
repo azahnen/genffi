@@ -47,7 +47,7 @@ import java.lang.invoke.MethodHandle;`;
  * `OfInt` and this throws `ClassCastException` during class initialization — a loud
  * failure for a configuration genffi does not support, which is the right one.
  */
-const preamble = (lib: string, async: boolean): string => `  private Ffi() {}
+const preamble = (lib: string): string => `  private Ffi() {}
 
   private static final String LIB = "${lib}";
 
@@ -62,7 +62,7 @@ const preamble = (lib: string, async: boolean): string => `  private Ffi() {}
   static final ValueLayout.OfDouble C_DOUBLE = (ValueLayout.OfDouble) CANONICAL.get("double");
   static final ValueLayout.OfByte C_CHAR = (ValueLayout.OfByte) CANONICAL.get("char");
   static final AddressLayout C_POINTER = (AddressLayout) CANONICAL.get("void*");
-  static final ValueLayout.OfLong C_SIZE_T = (ValueLayout.OfLong) CANONICAL.get("size_t");${async ? asyncExecutor : ""}
+  static final ValueLayout.OfLong C_SIZE_T = (ValueLayout.OfLong) CANONICAL.get("size_t");
 
   /**
    * Set {@code -Dgenffi.library.${lib}=/path/to/lib${lib}.so} to load one explicit file;
@@ -479,30 +479,155 @@ const elementTypes = (
 };
 
 /**
- * The pool an async method's `_Await` blocks in. Emitted only when the api has an async
- * method, so a synchronous binding starts no threads it will never use.
+ * The consumer side of the future registry: one daemon thread blocked in `Ffi_WaitAny` for
+ * the whole process, and a small pool that collects each operation the moment that thread
+ * reports it done. Emitted only when the api has an async method, so a synchronous binding
+ * starts no threads it will never use.
  *
- * Deliberately *not* virtual threads. A blocking downcall pins its carrier for the whole
- * call, so a virtual thread buys nothing here and only obscures how many real threads are
- * committed. Which is one per in-flight call: cached, so idle ones retire, and daemon, so
- * they never hold the JVM open.
+ * The point of the shape is what it *replaces*. An `_Await` is a blocking downcall, so
+ * waiting in one costs a real OS thread for as long as the operation takes — one per
+ * operation in flight, and virtual threads do not help, because a downcall pins its carrier.
+ * `Ffi_WaitAny` moves the waiting to one thread and leaves the `_Await` with nothing to wait
+ * for, so a thread is only ever committed to a result that has already arrived.
  *
- * A caller with many concurrent operations should be aware of that cost; the alternative
- * is `Future_Poll` on their own scheduler.
+ * Two threads rather than one, and not the `genffi-upcall` loop that drains callbacks. They
+ * look like the same job, but a listener runs **inline** on the upcall thread and a listener
+ * is consumer code: one that awaits a future would then be blocking the very thread that has
+ * to notice the completion. That is a deadlock rather than the documented back-pressure, so
+ * the two drains stay independent — see `docs/callbacks.md` §6.
  */
-const asyncExecutor = `
+const futuresRuntime = `
+  //=== FUTURES ===
+
+  private static final MethodHandle Ffi_WaitAny$MH =
+      downcall("Ffi_WaitAny", FunctionDescriptor.of(C_LONG_LONG, C_INT));
+
   /**
-   * Runs the blocking half of every async call. One thread per operation in flight.
+   * Runs the collection of a completed operation, and nothing else. One task per operation
+   * that <b>finishes</b>, each of them brief: the {@code _Await} it makes returns without
+   * waiting, because {@link #drain$} only hands over ids the library has already reported.
+   *
+   * <p>Not the drain thread itself, and that is the whole reason this pool is still here.
+   * Completing a {@code CompletableFuture} runs every dependent the caller attached, on the
+   * completing thread — so a continuation that blocks, {@code thenApply(v -> other.join())}
+   * being the obvious one, would wedge the one thread that notices completions and deadlock
+   * outright.
    *
    * <p>Daemon threads: an unawaited operation must never keep the JVM alive.
    */
-  static final java.util.concurrent.ExecutorService ASYNC =
+  private static final java.util.concurrent.ExecutorService ASYNC =
       java.util.concurrent.Executors.newCachedThreadPool(
           r -> {
-            Thread t = new Thread(r, "genffi-await");
+            Thread t = new Thread(r, "genffi-collect");
             t.setDaemon(true);
             return t;
           });
+
+  /**
+   * Stands in for an id the drain thread reported before {@link #pending$} had recorded
+   * anything to hand it to — the library can finish an operation before {@code _Start} has
+   * even returned its id, and a short one usually does.
+   *
+   * <p>{@link #PENDING} is the rendezvous between the two: whichever arrives second finds the
+   * other's entry and dispatches. Every access is one atomic map operation, so exactly one of
+   * them does.
+   */
+  private static final Object READY = new Object();
+
+  /**
+   * Started operations, by the id the library allocated: either the collection waiting to be
+   * run, or {@link #READY}. An entry covers one operation and is removed by whoever
+   * dispatches it.
+   */
+  private static final java.util.concurrent.ConcurrentHashMap<Long, Object> PENDING =
+      new java.util.concurrent.ConcurrentHashMap<>();
+
+  private static Thread AWAITS;
+
+  /**
+   * Records how a started operation is collected and returns the future it will fill.
+   *
+   * <p>Called by every async method after its {@code _Start}, with the id that call returned.
+   * The collection is not run here — it is run when the library says the result is there.
+   */
+  static <T> java.util.concurrent.CompletableFuture<T> pending$(
+      long id, java.util.function.Supplier<T> collect) {
+    java.util.concurrent.CompletableFuture<T> future =
+        new java.util.concurrent.CompletableFuture<>();
+
+    Runnable settle =
+        () -> {
+          try {
+            future.complete(collect.get());
+          } catch (Throwable t) {
+            // A @throws method arrives here, and this is what makes join() throw a
+            // CompletionException whose cause is the FfiException.
+            future.completeExceptionally(t);
+          }
+        };
+
+    startAwaits$();
+
+    // READY: the operation completed, and was reported, before we got here. Ours is then the
+    // second arrival, so ours is the dispatch.
+    if (PENDING.put(id, settle) == READY) {
+      PENDING.remove(id, settle);
+      ASYNC.execute(settle);
+    }
+
+    return future;
+  }
+
+  /**
+   * Starts the drain thread on the first async call, so a consumer that only makes
+   * synchronous calls starts no thread at all — the same way one that registers no listener
+   * starts no upcall thread.
+   */
+  private static synchronized void startAwaits$() {
+    if (AWAITS == null) {
+      AWAITS = new Thread(Ffi::drain$, "genffi-await");
+      AWAITS.setDaemon(true);
+      AWAITS.start();
+    }
+  }
+
+  /**
+   * Blocks in {@code Ffi_WaitAny} until some operation completes, then hands its collection to
+   * {@link #ASYNC}. One thread, whatever the number in flight.
+   *
+   * <p>The 250ms timeout is not a polling interval — the wait on the Go side is a channel
+   * receive, so a completion is picked up as soon as it happens. It exists only so this loop
+   * comes back around periodically instead of parking in native code forever.
+   */
+  private static void drain$() {
+    while (true) {
+      long id;
+
+      try {
+        id = (long) Ffi_WaitAny$MH.invokeExact(250);
+      } catch (Throwable t) {
+        // The registry itself failed, which nothing here can recover from. Ending the thread
+        // beats spinning on it: every operation still in flight stays unfinished, which is at
+        // least visible in a stack dump, unlike a thread burning a core.
+        System.err.println("genffi: await drain stopped");
+        t.printStackTrace();
+        return;
+      }
+
+      if (id == 0) {
+        continue;
+      }
+
+      Object entry = PENDING.putIfAbsent(id, READY);
+
+      // Absent: reported before pending$ recorded its collection, so READY is left behind for
+      // it to find. Present: the collection is ours to run.
+      if (entry != null) {
+        PENDING.remove(id, entry);
+        ASYNC.execute((Runnable) entry);
+      }
+    }
+  }
 `;
 
 /**
@@ -855,8 +980,8 @@ ${IMPORTS}${models ? `\nimport ${jacksonPkg}.databind.ObjectMapper;` : ""}
 // Suppressed here and nowhere else, so the warning still means something everywhere else.
 @SuppressWarnings("restricted")
 final class Ffi {
-${preamble(lib, async)}
-${helpers}${models ? json : ""}${callbacks ? callbacksRuntime(exports, lang) : ""}
+${preamble(lib)}
+${helpers}${models ? json : ""}${async ? futuresRuntime : ""}${callbacks ? callbacksRuntime(exports, lang) : ""}
   //=== FIXED FREE FUNCTIONS ===
 
   private static final MethodHandle FreeString$MH =

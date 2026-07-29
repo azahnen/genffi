@@ -171,7 +171,8 @@ with a fold _producer_ (ASY003) or with a closer (ASY004).
 
 **Shown by:** `Store.prefetch` in [`examples/model.ts`](../examples/model.ts).
 **Depends on:** [api-contract §7](api-contract.md#7-async-methods), and see
-[known limitations](known-limitations.md#async) for cancellation and thread cost.
+[known limitations](known-limitations.md#async) for cancellation and where your
+continuations run.
 
 ---
 
@@ -219,6 +220,6 @@ caveats.
 | have an accessor that is cheap to re-derive from its parent    | `@fold` — pay nothing to acquire, re-navigate every call.                                                                              |
 | are unsure between the two                                     | `@handle`. A fold that turns out to be expensive is a silent performance problem; a handle that turns out to be cheap costs one index. |
 | are tempted by `extends`                                       | check whether the parent produces a fold first.                                                                                        |
-| have an operation slow enough that a blocked caller is a cost  | `Promise<T>` — one thread per call in flight, so a handful, not hundreds.                                                              |
+| have an operation slow enough that a blocked caller is a cost  | `Promise<T>` — one drain thread serves them all, so hundreds in flight is fine.                                                        |
 | need no FFI at all, only the types                             | **A6**. Drop every API target and genffi is a DTO generator.                                                                           |
 | need the core to tell you something rather than answer you     | **A8**. A `@listener` — but note it cannot answer _back_, so keep the reply on an ordinary method.                                     |
