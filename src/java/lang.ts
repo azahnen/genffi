@@ -42,7 +42,9 @@ export type JavaLang = {
   isEnum: (t: Type) => boolean;
   isHandle: (t: Type) => boolean;
   isModel: (t: Type) => boolean;
-  /** A `@listener`, which crosses as its registration id — see `docs/callbacks.md`. */
+  /**
+   * A `@listener`, which crosses as its registration id — see `docs/guide/callbacks.md`.
+   */
   isCallback: (t: Type) => boolean;
 };
 

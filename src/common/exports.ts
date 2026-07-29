@@ -97,9 +97,9 @@ export type CExport = {
   params: ExportParam[];
   returns: ExportReturn;
   /**
-   * Set when this export is a [closer](../../docs/api-contract.md#the-closer): its single
-   * declared parameter has been replaced by the handle index, and calling it releases the
-   * named `@handle` type's slot.
+   * Set when this export is a [closer](../../docs/guide/api-contract.md#the-closer): its
+   * single declared parameter has been replaced by the handle index, and calling it
+   * releases the named `@handle` type's slot.
    */
   closes?: string;
   /** Set on both halves of an async method's pair, absent on a synchronous export. */

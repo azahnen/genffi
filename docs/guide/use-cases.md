@@ -5,7 +5,7 @@ that compose freely on top of either.
 
 All five examples are runnable, and each owns one story: no example demonstrates a
 pattern or an axis that another one already covers. This page maps the catalogue onto
-them; [`examples/README.md`](../examples/README.md) is the index from the other
+them; [`examples/README.md`](../../examples/README.md) is the index from the other
 direction, with the driver and output directory for each.
 
 ```bash
@@ -46,7 +46,7 @@ and `Marshal<Base>` encodes on the way out, so the Go signature is
 At the C boundary it still is — `char*` plus a `size_t` — which is what makes the ABI
 stable: adding a command changes `GenModel` and nothing else.
 
-**Drives:** every target. **Shown by:** [`examples/command-model.ts`](../examples/command-model.ts).
+**Drives:** every target. **Shown by:** [`examples/command-model.ts`](../../examples/command-model.ts).
 **Choose it when** you want a minimal, stable ABI and would rather version the protocol
 as JSON than the boundary as C signatures. **Depends on:**
 [api-contract § Model types](api-contract.md#model-types) and
@@ -58,7 +58,7 @@ Model the surface as `GenApi` interfaces and let every method become its own C e
 with structs and enums marshaled across the boundary.
 
 **Drives:** Go api / cgo / impl, plus whatever model you also declare.
-**Shown by:** [`examples/model.ts`](../examples/model.ts).
+**Shown by:** [`examples/model.ts`](../../examples/model.ts).
 **Choose it when** you want the boundary itself typed and granular, and you control both
 sides so an ABI change is a rebuild rather than a deployment.
 
@@ -82,8 +82,8 @@ export interface Stores {
 export interface Store { … }
 ```
 
-**Shown by:** [`examples/fold-model.ts`](../examples/fold-model.ts) →
-[`Stores_Open` / `Stores_Close`](../examples/gen-fold/example/internal/clib/main/clib.go).
+**Shown by:** [`examples/fold-model.ts`](../../examples/fold-model.ts) →
+[`Stores_Open` / `Stores_Close`](../../examples/gen-fold/example/internal/clib/main/clib.go).
 **Depends on:** [api-contract §4](api-contract.md#handle).
 
 ### A2 — Fold chain, one level
@@ -91,10 +91,9 @@ export interface Store { … }
 A cheap accessor with no handle of its own. Its methods are exported directly, each
 replaying the navigation from the root handle.
 
-**Shown by:** `Store → BlobReader` in [`examples/fold-model.ts`](../examples/fold-model.ts) →
-[`BlobReader_Path`](../examples/gen-fold/example/internal/clib/main/clib.go). That example
-owns folds outright: `model.ts` declares none, so the two do not show the same construct
-under the same name with different members.
+**Shown by:** `Store → BlobReader` in [`examples/fold-model.ts`](../../examples/fold-model.ts) →
+[`BlobReader_Path`](../../examples/gen-fold/example/internal/clib/main/clib.go), which is the
+one example that declares folds at all.
 **Depends on:** [api-contract §4](api-contract.md#fold).
 
 ### A3 — Fold chain, multiple levels
@@ -108,7 +107,7 @@ func ReadOnlyBlob_Exists(handle int64, basePath *C.char, path *C.char) C.short {
 ```
 
 **Shown by:** `Store → BlobReader → ReadOnlyBlob` in
-[`examples/fold-model.ts`](../examples/fold-model.ts).
+[`examples/fold-model.ts`](../../examples/fold-model.ts).
 **Depends on:** [api-contract §5 R2](api-contract.md#r2--parameter-names-must-be-unique-along-a-chain-fold004) —
 the parameter names must differ down the chain.
 
@@ -119,7 +118,7 @@ inherited member under its own name, so one implementation yields two sets of C
 exports.
 
 **Shown by:** `WritableBlob extends ReadOnlyBlob` in
-[`examples/fold-model.ts`](../examples/fold-model.ts).
+[`examples/fold-model.ts`](../../examples/fold-model.ts).
 **Depends on:** [api-contract §5 R3/R4](api-contract.md#r4--extends-flattens-and-interacts-with-r3).
 **Watch out:** inheriting from a fold _producer_ gives that fold a second producer,
 which is an error. `fold-model.ts` shows both the safe and the unsafe form, and says
@@ -130,9 +129,9 @@ which is which.
 `GenApi` with **no `GenModel`** — the Go targets and nothing else. There is no data
 model to generate, so `schema`, `java`, `ts` and `go.model` are simply not configured.
 
-**Shown by:** [`examples/fold-model.ts`](../examples/fold-model.ts) +
-[`scripts/example-fold.ts`](../scripts/example-fold.ts). This is what the real
-downstream consumer ships.
+**Shown by:** [`examples/fold-model.ts`](../../examples/fold-model.ts), which carries its own
+config — `npm run example:fold` is `genffi examples/fold-model.ts` and nothing else. This is
+what the real downstream consumer ships.
 
 ### A6 — Model only
 
@@ -148,11 +147,10 @@ be worth having.
 There is nothing to configure away except the API targets: no `go.api` / `cgo` / `impl`,
 and no `java.api`.
 
-**Shown by:** [`examples/data-model.ts`](../examples/data-model.ts) +
-[`scripts/example-data.ts`](../scripts/example-data.ts), which is also the only driver
-that uses `classSuffixes`, `hooks` and `additionalClasses` — the three
+**Shown by:** [`examples/data-model.ts`](../../examples/data-model.ts) with
+[`examples/data.config.ts`](../../examples/data.config.ts), which is also the only config that
+uses `classSuffixes`, `hooks` and `additionalClasses` — the three
 [`java`](configuration.md#java) knobs that shape how the model is named and extended.
-**Also pinned by:** `src/json-schema/__tests__/model-only.fixtures.ts`.
 
 ### A7 — Async
 
@@ -169,7 +167,7 @@ prefetch: (path: string) => Promise<Uint8Array>;
 Composes with `@optional`, `@throws`, handles and folds alike. It does **not** compose
 with a fold _producer_ (ASY003) or with a closer (ASY004).
 
-**Shown by:** `Store.prefetch` in [`examples/model.ts`](../examples/model.ts).
+**Shown by:** `Store.prefetch` in [`examples/model.ts`](../../examples/model.ts).
 **Depends on:** [api-contract §7](api-contract.md#7-async-methods), and see
 [known limitations](known-limitations.md#async) for cancellation and where your
 continuations run.
@@ -206,7 +204,7 @@ failed round trip (CB001), an answer that is a `@handle` or a `@fold` (CB006), a
 (CB002), or any position but an inbound parameter (CB003).
 
 **Shown by:** `SyncEvents` in
-[`examples/callback-model.ts`](../examples/callback-model.ts), whose `mayReplace` is the
+[`examples/callback-model.ts`](../../examples/callback-model.ts), whose `mayReplace` is the
 two-way one.
 **Depends on:** [callbacks](callbacks.md), and see
 [known limitations](known-limitations.md#callbacks) for the back-pressure caveat.
@@ -225,4 +223,4 @@ two-way one.
 | are tempted by `extends`                                       | check whether the parent produces a fold first.                                                                                        |
 | have an operation slow enough that a blocked caller is a cost  | `Promise<T>` — one drain thread serves them all, so hundreds in flight is fine.                                                        |
 | need no FFI at all, only the types                             | **A6**. Drop every API target and genffi is a DTO generator.                                                                           |
-| need the core to tell you something rather than answer you     | **A8**. A `@listener` — but note it cannot answer _back_, so keep the reply on an ordinary method.                                     |
+| need the core to tell you something rather than answer you     | **A8**. A `@listener` — fire-and-forget, or `@throws` when the core has to wait for your answer.                                       |

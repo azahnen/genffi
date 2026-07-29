@@ -2,10 +2,10 @@
  * genffi example — a `GenModel` with **no `GenApi` at all**: genffi as a plain DTO
  * generator, with no FFI boundary anywhere in the output.
  *
- * This is use case A6 in [docs/use-cases.md](../docs/use-cases.md), and the mirror image
- * of [`fold-model.ts`](./fold-model.ts), which is API-only. One JSON Schema, one set of
- * Java records, one Go package of structs, one Ajv validator module — and nothing to
- * link, load or `dlopen`.
+ * This is use case A6 in [docs/guide/use-cases.md](../docs/guide/use-cases.md), and the
+ * mirror image of [`fold-model.ts`](./fold-model.ts), which is API-only. One JSON Schema,
+ * one set of Java records, one Go package of structs, one Ajv validator module — and
+ * nothing to link, load or `dlopen`.
  *
  * It is also where the three `java` knobs that shape the *naming* of the model are shown,
  * because a DTO generator is where they matter:
@@ -14,7 +14,7 @@
  *   - `hooks`         — a callback per namespace and per class, as they are emitted
  *   - `additionalClasses` — extra files appended to the same output
  *
- * See [`scripts/example-data.ts`](../scripts/example-data.ts) for all three.
+ * See [`data.config.ts`](./data.config.ts) for all three.
  *
  * Run `npm run example:data` to generate into ./examples/gen-data.
  */

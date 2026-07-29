@@ -14,7 +14,7 @@
  *
  * Run `npm run example:callback` to generate into ./examples/gen-callback.
  *
- * The rules every line of this depends on are normative in docs/callbacks.md.
+ * The rules every line of this depends on are normative in docs/guide/callbacks.md.
  */
 export namespace GenApi {
   export type int = number & { readonly __int: unique symbol };
@@ -38,7 +38,7 @@ export namespace GenApi {
    *
    * The tag is `@listener` and not `@callback`: TypeScript parses the latter as a JSDoc type
    * declaration and drops it, so an interface wearing it would read back as untagged
-   * (API005). See docs/callbacks.md §1.
+   * (API005). See docs/guide/callbacks.md §1.
    *
    * A method returning `void` is **fire-and-forget**: the library posts and carries on, so
    * nothing you do in it can be observed and taking a long time is back-pressure rather than a
@@ -77,7 +77,7 @@ export namespace GenApi {
      *
      * You may call back into the library from here — the binding runs two-way callbacks on a
      * pool of their own so that the thread delivering answers is never the thread waiting for
-     * one. See docs/callbacks.md §2 and §6.
+     * one. See docs/guide/callbacks.md §2 and §6.
      * @throws
      */
     mayReplace: (file: string) => boolean;

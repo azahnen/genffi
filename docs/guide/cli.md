@@ -92,29 +92,21 @@ export default {
 genffi defs.ts
 ```
 
-[`examples/fold-model.ts`](../examples/fold-model.ts) is the worked version.
+[`examples/fold-model.ts`](../../examples/fold-model.ts) is the worked version.
 
 Adding an `export` turns the file from a global script into a module, which changes
 nothing about what genffi extracts from it — the namespace is matched on its
 fully-qualified name either way. The committed
-[`examples/gen-fold/`](../examples/gen-fold) output is the regression test for exactly
+[`examples/gen-fold/`](../../examples/gen-fold) output is the regression test for exactly
 that.
 
 ## Why TypeScript and not JSON
 
-`java.hooks` and `java.additionalClasses` are **functions**. A JSON or YAML config could
-express a subset of what genffi supports and would quietly be a second-class citizen;
-[`examples/data.config.ts`](../examples/data.config.ts) is built entirely on the part it
-could not hold.
-
-genffi transpiles the config with the `typescript` it already depends on, through an
-in-process [module hook](https://nodejs.org/api/module.html#moduleregisterhooksoptions).
-This is not a workaround for an old Node: type stripping is strip-only and rejects
-`namespace` and `enum` outright, both of which every definitions file is made of. Node
-22–25 could have transformed them behind `--experimental-transform-types`, but Node 26
-removed that flag, so the ceiling is permanent. The hook runs synchronously and
-in-process, so a relative import inside your config resolves against the config's own
-directory, the way it reads.
+`java.hooks` and `java.additionalClasses` are **functions**, and no data format can hold one —
+[`examples/data.config.ts`](../../examples/data.config.ts) is built entirely on the part JSON
+could not express. genffi transpiles the config with the `typescript` it already depends on, in
+process, so a relative import inside your config resolves against the config's own directory,
+the way it reads. ([Why not Node's own type stripping.](../design/decisions.md#the-config-is-typescript))
 
 ## Using `generate()` instead
 

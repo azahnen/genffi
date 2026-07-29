@@ -1,8 +1,8 @@
 # Configuration
 
 The full reference for the configuration object — the same object whether you write it
-in a config file for the [CLI](cli.md) or pass it to `generate()` yourself. The
-[README's table](../README.md#config-reference) is the short version.
+in a config file for the [CLI](cli.md) or pass it to `generate()` yourself.
+[Getting started § 2](getting-started.md#2-configure-the-targets) is the short version.
 
 ```ts
 import type { Config } from "genffi";
@@ -154,9 +154,7 @@ error that says nothing about the rename.
 | -------------- | ------------------------- | -------------------------------------------------------- |
 | `filePrefixes` | `Record<string, string>?` | Namespace → filename prefix, e.g. `{ Command: "cmd-" }`. |
 
-It sits on `model` because the model emitter is the only thing that reads it. At the
-outer level it was a _required_ field that three of the four sub-targets ignored, so
-every config carried a `filePrefixes: {}` that did nothing.
+It sits on `model` because the model emitter is the only thing that reads it.
 
 ### `impl.scaffold` — the skeletons, written once
 
@@ -166,9 +164,9 @@ every config carried a `filePrefixes: {}` that did nothing.
 | ---------- | ---------- | -------------------------------------------------------------------------- |
 | `scaffold` | `boolean?` | Write `impl.go` once instead of rewriting `gen.go` every run. Default off. |
 
-Unset — the default, and what genffi has always done — the target writes `<impl.pkg>/gen.go`
-on every run: every method `panic`s, and the file is the **inventory** of what `GenApi`
-declares and nobody has implemented. You implement in a file of your own and read this one.
+Unset — the default — the target writes `<impl.pkg>/gen.go` on every run: every method
+`panic`s, and the file is the **inventory** of what `GenApi` declares and nobody has
+implemented. You implement in a package of your own and read this one.
 
 `scaffold: true` inverts that. The skeletons go to `<impl.pkg>/impl.go`, [written
 once](#writing) and yours from then on — fill the methods in where they are. The rewrite
@@ -292,8 +290,8 @@ gen/go/example/internal/clib/main/clib.go
 gen/go/example/impl/gen.go
 ```
 
-> `Enforced by:` `src/go/shared.ts` (`generateFile`, `getName`), `src/index.ts` ·
-> [`examples/gen-fold/`](../examples/gen-fold)
+[`examples/gen-fold/`](../../examples/gen-fold) is the committed worked example of exactly
+this layout.
 
 ---
 
@@ -323,11 +321,9 @@ its own:
 | `{ api: { pkg: "com.example.api" } }`   | the `GenApi` binding alone                 |
 | `{}`                                    | nothing — reported **(CFG006)**            |
 
-`pkg` used to be required, which made **`GenModel` required too**: a definitions file
-declaring only a `GenApi` reported `MDL001` and got an `Identifiers.java` holding no
-consts and no enums. Since the api half has its own extraction pass, a model-free build
-is a real configuration — leave `pkg` out and name the binding's package explicitly,
-because `<java.pkg>.api` has nothing to derive it from **(CFG012)**.
+A **model-free build is a real configuration**, because the api half has its own extraction
+pass: leave `pkg` out and name the binding's package explicitly, since `<java.pkg>.api` then
+has nothing to derive it from **(CFG012)**.
 
 ### `java.jacksonPkg` — for a shaded Jackson
 
@@ -379,10 +375,6 @@ Every namespace whose `@interface` base carries a `@discriminator` gets a
 `validate<Ns>(data)` dispatcher; a namespace of plain data types gets per-type validators
 and no dispatcher, which is the ordinary case and is not reported. See
 [the model contract](model-contract.md#4-dispatchers).
-
-> `commandNs` / `commandBase` stood here and are gone. They named the _one_ namespace and
-> base that got a dispatcher, so a model calling its envelope anything else silently got
-> none — a setting for a question that turned out to have an answer in the annotations.
 
 **`ts` requires `schema` (CFG009).** The emitted validators read the schema at runtime,
 so the schema target has to write it. The import specifier is computed from the two

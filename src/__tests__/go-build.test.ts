@@ -806,7 +806,8 @@ func collectQuota(timeoutMs int) (int64, int64, bool) {
 //
 // The answer travels *inwards*, so everything passed here is the caller's own memory for the
 // duration of the call — allocated and freed on this side, exactly as a downcall argument is,
-// which is the whole of what docs/memory-ownership.md already says about that direction.
+// which is the whole of what docs/guide/memory-ownership.md already says about that
+// direction.
 func answerQuota(inv int64, value int32, failed string) {
 	var cerr *C.char
 

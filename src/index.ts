@@ -262,7 +262,7 @@ export type Cfg = {
    * Off by default, and off means exactly what genffi has always done: the input is
    * still checked and the diagnostics are still returned, but nothing is thrown and
    * nothing is printed. That way a new rule can never break an existing build — you
-   * opt in when you are ready to act on what it finds. See docs/validation.md.
+   * opt in when you are ready to act on what it finds. See docs/guide/validation.md.
    */
   strict?: boolean;
 };

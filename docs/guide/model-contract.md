@@ -7,8 +7,8 @@ A `GenModel` type may also be named as a parameter or return type of a `GenApi` 
 which case it crosses the FFI boundary as JSON — see
 [api-contract § Model types](api-contract.md#model-types).
 
-For the narrative introduction see
-[README § Defining a data model](../README.md#defining-a-data-model-genmodel).
+This document is the exact rule set. [Use case A6](use-cases.md#a6--model-only) is the
+model-only shape, where genffi is a plain DTO generator with no boundary at all.
 
 ---
 
@@ -42,10 +42,6 @@ The failure is quiet rather than loud. The depth-2 type **does** appear in
 generators only walk namespaces, so neither emits anything for it. You get a schema
 entry, no record, and no struct.
 
-> `Enforced by:` `src/json-schema/index.ts` (the `split(".").length >= 3` filter),
-> `src/java/index.ts`, `src/go/model.ts` (both gate on `dataNs`) ·
-> `src/json-schema/__tests__/depth.fixtures.ts`
-
 ### Reserved namespace names
 
 `Consts` and `Enums` are **reserved**. They are collected like any other namespace and
@@ -56,9 +52,6 @@ ordinary data types.
 
 One asymmetry to know about: the **TypeScript validators do not exclude them**, so a
 `GenModel.Enums.LogLevel` still produces a `validateEnumsLogLevel` export.
-
-> `Enforced by:` `src/common/schema.ts` (`constsNs`, `enumsNs`), `src/index.ts`
-> (the `dataNs` filter) · `src/json-schema/__tests__/reserved.fixtures.ts`
 
 ---
 
@@ -97,10 +90,6 @@ Java `List.of(…)`.
 while the very same `bigint` in `GenApi` correctly becomes `int64`. genffi rewrites it
 to `{"type": "integer", "format": "int64"}` so the keyword means the same thing in both
 pipelines.
-
-> `Enforced by:` `src/json-schema/index.ts` (`validationKeywordsBoolean`,
-> `normalizeBooleanKeywords`, `normalizeBigints`), `src/common/schema.ts`
-> (`scalarValue`) · `src/json-schema/__tests__/schema.test.ts`
 
 ---
 
@@ -155,13 +144,6 @@ That is an ordinary shape rather than a mistake, and nothing reports it — its 
 still get their per-type validators, and `Marshal<T>` / `Unmarshal<T>` for each concrete
 type.
 
-> **Retired:** `ts.commandNs` / `ts.commandBase`, and **MDL004** / **MDL005** with them.
-> The dispatcher used to be generated for one namespace picked _by name_ — `Command`
-> holding `Base` — so a model that called its envelope anything else silently got none,
-> and the two diagnostics existed to say so. Both names became configuration and are now
-> gone entirely: the annotations are what a dispatcher needs, and the names are yours. The
-> numbers are not reused.
-
 ### The Go marshalers
 
 `Marshal<T>` / `Unmarshal<T>` are emitted into `<go.model.pkg>/json.go` for **every** model
@@ -189,11 +171,5 @@ and [API013](api-contract.md#what-is-not-allowed) refuses it in a `GenApi` signa
 ### The TypeScript validators
 
 The emitted `validate.ts` runs as generated — it imports nothing but `ajv` and the
-`schema.json` path `generate()` computed for it, and `src/js/__tests__/run.test.ts`
-executes it on every build. `ajv` is the consumer's to install; see
-[known-limitations](known-limitations.md).
-
-> `Enforced by:` `src/js/index.ts` (`discriminatedBase`), `src/go/model.ts`
-> (`generateJson`, `unionJson`), `src/java/data.ts` ·
-> `src/js/__tests__/index.test.ts`, `src/go/__tests__/model.test.ts`,
-> `src/common/__tests__/validate.test.ts`
+`schema.json` path `generate()` computed for it, and genffi's own tests execute it on every
+build. `ajv` is the consumer's to install; see [known-limitations](known-limitations.md).

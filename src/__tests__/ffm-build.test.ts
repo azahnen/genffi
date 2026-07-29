@@ -31,8 +31,8 @@ import { generateJavaApi, JAVA_RELEASE } from "../java/api.ts";
  * So: generate both sides, build the CGo wrapper into a real shared library *through the
  * emitted Makefile*, compile the Java against it, and run it.
  *
- * `docs/known-limitations.md` used to say nothing here loaded the built library and called
- * an export. This is what changed that.
+ * `docs/guide/known-limitations.md` is where the consumer-facing version of that gap
+ * lives; this suite is what closes it.
  */
 const MODULE = "github.com/example/ffm";
 const PKG = "example";

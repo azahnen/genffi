@@ -26,21 +26,17 @@ The converse also holds: **everything you pass in stays yours.** The library cop
 what it needs during the call and retains nothing, so you may free your arguments as
 soon as the call returns.
 
-Both halves of the rule survive [callbacks](callbacks.md) unchanged too, and that is not a
-coincidence — it is what picked the design. A callback argument crosses under the mapping
-its own type already has, allocated by the same converter a **return value** of that type
-would use, so a `string` argument is a `C.CString` you free with `FreeString` and a struct
-argument is one you free with its `Free<Struct>`. The only difference is where it arrives:
-through the `<Iface>_<Method>_Args` accessor rather than as a return. Everything in the
-table below applies verbatim. (For Java, the generated drain thread does all of it.)
+Both halves survive [callbacks](callbacks.md) unchanged. A callback argument crosses under the
+mapping its own type already has, allocated by the same converter a **return value** of that
+type would use — so a `string` argument is a `C.CString` you free with `FreeString`, and a
+struct argument is one you free with its `Free<Struct>`. The only difference is where it
+arrives: through the `<Iface>_<Method>_Args` accessor rather than as a return. Everything in
+the table below applies verbatim. (For Java, the generated drain thread does all of it.)
 
-Both halves of the rule survive [async](api-contract.md#7-async-methods) unchanged, which
-is the reason async needed no new memory rules. An async method's `_Start` marshals every
-argument _before_ handing the work to a goroutine — the conversions are arguments to the
-`go` statement, which Go evaluates in the calling goroutine — so "copies what it needs
-during the call" is still literally true of `_Start`, and you may still free your arguments
-the moment it returns. And the value comes out of `_Await`, which owns it exactly as a
-synchronous return does.
+Both halves survive [async](api-contract.md#7-async-methods) unchanged too. `_Start` marshals
+every argument before handing the work to a goroutine, so "copies what it needs during the
+call" is still literally true of it and you may free your arguments the moment it returns. The
+value comes out of `_Await`, which owns it exactly as a synchronous return does.
 
 ---
 
@@ -74,9 +70,9 @@ func FreeStoreCfg(fromC *C.StoreCfg) {
 }
 ```
 
-> `Enforced by:` `src/go/cgo.ts` (`freeUtil`, `structFreer`, `freeValue`) ·
-> `src/java/api.ts` (`releaseReturn`), `src/__tests__/ffm-build.test.ts` ·
-> [`examples/gen-fold/…/clib.go`](../examples/gen-fold/example/internal/clib/main/clib.go)
+Every freer genffi generates is in the committed
+[`examples/gen-fold/…/clib.go`](../../examples/gen-fold/example/internal/clib/main/clib.go),
+if you would rather read the real thing.
 
 ### A returned array
 
@@ -155,8 +151,7 @@ calling `clib.NewInit()`, the one function
 which is enough for elements that are fixed-width or NUL-terminated. `Uint8Array`
 elements are neither — each needs its own extent, and the C shape has nowhere to put it.
 Reported as **API011** rather than emitted. Arrays of every other type, basic and custom
-alike, are marshaled element by element and are exercised by
-`src/__tests__/go-build.test.ts`.
+alike, are marshaled element by element, and are compiled and run by the test suite.
 
 See [known-limitations](known-limitations.md).
 

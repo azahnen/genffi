@@ -26,12 +26,6 @@ inline `(v: T) => void` parameter for the library to call — declare it as a
 [`@listener`](callbacks.md) interface and take that instead; the boundary cannot carry a
 function, but it can carry a registration.
 
-**Was worse.** Until 2026-07-26 the signature was read by a regex over the printed type,
-which _corrupted_ two of these shapes rather than refusing them: a function-typed parameter
-had its own return type read as the method's, and a union return was truncated to its first
-member with the optionality silently lost. Without `strict` that reached the emitters and
-failed there, as `Unknown type: (value` with no file or line — or did not fail at all.
-
 _internal #17_
 
 ---
@@ -68,16 +62,15 @@ name that. One payload then carries the lot, which is what the JSON encoding is 
 
 ### The Java JSON leg is compile-checked, not run
 
-**Symptom.** None at generation time. `src/__tests__/ffm-build.test.ts` — the one test that
-_runs_ the boundary — does not exercise a `GenModel`-typed signature.
+**Symptom.** None at generation time. The one test that _runs_ the boundary does not exercise
+a `GenModel`-typed signature.
 
-**Cause.** Running it needs a real Jackson on the class path, and the test suite stubs
-Jackson rather than downloading it, so that `npm test` needs no network. The Go half of the
-same leg _is_ run, in `go-build.test.ts`: a union goes through the exported function and
-comes back decoded, which is where a payload measured before it was encoded or a
-discriminator switch decoding into the wrong member would show up. What is unverified by
-execution is the FFM binding's own `json$write` / `json$read`, which are compiled by
-`ffm-compile.test.ts`.
+**Cause.** Running it needs a real Jackson on the class path, and the test suite stubs Jackson
+rather than downloading it, so that the tests need no network. The Go half of the same leg _is_
+run — a union goes through the exported function and comes back decoded, which is where a
+payload measured before it was encoded, or a discriminator switch decoding into the wrong
+member, would show up. What is unverified by execution is the Java binding's own JSON
+marshaling, which is compiled but never executed.
 
 ### Object and array defaults are rejected
 
@@ -102,18 +95,12 @@ genffi declares it as an **optional peer dependency** (`^8.20.0`), which is what
 actually is: nothing in genffi imports ajv, it appears only inside the template literal
 that writes `validate.ts`. So a project that does not use the `ts` target installs nothing
 extra, and one that does gets a version range to satisfy and a warning from npm if it
-does not. It used to be a plain `dependency`, which shipped ajv to every consumer and
-still gave the ones who needed it no compatibility guarantee.
+does not.
 
-_internal #40_
+The emitted module runs as generated — it imports nothing but `ajv` and the `schema.json`
+path genffi computed for it, and a test executes it in a child `node` on every build.
 
-It **does** run, as of 2026-07-26. Two defects previously stopped it: an import of
-`"../index.ts"`, a barrel genffi never generates, and a hard-coded `./schema.json` that
-the `schema` target writes somewhere else entirely. Both are fixed, and
-`src/js/__tests__/run.test.ts` executes the emitted module in a child `node` on every
-run, so a regression fails the build rather than reaching a consumer.
-
-_internal #47, #52_
+_internal #40, #47, #52_
 
 ### `Consts` and `Enums` are not excluded from the validators
 
@@ -125,28 +112,6 @@ not.
 **Workaround.** Ignore the extra exports.
 
 ---
-
-## Conventions you can now configure
-
-Three things used to assume one specific downstream project. Two are configuration now,
-and the third turned out to need none:
-
-| What                                      | Config                             | Default                 |
-| ----------------------------------------- | ---------------------------------- | ----------------------- |
-| the factory `InitLibrary` calls           | `go.cgo.factory`                   | `NewInit`               |
-| where the Jackson annotations come from   | `java.jacksonPkg`                  | `com.fasterxml.jackson` |
-| the namespace the dispatcher is built for | _(none — every discriminated one)_ | —                       |
-
-The Jackson default **changed**: the emitter used to write `shadow.com.fasterxml.jackson`
-unconditionally, the shading prefix of one project, so everyone else got a polymorphic base
-that did not compile. If you shade Jackson, set `java.jacksonPkg` to your prefix.
-
-`ts.commandNs` / `ts.commandBase` are **gone**. A `validate<Ns>` dispatcher is generated
-for every namespace whose `@interface` base carries a `@discriminator`, so there is no
-name to align — and `MDL003`, which used to look for a type literally called `Base`, finds
-the base by the same annotation. Nothing is fixed here any more.
-
-_internal #18_
 
 ---
 
@@ -315,8 +280,8 @@ platform.
 A wrapper method opens an `Arena.ofConfined()` for its arguments and closes it on return —
 one allocation per call, measurable in a hot loop.
 
-A call that needs no native memory no longer opens one: if every argument is a scalar (a
-number, a boolean, an enum ordinal, a handle index) and there is no `@optional`, `@throws`,
+A call that needs no native memory opens none: if every argument is a scalar (a number, a
+boolean, an enum ordinal, a handle index) and there is no `@optional`, `@throws`,
 length-carrying or by-value-struct return to allocate an out-parameter cell for, the
 downcall runs in a plain `try` block. That covers a closer, an async `_Await` with a scalar
 result, and any arithmetic-shaped method.
@@ -346,30 +311,11 @@ that opens and closes many handles grows a slice of nils.
 It currently emits a copy of the Go CGo wrapper rather than real Node bindings. Do not
 use it.
 
-### Most of the generated code is compiled, and every target but one is run
+### The C and Node sides are verified by reading, not by running
 
-`go-build.test.ts`, `java-compile.test.ts` and `ffm-compile.test.ts` generate into a
-temporary directory and hand the result to `go build` and `javac`. They skip when the
-toolchain is missing, so `npm test` works without one; CI installs them and sets
-`GENFFI_REQUIRE_COMPILERS=1`, which turns the skip into a failure.
+Everything genffi emits is compiled, and the Go wrapper, the Java binding, the struct layouts
+and the TypeScript validators are also **executed** by the test suite. Two things are not:
+there is no test that calls an export from **C**, and the JS/N-API target does not exist. The
+Go out-parameters and free functions are exercised, but only through the Java binding.
 
-```bash
-node --run test:compilers   # JAVA_HOME, or a javac on PATH; go; make; cc
-```
-
-Above that, four suites **run** what was generated:
-
-- `ffm-build.test.ts` links the CGo wrapper into a real shared library through the
-  emitted `Makefile`, compiles the Java binding against it, and executes a program that
-  round-trips every supported shape
-- `go-build.test.ts` runs the slice helpers, and — under `-race` — the handle table and
-  the future registry, which are the two pieces of runtime no method signature produces
-- `js/__tests__/run.test.ts` executes the emitted `validate.ts` in a child `node`
-- `clayout.test.ts` checks every generated struct layout against `cc`'s own `sizeof`,
-  `_Alignof` and `offsetof`
-
-What is still verified by reading rather than running: the **C** and **Node** sides. There
-is no test that calls an export from C, and the JS/N-API target does not exist. The Go
-out-parameters and free functions are exercised, but only through the Java binding, and
-`Future_Poll` / `Future_Free` / `Future_Count` only from Go — no binding calls them, because
-the Java side drains `Ffi_WaitAny` instead.
+Which suite covers what is in [design § how genffi is verified](../design/testing.md).

@@ -969,7 +969,7 @@ const validateFolds = (
     // FOLD003 lived here: a fold declared above its producer used to read a chain that had
     // not been recorded yet. `foldOrder` now orders the walk instead, so declaration order
     // no longer decides anything and the rule has been retired (#50). The code is not
-    // reused — see docs/validation.md.
+    // reused — see docs/guide/validation.md.
 
     // A folded method's signature is the whole chain's parameters followed by its own,
     // so a name repeated anywhere down the chain emits duplicate Go parameters.

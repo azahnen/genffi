@@ -1118,8 +1118,8 @@ ${i.functions
  *
  * Every argument crosses **exactly as a return value would** — under the mapping its own
  * type already has, allocated by the same converter, and owned by the caller who frees it
- * with the same freer (`docs/memory-ownership.md` needs no new rule for upcalls, only a
- * new place they arrive). So a `string` is a `C.CString` the caller releases with
+ * with the same freer (`docs/guide/memory-ownership.md` needs no new rule for upcalls,
+ * only a new place they arrive). So a `string` is a `C.CString` the caller releases with
  * `FreeString`, a struct is a `C<Type>` released with `Free<Type>`, and a `GenModel` type
  * is its JSON encoding, released with `FreeBytes`.
  *
@@ -1184,7 +1184,7 @@ const callbackArgs =
  * Which is what makes the ownership question answer itself. These are inbound arguments, so
  * they are the caller's memory, borrowed for the duration of the call — exactly a downcall
  * parameter, and `valueToGo` is exactly the converter one goes through.
- * `docs/memory-ownership.md` needs no new rule for either direction.
+ * `docs/guide/memory-ownership.md` needs no new rule for either direction.
  *
  * The error leg is unconditional, because `twoWay` *is* `@throws`. A `GenModel` answer is the
  * one shape with a prologue: decoding is two-valued, and a failure has somewhere to go that a

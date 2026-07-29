@@ -24,7 +24,7 @@
  * for when one definitions file feeds more than one output tree.
  *
  * Every rule this file is careful about is noted at the line that depends on it, and
- * stated normatively in docs/api-contract.md.
+ * stated normatively in docs/guide/api-contract.md.
  */
 import type { Config } from "../build/index.js";
 
@@ -149,7 +149,7 @@ export namespace GenApi {
  * Single-file mode: `source` is omitted, so it defaults to this file. Only the Go
  * targets are configured, and that is the point of the example rather than an oversight
  * — there is no `GenModel` here, so the schema, Java, TS-validator and Go-model
- * generators would all emit nothing. See docs/use-cases.md ("API-only").
+ * generators would all emit nothing. See docs/guide/use-cases.md ("API-only").
  *
  * `go.path` is `.` because this example's committed tree puts the Go packages directly
  * under `gen-fold/` rather than under the `gen-fold/go/` a target's default path would

@@ -24,7 +24,7 @@ java: {
 },
 ```
 
-For the [fold example](../examples/fold-model.ts) that produces:
+For the [fold example](../../examples/fold-model.ts) that produces:
 
 ```java
 try (Store store = Stores.open(cfg)) {           // @singleton factory → @handle
@@ -95,10 +95,6 @@ Then:
 ```sh
 java --enable-native-access=ALL-UNNAMED -Djava.library.path=. com.example.Main
 ```
-
-> `Enforced by:` `src/go/cgo.ts` (`makefile`, `libraryName`) ·
-> `src/__tests__/ffm-build.test.ts`, which builds through this Makefile rather than
-> around it
 
 ---
 
@@ -315,26 +311,16 @@ unused and never missing.
 
 ---
 
-## Verifying it
+## How much of this is proven
 
-`src/__tests__/ffm-build.test.ts` is the only thing in the repository that loads the built
-library and calls it. It generates both sides from
-[`ffm.fixtures.ts`](../src/__tests__/ffm.fixtures.ts), builds through the emitted
-Makefile, compiles the Java, and runs it — asserting every scalar width, a `byte[]` with
-NUL bytes in the middle, an enum both ways, a struct that the C compiler pads twice, an
-array of structs, `@optional` and `@throws` on both of their branches, a two-level fold
-chain, and that a closed handle throws in Java rather than reaching Go.
+The binding is not only compiled: genffi's test suite builds a real shared library, compiles
+this binding against it, and **runs** a program that round-trips every supported shape — every
+scalar width, a `byte[]` with NUL bytes in the middle, an enum both ways, a struct the C
+compiler pads twice, an array of structs, `@optional` and `@throws` on both branches, a
+two-level fold chain, a callback in both directions, and a closed handle throwing in Java
+rather than reaching Go. The struct layouts are checked against `cc`'s own `sizeof`,
+`_Alignof` and `offsetof`.
 
-It skips without Go, `make` and a JDK 22+; `GENFFI_REQUIRE_COMPILERS=1` turns the skip
-into a failure.
-
-The struct layouts are checked separately, and against the real thing:
-`src/common/__tests__/clayout.test.ts` compiles the same typedefs the wrapper uses with
-`cc` and compares every `sizeof`, `_Alignof` and `offsetof` against what the generator
-computed.
-
-> `Enforced by:` `src/java/api.ts`, `src/java/ffi.ts`, `src/java/lang.ts`,
-> `src/common/clayout.ts`, `src/common/exports.ts` ·
-> `src/java/__tests__/api.test.ts`, `src/__tests__/ffm-compile.test.ts`,
-> `src/__tests__/ffm-build.test.ts`, `src/common/__tests__/clayout.test.ts`,
-> `src/common/__tests__/exports.test.ts`
+The one leg that is compiled but not executed is Jackson marshaling of `GenModel` types; see
+[known limitations](known-limitations.md#the-java-json-leg-is-compile-checked-not-run), and
+[design § how genffi is verified](../design/testing.md) for the full picture.

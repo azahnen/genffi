@@ -1,45 +1,56 @@
 # genffi documentation
 
-The [README](../README.md) is the overview: what genffi is for, what each target
-produces, and how to get something generated. **These documents are the contract** —
-the exact rules a definitions file and a genffi config must satisfy, including the ones
-that are conventions rather than syntax.
+Two parts, two audiences.
 
-If the README and these documents disagree, these documents are right. Please open an
-issue.
+**[`guide/`](./guide) — using genffi.** What it can do, how to make it do that, and the exact
+rules your definitions file and config must satisfy. This is the **contract**: if the
+[README](../README.md) and these documents disagree, these are right — please open an issue.
 
-## Reference
+**[`design/`](./design) — changing genffi.** How the pipeline is put together, why it is shaped
+that way, what a change must not break, and how any of it is verified.
 
-| Document                                  | Answers                                                                              |
-| ----------------------------------------- | ------------------------------------------------------------------------------------ |
-| [Use cases](use-cases.md)                 | Which shape of input do I want, and which example shows it?                          |
-| [Examples](../examples/README.md)         | Which file do I read first, what does each one show, and how do I run it?            |
-| [`GenApi` contract](api-contract.md)      | What may I write in the API namespace, and what does each tag generate?              |
-| [`GenModel` contract](model-contract.md)  | What may I write in the model namespace, and what does each keyword mean per target? |
-| [CLI](cli.md)                             | How do I run genffi, and where does the config file go?                              |
-| [Configuration](configuration.md)         | What does each `Cfg` field do, what depends on what, and where does the output land? |
-| [Validation](validation.md)               | What does this diagnostic code mean, and how do I fix it?                            |
-| [Callbacks](callbacks.md)                 | How does the library call back into me, and what does a `@listener` cost?            |
-| [Memory ownership](memory-ownership.md)   | I am writing the binding on the other side of the FFI. What do I have to free?       |
-| [Java binding](java-binding.md)           | What does the generated Java caller look like, and what does it need to run?         |
-| [Known limitations](known-limitations.md) | Is this a bug or am I holding it wrong?                                              |
+## Using genffi
 
-## Conventions
+| Document                                        | Answers                                                                              |
+| ----------------------------------------------- | ------------------------------------------------------------------------------------ |
+| [Getting started](guide/getting-started.md)     | Empty directory to a working call across the boundary — what do I do, in order?      |
+| [Use cases](guide/use-cases.md)                 | Which shape of input do I want, and which example shows it?                          |
+| [Examples](../examples/README.md)               | Which file do I read first, what does each one show, and how do I run it?            |
+| [`GenApi` contract](guide/api-contract.md)      | What may I write in the API namespace, and what does each tag generate?              |
+| [`GenModel` contract](guide/model-contract.md)  | What may I write in the model namespace, and what does each keyword mean per target? |
+| [CLI](guide/cli.md)                             | How do I run genffi, and where does the config file go?                              |
+| [Configuration](guide/configuration.md)         | What does each `Cfg` field do, what depends on what, and where does the output land? |
+| [Validation](guide/validation.md)               | What does this diagnostic code mean, and how do I fix it?                            |
+| [Callbacks](guide/callbacks.md)                 | How does the library call back into me, and what does a `@listener` cost?            |
+| [Memory ownership](guide/memory-ownership.md)   | I am writing the binding on the other side of the FFI. What do I have to free?       |
+| [Java binding](guide/java-binding.md)           | What does the generated Java caller look like, and what does it need to run?         |
+| [Known limitations](guide/known-limitations.md) | Is this a bug or am I holding it wrong?                                              |
+
+## Changing genffi
+
+| Document                                      | Answers                                                                          |
+| --------------------------------------------- | -------------------------------------------------------------------------------- |
+| [Architecture](design/overview.md)            | How does a definitions file become code in four languages, and what lives where? |
+| [Design decisions](design/decisions.md)       | Why is it this way, and what did the alternative cost?                           |
+| [Invariants](design/invariants.md)            | What will my change quietly break, and what catches it if it does?               |
+| [How genffi is verified](design/testing.md)   | Which suite proves what, and where does a new shape belong?                      |
+| [Rule enforcement map](design/enforcement.md) | I am changing this documented rule — what else has to move?                      |
+
+Contribution mechanics — commits, hooks, the checklist for adding a diagnostic — are in
+[`CONTRIBUTING.md`](../CONTRIBUTING.md).
+
+## Conventions in the guide
 
 **MUST**, **MUST NOT**, **SHOULD** and **MAY** are used in the
-[RFC 2119](https://www.rfc-editor.org/rfc/rfc2119) sense. A **MUST** is a rule genffi
-either enforces or would produce broken output without; a **SHOULD** is a rule you can
-break knowingly.
+[RFC 2119](https://www.rfc-editor.org/rfc/rfc2119) sense. A **MUST** is a rule genffi either
+enforces or would produce broken output without; a **SHOULD** is a rule you can break knowingly.
 
-Every normative rule ends with an `Enforced by:` line naming the source that implements
-it and the test that pins it. If you change the behavior, that line tells you what
-else has to move — and if a rule has no such line, treat it as description rather than
-contract.
+Rules that genffi checks carry their diagnostic code, e.g. **(FOLD001)**. Those are only
+reported when [`strict`](guide/validation.md#the-strict-flag) is set; the rule holds either way.
 
-Rules that genffi checks carry their diagnostic code, e.g. **(FOLD001)**. Those are
-only reported when [`strict`](validation.md#the-strict-flag) is set; the rule holds
-either way.
+Which source implements a rule and which test pins it is deliberately **not** in the guide — it
+is in [design/enforcement.md](design/enforcement.md), so that the guide reads as a contract
+rather than as a tour of the implementation.
 
-Markdown here **is** auto-formatted — `oxfmt` reflows these files along with the
-TypeScript, and `npm run lint:check` fails on a table that is not aligned. (`TODO.md` is
-the exception, and only because it is gitignored and therefore out of scope.)
+Markdown here **is** auto-formatted: `oxfmt` reflows these files along with the TypeScript, and
+`npm run lint:check` fails on a table that is not aligned.

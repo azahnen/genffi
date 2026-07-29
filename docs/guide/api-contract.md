@@ -3,8 +3,9 @@
 Everything genffi turns into an FFI boundary. Drives the Go API interfaces, the CGo
 shared-library wrapper, and the Go implementation stubs.
 
-For the narrative introduction see [README § Defining an API](../README.md#defining-an-api-genapi).
-This document is the exact rule set.
+This document is the exact rule set. For the walkthrough it fits into, see
+[getting started](getting-started.md); for which shape of input you want,
+[use cases](use-cases.md).
 
 ---
 
@@ -38,10 +39,6 @@ be treated as a refactor: it reclassifies the type as an FFI interface, and its 
 
 Anything else in the namespace is ignored.
 
-> `Enforced by:` `src/common/api.ts` (`inspect`, the three `startsWith("GenApi.")`
-> branches) · `src/common/__tests__/api.test.ts`,
-> `src/common/__tests__/inheritance.fixtures.ts`
-
 ---
 
 ## 2. Method signatures
@@ -72,22 +69,10 @@ So: parameters **MUST NOT** be function-typed, return types **MUST NOT** be unio
 no type **MAY** be generic. Run with [`strict`](validation.md) and generation stops on
 these instead of emitting code from them.
 
-This is the one place where reading the input got _stricter_ rather than the rules
-changing. A regex over the printed type used to do this job, and two of the five rows
-above were **corrupted** rather than refused: the parameter group stopped at the first
-`)`, so a function-typed parameter had its own return type read as the method's, and the
-return group stopped at the first space, so `string | undefined` became `string` and the
-optionality vanished. What reached the emitters was a plausible wrong type, and the failure
-surfaced — if at all — as `Unknown type: (value` with no file, line or method name.
-
 The one generic that _is_ read is `Promise<T>`, in a return position, which is how
 [async](#7-async-methods) is spelled. A promise the extractor cannot take apart — bare,
 nested, or with a union inside — is reported as **ASY002** rather than as a generic, since
 "generics are not supported" would send you looking for the wrong fix.
-
-> `Enforced by:` `src/common/api.ts` (`parseFunction`), `src/common/validate.ts`
-> (`checkType`) · `src/common/__tests__/signatures.fixtures.ts` — which pins every row,
-> including that each one is _reported_
 
 ---
 
@@ -124,11 +109,9 @@ this:
 export type int = number & { readonly __int: unique symbol };
 ```
 
-The brand is not decoration. `tc.typeToString` resolves a plain `type int = number`
-straight back to `number`, so an unbranded alias never reaches the extractor and every
-use of it silently becomes a `float64`. An intersection carries an alias symbol and
-therefore prints under its own name — which is why `int` works in _every_ position, the
-parameter included, with no JSDoc tag anywhere:
+The brand is not decoration: without it TypeScript resolves the alias straight back to
+`number`, and every use of it would silently become a `float64`. With it, `int` works in
+_every_ position — the parameter included — with no JSDoc tag anywhere:
 
 ```ts
 export type Reading = { count: int };
@@ -141,9 +124,6 @@ export interface Counters {
 
 Declaring it unbranded is reported **(API012)** rather than left to degrade quietly. You
 need the alias only in files that use it, and only once per file.
-
-> `Enforced by:` `src/common/api.ts` (`markerTypes`), `src/common/validate.ts` ·
-> `src/go/__tests__/int.test.ts`, `src/__tests__/go-build.test.ts`
 
 ### Length-carrying types
 
@@ -159,19 +139,16 @@ fixed-width or NUL-terminated. `Uint8Array` elements are neither, so `Uint8Array
 an error **(API011)**; every other element type, basic or custom, is marshaled element
 by element.
 
-> `Enforced by:` `src/common/lang.ts` (`needsLength`) ·
-> `src/go/__tests__/bridge.test.ts`
-
 ### Custom types
 
 A capitalized name that is not a basic type is taken to be a custom type, and **MUST**
 resolve to an `export type`, `export enum` or `export interface` declared inside
 `GenApi` **(API004)**.
 
-Nothing but the capitalization is checked before the emitters run, which is why an
-unknown capitalized name used to reach the generated C verbatim. A lowercase unknown
-throws `Unknown type`, and a tuple throws `Tuples not supported`, both from inside the
-emitters with no location.
+Capitalization is the whole of the recognition rule, so the name is checked against the
+declarations rather than guessed at: an unresolved one is **API004**. A _lowercase_ unknown
+type and a tuple are the two shapes that still fail inside an emitter instead —
+`Unknown type` and `Tuples not supported`, with no file or line.
 
 ### Model types
 
@@ -200,10 +177,9 @@ So the api interface and the implementation stubs are typed, the wrapper does th
 marshaling, and the boundary carries bytes. Adding a case to a command union is a change
 to `GenModel` and to nothing at the C ABI.
 
-The qualification is not style. `tc.typeToString` prints a namespaced alias under its short
-name, so `GenModel.Command.Base` and a `GenApi` struct called `Base` are the same string —
-and one crosses as JSON while the other crosses by value. genffi reads the fully-qualified
-name instead, which is why the source has to carry one.
+The qualification is not style. A namespaced alias prints under its short name, so
+`GenModel.Command.Base` and a `GenApi` struct called `Base` would be indistinguishable — and
+one crosses as JSON while the other crosses by value.
 
 #### Decoding can fail, and `@throws` is where it is reported
 
@@ -231,13 +207,6 @@ other.
 
 `CFG013` is the one place the two extraction passes depend on each other: naming a model
 type from `GenApi` is what makes the model target a requirement rather than a choice.
-
-> `Enforced by:` `src/common/api.ts` (`typeNameOf`, `modelTypeOf`, `modelsOf`),
-> `src/common/validate.ts`, `src/go/lang.ts` (`modelToGo`), `src/go/cgo.ts` (`paramPre`,
-> `returnBytes`), `src/java/lang.ts` · `src/go/__tests__/model-type.test.ts`,
-> `src/common/__tests__/bad-model-type.fixtures.ts`,
-> `src/__tests__/go-build.test.ts` — which compiles the wrapper and **runs** a union
-> through the exported function
 
 ### Enum member order is part of the ABI
 
@@ -267,11 +236,6 @@ func CEncoding(fromGo api.Encoding) C.Encoding {
 A **heterogeneous** enum — some members with string values, some without — is taken as
 numeric, since one Go type has to cover all of them. The names still round-trip; the
 declared strings do not appear in the generated Go at all.
-
-> `Enforced by:` `src/common/api.ts` (`isStringEnum`), `src/go/api.ts` (`enumToGo`),
-> `src/go/cgo.ts` (`enumMapper`, `enumToC`) · `src/go/__tests__/enum-int.fixtures.ts`
-> (compiled by `go-build.test.ts`) ·
-> [`examples/gen-fold/…/clib.go`](../examples/gen-fold/example/internal/clib/main/clib.go)
 
 ---
 
@@ -401,26 +365,18 @@ Note the tag is `@listener` and not `@callback`: TypeScript parses the latter as
 
 Full rules, the C ABI and the delivery model: [callbacks](callbacks.md).
 
-> `Enforced by:` `src/common/api.ts` (tag reading), `src/common/lang.ts`
-> (`bridgeToLang`), `src/go/cgo.ts` · `src/common/__tests__/doc-tags.fixtures.ts`,
-> `src/go/__tests__/bridge.test.ts`
-
 ---
 
 ## 5. Fold rules
 
 Three rules, all of which produce non-compiling or silently wrong Go when broken. All
-three are exercised by [`examples/fold-model.ts`](../examples/fold-model.ts).
+three are exercised by [`examples/fold-model.ts`](../../examples/fold-model.ts).
 
-### R1 — retired: declaration order does not matter
+### R1 — retired
 
-A fold used to have to be declared **after** the interface producing it, reported as
-`FOLD003`. The chain is recorded when the producing method is visited and read back when
-the folded interface's own methods are emitted, so a walk in declaration order read a
-chain that had not been recorded yet and emitted a body referencing an unassigned
-`folded`. genffi now orders the walk itself (`foldOrder`), producers first, whatever
-order the source is written in — so the rule is gone and `FOLD003` is retired. The
-number is kept here so that R2, R3 and R4 continue to mean what they always did.
+**Declaration order does not matter.** genffi orders its own walk, producers first, whatever
+order the source is written in, so `FOLD003` is [retired](validation.md). The number is kept
+here so that R2, R3 and R4 continue to mean what they always did.
 
 ### R2 — parameter names MUST be unique along a chain **(FOLD004)**
 
@@ -453,10 +409,6 @@ because the inherited copy of the producer method is a second producer. This is 
 rule most likely to bite, and it is why `fold-model.ts` has `WritableBlob extends
 ReadOnlyBlob` (a leaf, safe) but _not_ `BlobWriter extends BlobReader` (a producer).
 
-> `Enforced by:` `src/common/lang.ts` (`bridgeToLang`, `special.folded`, `foldOrder`) ·
-> `src/go/__tests__/bridge.test.ts`, `src/go/__tests__/fold-order.fixtures.ts`,
-> `src/common/__tests__/bad-fold.fixtures.ts`
-
 ---
 
 ## 6. Method tags
@@ -484,9 +436,6 @@ Two things the caller has to know:
   read it after the call and `1` means present, `0` absent.
 - **`*cerr` is a `C.CString`** the caller owns and **MUST** release with `FreeString`.
   See [memory-ownership](memory-ownership.md).
-
-> `Enforced by:` `src/go/cgo.ts` (`paramRet`, `funcToGo`) ·
-> `src/go/__tests__/bridge.test.ts`
 
 ---
 
@@ -554,17 +503,15 @@ func BlobReader_Get_Await(future int64, clen *C.size_t, cerr **C.char) *C.char {
 }
 ```
 
-Two things in that shape are load-bearing:
+Two consequences a caller depends on:
 
-- **Every argument is marshaled before the goroutine starts.** The conversions are
-  _arguments_ to the `go` statement, which Go evaluates in the calling goroutine. So the
-  library still copies what it needs during the call and retains nothing — the existing
-  [memory contract](memory-ownership.md) applies to an async call unchanged, and a caller
-  still only has to keep its arguments alive for the duration of `_Start`.
-- **The receiver is resolved synchronously**, and only the method call moves off the
-  calling thread. That is sound because resolving a receiver is cheap by construction: a
-  `@handle` is a lock and a slice index, and a `@fold` is by definition an accessor cheap
-  enough to re-derive on every call.
+- **Every argument is marshaled before the goroutine starts**, so the library still copies
+  what it needs during the call and retains nothing. The existing
+  [memory contract](memory-ownership.md) applies to an async call unchanged: you may free
+  your arguments as soon as `_Start` returns.
+- **The receiver is resolved synchronously**, and only the method call moves off the calling
+  thread. So a `@handle` that has already been closed fails at `_Start`, not inside the
+  future.
 
 An async method returning a `@handle` registers it in `_Await`, on the awaiting side, so an
 operation nobody ever awaits never claims a slot.
@@ -585,7 +532,7 @@ ask without waiting (`Future_Poll`), or block once for whichever operation finis
 (`Ffi_WaitAny`) and then collect a result already known to be there. The last is the one that
 scales — it is what lets a single thread serve every operation in flight, because an `_Await`
 on an id it has just reported does not wait at all. The Java binding runs exactly that loop;
-`docs/java-binding.md` has the shape.
+`docs/guide/java-binding.md` has the shape.
 
 Two properties `Ffi_WaitAny` guarantees, and a caller depends on:
 
@@ -621,15 +568,6 @@ threads, because an append that outgrows the backing array rewrites the slice he
 | `ASY003` | an async method returning a `@fold` type — a fold producer has no export at all |
 | `ASY004` | an async [closer](#the-closer) — the slot must be released by the call          |
 | `ASY005` | `Promise` as a field of an `export type` — data has no behavior to defer        |
-
-> `Enforced by:` `src/common/api.ts` (`unwrapPromise`), `src/common/validate.ts`,
-> `src/common/exports.ts` (`exportsOf`), `src/common/lang.ts` (`bridgeToLang`),
-> `src/go/cgo.ts` (`futuresUtil`, `asyncStart`, `asyncAwait`), `src/java/ffi.ts`
-> (`futuresRuntime`) · `src/common/__tests__/async.fixtures.ts`,
-> `src/go/__tests__/bridge.test.ts`, `src/__tests__/go-build.test.ts` — which drives
-> `Ffi_WaitAny` under `-race` — and `src/__tests__/ffm-build.test.ts`, which runs two
-> overlapping calls and fails if they serialize, then sixteen and fails if they cost sixteen
-> threads
 
 ---
 
@@ -667,6 +605,3 @@ everywhere would report a collision that cannot happen:
 A callback argument also claims `<name>_arg`, the local it is bound to, the same way a
 length-carrying parameter claims `<name>_length`. The proxy's receiver is `recv`, which the
 list above already reserves.
-
-> `Enforced by:` `src/common/validate.ts` (`reservedNames`, `API010`) ·
-> `src/common/__tests__/validate.test.ts`

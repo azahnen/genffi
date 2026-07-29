@@ -10,10 +10,10 @@ anyway would be worse than refusing.
 generate({ source: "./defs.ts", strict: true /* … */ });
 ```
 
-| `strict`        | Behavior                                                                                                                                                                          |
-| --------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| unset (default) | The input is still checked and the diagnostics are still returned from `generate()`, but nothing is thrown and nothing is printed. **Byte-for-byte what genffi has always done.** |
-| `true`          | The first stage that reports anything throws all of that stage's diagnostics at once, before writing any files.                                                                   |
+| `strict`        | Behavior                                                                                                                           |
+| --------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
+| unset (default) | The input is still checked and the diagnostics are still returned from `generate()`, but nothing is thrown and nothing is printed. |
+| `true`          | The first stage that reports anything throws all of that stage's diagnostics at once, before writing any files.                    |
 
 The default is off on purpose: adding a rule must never break an existing consumer's
 build. You opt in when you are ready to act on what it finds.
@@ -29,8 +29,9 @@ if (diagnostics.length > 0) {
 `Diagnostic` is `{ code, message, file?, line? }`. The `code` is stable and never
 reused, so it is safe to match on. A code can be **retired** when the problem it reported
 stops being one — it then disappears from the tables below and is never issued again, so
-matching on it keeps working and simply never fires. `FOLD003` (a `@fold` declared above
-its producer, now ordered rather than rejected) is the only one so far.
+matching on it keeps working and simply never fires. `FOLD003` (a `@fold` declared above its
+producer, ordered rather than rejected) is one; `CFG005`, `MDL004` and `MDL005` are noted
+below where their rows used to be.
 
 ### Migrating
 
@@ -93,10 +94,10 @@ real downstream consumer uses. Neither is ever reported.
 | ------- | ----------------------------------------------------------------------------------------------- |
 | `TS001` | A syntactic or semantic diagnostic in the source file, reported verbatim with its `TS…` number. |
 
-Neither extraction pass used to read these, so a definitions file that did not
-typecheck produced silently degraded output — an unresolved type name still prints, and
-still passes the "capitalized, so assume it is declared" test every custom type relies
-on.
+This gate runs **before** anything is extracted, and it matters more than it looks: a source
+that does not typecheck degrades silently otherwise, because an unresolved type name still
+prints and still passes the "capitalized, so assume it is declared" test every custom type
+relies on.
 
 ## `GenApi`
 
@@ -147,22 +148,12 @@ these.
 | `MDL002` | A type declared directly under `GenModel` rather than one namespace deep. It reaches the schema but generates no Java record and no Go struct. | [§1](model-contract.md#the-depth-rule-must-mdl002) |
 | `MDL003` | A type in a namespace whose `@interface` base declares `@discriminator`, but which has no such property.                                       | [§3](model-contract.md#3-polymorphism)             |
 
-**MDL004** and **MDL005** are retired. Both reported that a namespace or base named
-something other than `Command` / `Base` would silently get no `validate<Ns>` dispatcher;
-there is no naming convention left for them to police, and a namespace with no
+**MDL004** and **MDL005** are retired. Both policed a naming convention for the
+`validate<Ns>` dispatcher that no longer exists — a dispatcher is generated from the
+annotations, whatever the namespace and base are called, and a namespace with no
 discriminated base is an ordinary shape rather than a mistake. The numbers are not reused.
 
 ---
 
-## Adding a rule
-
-- Append the next free code in its family. Codes are **never reused**, so a code cited
-  in a changelog or an issue keeps meaning what it meant.
-- The message is a full sentence: what is wrong, then — after an em dash — what to do
-  about it. Name the identifier the reader has to go and find.
-- Add a fixture to `src/common/__tests__/bad-*.fixtures.ts` and assert the **code**, not
-  the message text, so the wording stays free to improve.
-- Add a row above, and an `Enforced by:` line to the contract rule it enforces.
-- Check the three examples still pass: `npm run example && npm run example:command &&
-npm run example:fold` all run with `strict: true`, so a mis-calibrated rule fails
-  immediately.
+Adding a rule is a contributor's task rather than a consumer's — the checklist is in
+[`CONTRIBUTING.md`](../../CONTRIBUTING.md).

@@ -20,7 +20,7 @@ import { needsLength } from "./lang.ts";
  * - the struct's size is rounded up to that alignment, so an array of them stays aligned
  *
  * 32-bit targets are **not** covered: pointers and `size_t` are assumed to be 8 bytes.
- * See `docs/known-limitations.md`.
+ * See `docs/guide/known-limitations.md`.
  */
 
 type Width = { size: number; align: number };

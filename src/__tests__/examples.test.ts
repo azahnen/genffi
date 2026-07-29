@@ -86,8 +86,8 @@ describe("examples/gen-fold is up to date", () => {
   const api = generateApi(example("fold-model"));
   const module = "github.com/example/blobstore";
 
-  // mirrors scripts/example-fold.ts, including the `example/` package prefix that
-  // generate() prepends
+  // mirrors the config inside examples/fold-model.ts, including the `example/` package
+  // prefix that generate() prepends
   const results = [
     generateGoMod("mod", module),
     generateGoApi("api", api, "example/api", [], {}),

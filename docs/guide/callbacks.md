@@ -35,10 +35,9 @@ namespace GenApi {
 A `@listener` is the fourth [lifecycle tag](api-contract.md#4-lifecycle-tags), mutually
 exclusive with `@singleton`, `@handle` and `@fold` **(API006)**.
 
-**The tag cannot be spelled `@callback`.** TypeScript parses that as a `JSDocCallbackTag` —
-a type declaration in JavaScript — and drops it from the symbol's tag list entirely, so the
-interface would read back as untagged and be reported as **API005**. It is the one tag name
-that is unavailable rather than merely unused.
+**The tag cannot be spelled `@callback`.** TypeScript parses that as a type declaration and
+drops it, so the interface reads back as untagged and is reported as **API005**. It is the one
+tag name that is unavailable rather than merely unused.
 
 ### The Go side does not change
 
@@ -168,10 +167,9 @@ func (s *sync) Run(target string, progress api.Progress) {
 
 ### `@throws` is the whole of the opt-in
 
-There is no separate tag, because unlike the blocking that
-[#81](../TODO.md) describes, this one is **visible in the signature**: a value came from
-somewhere, and the generated `api.<Iface>` interface changes shape, so the Go implementation
-has to be edited to consume it.
+There is no separate tag for the blocking, because this blocking is **visible in the
+signature**: a value came from somewhere, and the generated `api.<Iface>` interface changes
+shape, so the Go implementation has to be edited to consume it.
 
 `@throws` rather than the return type alone, because the round trip fails in ways a
 fire-and-forget post cannot — the registration may already be closed, the queue may have been
@@ -202,10 +200,8 @@ An answer that never comes leaves the goroutine parked, with `Callback_Count` th
 There is no timeout: a slow listener is back-pressure here as much as anywhere else, and
 `Callback_Shutdown` releases every parked goroutine, so teardown is never the thing that hangs.
 
-> It landed as the pure addition this section used to promise it would be: nothing in the ABI
-> below changed, and a definitions file that asks no questions still generates exactly the
-> wrapper it generated before — the answer machinery, `_Return` included, is emitted only when
-> something declares `@throws`.
+You pay for none of this unless you use it: the answer machinery, `_Return` included, is
+emitted only when something declares `@throws`.
 
 ---
 
@@ -349,7 +345,7 @@ What follows from that:
 - **An exception you throw is caught and reported to `System.err`.** It cannot reach the
   library, and it does not stop the drain thread.
 - **Closing delivers what was already posted** and drops only what comes after — see
-  [`close()`](#java) above. A post to an already-closed listener is dropped silently rather
+  [`close()`](#the-java-side) above. A post to an already-closed listener is dropped silently rather
   than reported, because a registration closing while the implementation is mid-emit is an
   ordinary race with nobody left to tell.
 
@@ -358,30 +354,15 @@ accessor is what releases the library's slot.
 
 ### A two-way method runs on `genffi-answer` instead
 
-A second daemon pool, emitted only when the api declares a method that answers back. **This is
-not an optimization — it is what makes the feature usable.**
-
-A two-way callback parks a goroutine in the library until its `_Return` arrives, so whichever
-thread runs your listener must not be the thread that has to deliver that answer. Run inline on
-the drain thread, a listener whose body called back into the library would post an invocation
-that only the drain thread could pick up, while the drain thread sat inside the downcall waiting
-for it:
-
-```
-  inline (deadlock)                     on the pool (works)
-
-  drain ──> listener                    drain ────> pool ──> listener
-              └─> downcall                 │                   └─> downcall
-                    └─> library parks      │                         └─> library parks
-        ▲                    │             └──> picks the nested one up ──> pool ──> answers
-        └── the only thread ─┘                                                  └─> unwinds
-            that could deliver
-```
+A second daemon pool, emitted only when the api declares a method that answers back. It exists
+so that a listener which calls _back_ into the library cannot deadlock against the thread that
+owes it an answer — the reasoning is in
+[design § one drain per concern](../design/decisions.md#one-drain-per-concern).
 
 So, concretely:
 
 - **You may call into the library from a two-way listener.** That is the whole reason the pool
-  is there, and `ffm-build.test.ts` pins it by doing exactly that.
+  is there.
 - **The pool is cached and unbounded**, so no nesting depth defeats it, and daemon, so an
   unanswered callback never holds the JVM open.
 - **"Calls never overlap" weakens to "in order per emitting goroutine."** A two-way listener's
@@ -394,16 +375,3 @@ So, concretely:
   producing.
 - **`_Return` is made on every path**, including when the registration was closed before the
   task ran. A goroutine is waiting, so an answer always arrives.
-
-> `Enforced by:` `src/common/api.ts` (the tags, and `twoWay`), `src/common/validate.ts`
-> (CB001–CB006), `src/common/exports.ts` (`upcall`, `ANSWER`), `src/go/cgo.ts`
-> (`callbacksUtil`, `intfaceToProxy`, `callbackArgs`, `callbackReturn`), `src/java/api.ts`
-> (`generateCallback`, `scopedOverload`), `src/java/ffi.ts` (`callbacksRuntime`,
-> `answersRuntime`) · `src/go/__tests__/callback.test.ts`, `src/java/__tests__/api.test.ts`,
-> `src/__tests__/go-build.test.ts` — which runs the queue under `-race`, both directions — and
-> `src/__tests__/ffm-build.test.ts`, which is the only thing that delivers a callback to real
-> Java through the real library. Three timing rules are pinned there and only there: that
-> `close()` waits for the backlog; that a `@scoped` async method releases on the future rather
-> than on the call, so `join()` returning implies every callback has already been delivered; and
-> that a two-way listener may call back into the library, which is the assertion that would
-> **hang** rather than fail if the answer pool were removed.

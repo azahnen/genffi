@@ -32,9 +32,9 @@ import { javaLang, type JavaLang, type JavaModel } from "./lang.ts";
  * - `@singleton` — a final class of static methods. There is one instance, made once by
  *   `InitLibrary`, and nothing for a caller to hold.
  * - `@handle` — a final class wrapping the `int64` index, `AutoCloseable` when the api
- *   declares a [closer](../../docs/api-contract.md#the-closer). It refuses to be used
- *   after close, because the library will not: a closed slot is nil and dereferencing it
- *   panics across the boundary, which in Java means the process dies.
+ *   declares a [closer](../../docs/guide/api-contract.md#the-closer). It refuses to be
+ *   used after close, because the library will not: a closed slot is nil and dereferencing
+ *   it panics across the boundary, which in Java means the process dies.
  * - `@fold` — a final class holding the navigation chain. Its producing method makes no
  *   C call at all, exactly as the C ABI has no symbol for it; every method on it replays
  *   the chain, which is what the exports already expect.
@@ -518,9 +518,9 @@ const futureTypeOf = (lang: JavaLang, await_: CExport): string =>
 const REG = "$reg";
 
 /**
- * The extra overload a [`@scoped`](../../docs/callbacks.md) method gets: one taking the
- * listener **interface** where the declared method takes its `Registration`, so a lambda or
- * an anonymous class can be written at the call site.
+ * The extra overload a [`@scoped`](../../docs/guide/callbacks.md) method gets: one taking
+ * the listener **interface** where the declared method takes its `Registration`, so a
+ * lambda or an anonymous class can be written at the call site.
  *
  * ```java
  * Syncs.run("/data", (done, total) -> …);   // instead of registering by hand
@@ -1118,10 +1118,10 @@ export const JAVA_RELEASE = 22;
  * name, package and release filled in.
  *
  * The knowledge was documented and nowhere else — a consumer read
- * `docs/java-binding.md` and substituted three values by hand, while the Go half of the same
- * boundary has shipped its `Makefile` all along. This is that asymmetry closed, in the one
- * file Java has for the purpose. Rewritten rather than scaffolded: it is documentation
- * derived entirely from the config, so it has to follow a renamed library.
+ * `docs/guide/java-binding.md` and substituted three values by hand, while the Go half of
+ * the same boundary has shipped its `Makefile` all along. This is that asymmetry closed,
+ * in the one file Java has for the purpose. Rewritten rather than scaffolded: it is
+ * documentation derived entirely from the config, so it has to follow a renamed library.
  *
  * A `pom.xml` or `build.gradle` would be the other way to say all this, and is deliberately
  * not what this is: the consumer already has one, and a generator that writes into a build
@@ -1187,8 +1187,8 @@ const generatePackageInfo = (
  * {@code -Dgenffi.library.${lib}=/path/to/lib${lib}.so} and {@code Ffi} loads that and
  * nothing else.
  *
- * <p>Generated — do not edit. See {@code docs/java-binding.md} for the memory contract and
- * what each class here is for.
+ * <p>Generated — do not edit. See {@code docs/guide/java-binding.md} for the memory
+ * contract and what each class here is for.
  */
 package ${pkg};
 `;

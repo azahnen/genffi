@@ -186,7 +186,7 @@ export type FunctionType = {
   async: boolean;
   /**
    * `@scoped` — the author's assertion that this method does **not** retain the
-   * [`@listener`](../../docs/callbacks.md) it is handed beyond the call.
+   * [`@listener`](../../docs/guide/callbacks.md) it is handed beyond the call.
    *
    * It exists because that is the one thing genffi cannot infer and the caller has to know:
    * `run(target, events)` almost certainly does not retain, `open(cfg, events) => Session`
@@ -212,7 +212,7 @@ export type FunctionType = {
  * `<Iface>_<Method>_Return`'s argument list uniform, with the error leg always present.
  *
  * Only meaningful on a method of a `@listener` interface; on an ordinary one `throws` means
- * what it has always meant, and nothing calls this. See `docs/callbacks.md` §2.
+ * what it has always meant, and nothing calls this. See `docs/guide/callbacks.md` §2.
  */
 export const twoWay = (f: FunctionType): boolean => f.throws;
 
@@ -238,7 +238,7 @@ export type InterfaceType = {
    * broken output. It is the one tag name in this file that is unavailable rather than
    * merely unused.
    *
-   * See `docs/callbacks.md`.
+   * See `docs/guide/callbacks.md`.
    */
   callback: boolean;
   functions: FunctionType[];

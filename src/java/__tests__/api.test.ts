@@ -37,9 +37,10 @@ describe("generateJavaApi", () => {
     ]);
   });
 
-  // The point of emitting it at all: the three commands used to live in `docs/java-binding.md`
-  // with placeholders, and in `ffm-build.test.ts` with real values. A consumer substituted the
-  // library name, the package and the release by hand. Here they are already substituted — so
+  // The point of emitting it at all: the three commands used to live in
+  // `docs/guide/java-binding.md` with placeholders, and in `ffm-build.test.ts` with real
+  // values. A consumer substituted the library name, the package and the release by hand.
+  // Here they are already substituted — so
   // each one has to actually come from the arguments, not from prose.
   it("should document the build with this project's own values filled in", () => {
     const info = generated.files.find((f) =>

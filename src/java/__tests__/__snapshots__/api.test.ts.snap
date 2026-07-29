@@ -23,7 +23,7 @@ import java.lang.invoke.MethodHandle;
  *
  * <p>Package-private on purpose: every symbol, layout and offset below is an
  * implementation detail of the wrapper classes beside it, and none of it is part of the
- * API this package offers. See {@code docs/java-binding.md}.
+ * API this package offers. See {@code docs/guide/java-binding.md}.
  *
  * <p>Requires Java 22 or later, and {@code --enable-native-access} for whatever owns this
  * class.
@@ -367,8 +367,8 @@ public class FfiException extends RuntimeException {
  * {@code -Dgenffi.library.demo=/path/to/libdemo.so} and {@code Ffi} loads that and
  * nothing else.
  *
- * <p>Generated — do not edit. See {@code docs/java-binding.md} for the memory contract and
- * what each class here is for.
+ * <p>Generated — do not edit. See {@code docs/guide/java-binding.md} for the memory
+ * contract and what each class here is for.
  */
 package com.example.api;
 

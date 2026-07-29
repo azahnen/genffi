@@ -115,10 +115,10 @@ describe("generateDataRecord", () => {
     );
   });
 
-  // Both are documented model keywords (`docs/model-contract.md`) that nothing exercised
-  // before. Each makes the property a const — an accessor rather than a component — but
-  // for different reasons: `@hide` by the keyword, `Consts.Version` by where its `$ref`
-  // points.
+  // Both are documented model keywords (`docs/guide/model-contract.md`) that nothing
+  // exercised before. Each makes the property a const — an accessor rather than a
+  // component — but for different reasons: `@hide` by the keyword, `Consts.Version` by
+  // where its `$ref` points.
   it("should render @hide as a null accessor", () => {
     expect(componentsOf("StoreConfig")).not.toContain("secret");
     expect(fileOf("StoreConfig")).toContain(

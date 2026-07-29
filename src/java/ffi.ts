@@ -19,8 +19,8 @@ import type { JavaLang } from "./lang.ts";
  * - **The method handles.** One per C export, built from a `FunctionDescriptor` whose
  *   layouts come from `lang.ts`.
  * - **The marshalers.** Records in and out of `MemorySegment`s, and the array walks.
- * - **The free functions.** `docs/memory-ownership.md` says everything the library returns is the
- *   caller's to release; these are what the wrappers call to do it.
+ * - **The free functions.** `docs/guide/memory-ownership.md` says everything the library
+ *   returns is the caller's to release; these are what the wrappers call to do it.
  *
  * Declaration order is load-bearing twice over. Java runs `static final` initializers in
  * textual order, so a `GroupLayout` naming another one reads `null` unless the nested
@@ -501,7 +501,7 @@ const elementTypes = (
  * look like the same job, but a listener runs **inline** on the upcall thread and a listener
  * is consumer code: one that awaits a future would then be blocking the very thread that has
  * to notice the completion. That is a deadlock rather than the documented back-pressure, so
- * the two drains stay independent — see `docs/callbacks.md` §6.
+ * the two drains stay independent — see `docs/guide/callbacks.md` §6.
  */
 const futuresRuntime = `
   //=== FUTURES ===
@@ -816,7 +816,7 @@ const answerCall = (lang: JavaLang, e: CExport, call: string): string[] => {
  * What it costs is the guarantee that callbacks never overlap: a two-way listener's body can now
  * run alongside a one-way callback posted after it. Order *per emitting goroutine* survives,
  * because the library is parked and cannot post that goroutine's next invocation until this one
- * is answered — see `docs/callbacks.md` §6.
+ * is answered — see `docs/guide/callbacks.md` §6.
  */
 const answersRuntime = (answering: CExport[], lang: JavaLang): string => {
   const methods = answering
@@ -924,7 +924,7 @@ ${locals.map((l) => `      ${l}`).join("\n")}
   return `
 
   /**
-   * The pool two-way callbacks run on — see {@code docs/callbacks.md} §6.
+   * The pool two-way callbacks run on — see {@code docs/guide/callbacks.md} §6.
    *
    * <p>Not the drain thread, and that is the whole point rather than a refinement. A callback
    * that answers back parks a goroutine inside the library until its {@code _Return} arrives,
@@ -952,7 +952,7 @@ ${methods}`;
  *
  * There are no upcall stubs and no function pointers here, deliberately. The library queues
  * an invocation and this thread pulls it, which is the one mechanism Java, Node and a
- * hand-written C caller can all consume — see `docs/callbacks.md`.
+ * hand-written C caller can all consume — see `docs/guide/callbacks.md`.
  *
  * One thread, and the listener invoked on it inline. That is sound because the library never
  * waits: a slow listener is back-pressure on the queue rather than a deadlock, and running
@@ -1236,7 +1236,7 @@ ${IMPORTS}${models ? `\nimport ${jacksonPkg}.databind.ObjectMapper;` : ""}
  *
  * <p>Package-private on purpose: every symbol, layout and offset below is an
  * implementation detail of the wrapper classes beside it, and none of it is part of the
- * API this package offers. See {@code docs/java-binding.md}.
+ * API this package offers. See {@code docs/guide/java-binding.md}.
  *
  * <p>Requires Java 22 or later, and {@code --enable-native-access} for whatever owns this
  * class.

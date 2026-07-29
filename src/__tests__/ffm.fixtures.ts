@@ -24,7 +24,7 @@
  *   carrier that is off by one compiles and throws only when it is actually called.
  *
  * Parameter names are unique down the whole fold chain (`prefix`, then `key`) because R2
- * requires it — see `docs/api-contract.md`.
+ * requires it — see `docs/guide/api-contract.md`.
  */
 export namespace GenApi {
   export type int = number & { readonly __int: unique symbol };

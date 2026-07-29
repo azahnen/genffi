@@ -5,7 +5,7 @@
  *
  * No `go.api` / `go.cgo` / `go.impl` and no `java.api`, because `data-model.ts` declares
  * no `GenApi`. That is the point of this example rather than an oversight; see
- * docs/use-cases.md ("A6 — Model only").
+ * docs/guide/use-cases.md ("A6 — Model only").
  *
  * It is also the config that shows why a genffi config is a TypeScript module and not a
  * JSON file: `hooks` and `additionalClasses` below are *functions*, and no data format
