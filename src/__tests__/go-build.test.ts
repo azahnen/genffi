@@ -776,14 +776,70 @@ func drain(timeoutMs int) (drained, bool) {
 
 	return got, true
 }
+
+// The two-way half of the same miniature, split into its two legs so that a test can hold an
+// invocation open between them — which is the state a fire-and-forget one never has. Quota
+// (ordinal 6) is the shape carrying both an answer and an error, so one method covers the lot.
+
+// collectQuota takes one Quota invocation and collects its arguments **without** answering it.
+func collectQuota(timeoutMs int) (int64, int64, bool) {
+	var listener C.longlong
+	var method C.int
+
+	inv := Callback_Next(C.int(timeoutMs), &listener, &method)
+	if inv == 0 {
+		return 0, 0, false
+	}
+
+	if int32(method) != 6 {
+		panic("expected the Quota ordinal")
+	}
+
+	var bytes C.longlong
+	Events_Quota_Args(inv, &bytes)
+
+	return inv, int64(bytes), true
+}
+
+// answerQuota is the _Return leg. An empty failed means success, which is the NULL the error
+// leg carries.
+//
+// The answer travels *inwards*, so everything passed here is the caller's own memory for the
+// duration of the call — allocated and freed on this side, exactly as a downcall argument is,
+// which is the whole of what docs/memory-ownership.md already says about that direction.
+func answerQuota(inv int64, value int32, failed string) {
+	var cerr *C.char
+
+	if failed != "" {
+		cerr = C.CString(failed)
+		defer C.free(unsafe.Pointer(cerr))
+	}
+
+	Events_Quota_Return(inv, C.int(value), cerr)
+}
+
+// respond is both legs at once, which is what one task on the generated Java answer pool does.
+func respond(timeoutMs int, value int32, failed string) (int64, bool) {
+	inv, bytes, ok := collectQuota(timeoutMs)
+	if !ok {
+		return 0, false
+	}
+
+	answerQuota(inv, value, failed)
+
+	return bytes, true
+}
 `;
 
 const callbacks = `package main
 
 import (
 	"bytes"
+	"runtime"
+	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 // The queue's own C surface, none of which any binding in this repository calls.
@@ -952,6 +1008,166 @@ func TestCallbackQueueIsRaceFree(t *testing.T) {
 
 	if count := Callback_Count(); count != 0 {
 		t.Errorf("count %d after draining every invocation, want 0", count)
+	}
+}
+
+// A two-way callback: the emitting goroutine parks until the answer arrives. The whole round
+// trip, from the proxy's point of view, which is the implementation's point of view.
+func TestTwoWayCallbackReturnsTheAnswer(t *testing.T) {
+	listener := Callback_Register()
+	defer Callback_Unregister(listener, 1000)
+
+	type result struct {
+		value int32
+		err   error
+	}
+
+	got := make(chan result, 1)
+
+	// On another goroutine, because this one has to be the consumer: the whole point is that
+	// the poster blocks, so a single-goroutine version of this test would deadlock — which is
+	// the same reason the Java binding needs a thread other than the drain thread.
+	go func() {
+		value, err := (&cbEvents{id: listener}).Quota(4096)
+		got <- result{value, err}
+	}()
+
+	asked, ok := respond(2000, 42, "")
+	if !ok {
+		t.Fatal("nothing to respond to")
+	}
+	if asked != 4096 {
+		t.Errorf("the listener was asked about %d bytes, want 4096", asked)
+	}
+
+	answer := <-got
+	if answer.err != nil {
+		t.Errorf("err %v, want nil", answer.err)
+	}
+	if answer.value != 42 {
+		t.Errorf("answer %d, want 42", answer.value)
+	}
+}
+
+// The error leg. A listener that fails is not a boundary violation — it is the answer, and
+// @throws is where it goes.
+func TestTwoWayCallbackReturnsTheError(t *testing.T) {
+	listener := Callback_Register()
+	defer Callback_Unregister(listener, 1000)
+
+	got := make(chan error, 1)
+
+	go func() {
+		_, err := (&cbEvents{id: listener}).Quota(1)
+		got <- err
+	}()
+
+	if _, ok := respond(2000, 0, "the listener objected"); !ok {
+		t.Fatal("nothing to respond to")
+	}
+
+	if err := <-got; err == nil || err.Error() != "the listener objected" {
+		t.Errorf("err %v, want \\"the listener objected\\"", err)
+	}
+}
+
+// Collecting the arguments ends a fire-and-forget invocation and only *half* of a two-way one:
+// the goroutine is still parked, so the count has to stay up until the answer arrives. This is
+// what makes Callback_Unregister's drain wait cover the whole round trip rather than its
+// outbound leg alone.
+func TestATwoWayInvocationIsPendingUntilAnswered(t *testing.T) {
+	listener := Callback_Register()
+	defer Callback_Unregister(listener, 1000)
+
+	parked := make(chan struct{})
+
+	go func() {
+		(&cbEvents{id: listener}).Quota(7)
+		close(parked)
+	}()
+
+	inv, _, ok := collectQuota(2000)
+	if !ok {
+		t.Fatal("nothing to collect")
+	}
+
+	// The arguments have been collected and the slot is still live, which is exactly the
+	// difference from a fire-and-forget invocation.
+	if count := Callback_Count(); count != 1 {
+		t.Errorf("count %d after collecting a two-way invocation's arguments, want 1", count)
+	}
+
+	// And the listener cannot be drained out from under the parked goroutine.
+	if drained := int(Callback_Unregister(listener, 20)); drained != 0 {
+		t.Errorf("reported drained %d with an answer outstanding, want 0", drained)
+	}
+
+	answerQuota(inv, 0, "")
+	<-parked
+
+	if count := Callback_Count(); count != 0 {
+		t.Errorf("count %d after the answer arrived, want 0", count)
+	}
+}
+
+// Answering twice panics, the policy takeCallback and takeFuture already apply: the
+// caller-side wrapper is what guarantees one _Return per invocation, so a second is a boundary
+// violation rather than a race.
+func TestAnsweringTwicePanics(t *testing.T) {
+	defer func() {
+		if recover() == nil {
+			t.Error("no panic for a two-way callback answered twice")
+		}
+	}()
+
+	returnCallback(1<<40, callbackAnswer{})
+}
+
+// Posting a two-way callback to a listener nobody registered is refused outright rather than
+// parking the goroutine forever — there is no answer to be had, and the proxy turns the
+// refusal into the error its @throws declared.
+func TestATwoWayPostToAClosedListenerDoesNotPark(t *testing.T) {
+	listener := Callback_Register()
+	Callback_Unregister(listener, 1000)
+
+	// No goroutine and no consumer: if this parked, the test would time out rather than fail.
+	_, err := (&cbEvents{id: listener}).Quota(1)
+
+	if err == nil {
+		t.Fatal("a two-way post to a closed listener reported no error")
+	}
+	if !strings.Contains(err.Error(), "was not delivered") {
+		t.Errorf("err %v, want one saying the callback was not delivered", err)
+	}
+}
+
+// Shutdown releases every goroutine parked on an answer. Without it they would wait forever on
+// a channel nothing is left to send to — the queue is gone, and so is the caller that would
+// have answered. Ahead of TestShutdownUnblocksTheDrain, which is the point of no return.
+func TestShutdownReleasesAParkedAnswer(t *testing.T) {
+	listener := Callback_Register()
+
+	got := make(chan error, 1)
+
+	go func() {
+		_, err := (&cbEvents{id: listener}).Quota(1)
+		got <- err
+	}()
+
+	// Parked, not merely queued: wait until the invocation is actually pending.
+	for Callback_Count() == 0 {
+		runtime.Gosched()
+	}
+
+	Callback_Shutdown()
+
+	select {
+	case err := <-got:
+		if err == nil {
+			t.Error("a released answer reported no error")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("shutdown left a goroutine parked on an answer")
 	}
 }
 

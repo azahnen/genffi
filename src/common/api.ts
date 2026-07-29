@@ -201,6 +201,21 @@ export type FunctionType = {
   loc?: Loc;
 };
 
+/**
+ * Whether a `@listener` method **answers back** — a blocking post rather than a
+ * fire-and-forget one.
+ *
+ * `@throws` is the predicate rather than a tag of its own, because the round trip has failure
+ * modes fire-and-forget does not: the listener may be closed, the queue may have been shut
+ * down, and the caller's implementation may throw. CB001 is what requires it of anything
+ * carrying a value, so `throws` alone decides the shape — which is also what keeps
+ * `<Iface>_<Method>_Return`'s argument list uniform, with the error leg always present.
+ *
+ * Only meaningful on a method of a `@listener` interface; on an ordinary one `throws` means
+ * what it has always meant, and nothing calls this. See `docs/callbacks.md` §2.
+ */
+export const twoWay = (f: FunctionType): boolean => f.throws;
+
 export type InterfaceType = {
   name: string;
   singleton: boolean;

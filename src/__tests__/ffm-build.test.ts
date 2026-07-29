@@ -195,6 +195,35 @@ func (factory) Emit(of api.Bundle, events api.Events) int32 {
 	return 5
 }
 
+// A two-way callback, and still ordinary Go: the answer is the method's return value and the
+// listener's failure is its error. That the call parks this goroutine on a channel until the
+// caller replies is as invisible from here as the queue is above.
+//
+// The label is passed straight through so the caller's implementation can decide to recurse —
+// which is what makes this the reentrancy case: the Java side answers "outer" by calling this
+// very method again.
+func (factory) Ask(label string, events api.Events) (int32, error) {
+	answer, err := events.Check(label)
+	if err != nil {
+		return 0, err
+	}
+
+	// An @optional answer on the way back, so that "the caller said nothing" and "the caller
+	// failed" stay distinguishable at the Go end rather than collapsing into a zero.
+	if label == "optional" {
+		value, ok, err := events.Resolve("k")
+		if err != nil {
+			return 0, err
+		}
+		if !ok {
+			return -1, nil
+		}
+		return int32(len(value)), nil
+	}
+
+	return answer, nil
+}
+
 func (factory) Count(of api.Bundle, ticks api.Ticks) int32 {
 	for i := range of.Items {
 		ticks.OnTick(int32(i))
@@ -479,6 +508,12 @@ public final class Main {
         java.util.Collections.synchronizedList(new java.util.ArrayList<>());
     java.util.concurrent.CountDownLatch done = new java.util.concurrent.CountDownLatch(1);
 
+    // The listener's own registration, so that a two-way callback can call back into the
+    // library with it. A holder rather than a field because the registration does not exist
+    // until after the listener does, and the reentrancy case needs both.
+    Events.Registration[] self = new Events.Registration[1];
+    boolean[] present = new boolean[1];
+
     Events listener = new Events() {
       @Override
       public void onScalars(int count, double ratio, long big, boolean on) {
@@ -506,9 +541,32 @@ public final class Main {
         seen.add("done");
         done.countDown();
       }
+
+      @Override
+      public int check(String label) throws Exception {
+        if ("outer".equals(label)) {
+          // Back into the library from inside a callback the library is parked on. The nested
+          // Check this provokes can only be delivered by the drain thread, so this line
+          // deadlocks unless the drain thread is somebody other than the one running us —
+          // which is the whole reason two-way callbacks run on the genffi-answer pool.
+          return Factory.ask("inner", self[0]) + 1;
+        }
+        if ("boom".equals(label)) {
+          throw new IllegalStateException("the listener objected");
+        }
+
+        return 41;
+      }
+
+      @Override
+      public java.util.Optional<String> resolve(String key) throws Exception {
+        return present[0] ? java.util.Optional.of("value") : java.util.Optional.empty();
+      }
     };
 
     try (Events.Registration registration = Events.register(listener)) {
+      self[0] = registration;
+
       eq(Factory.emit(bundle, registration), 5, "the library posted every callback");
 
       if (!done.await(10, java.util.concurrent.TimeUnit.SECONDS)) {
@@ -531,7 +589,52 @@ public final class Main {
       eq(seen.get(2), "item:head,7,9000000000,GZIP,GZIP", "a struct and an enum");
 
       eq(seen.get(3), "names:[alpha, beta]", "an array of strings");
+
+      //=== two-way callbacks: the library asks, and waits for the answer ===
+      //
+      // No latch and no list: the answer is the return value, so if the round trip did not
+      // complete this line does not return at all rather than returning something wrong.
+      eq(Factory.ask("plain", registration), 41, "the listener's answer reached Go");
+
+      // **The reentrancy case, and the reason the pool exists.** Answering "outer" means
+      // calling back into the library, which posts a second two-way callback to this same
+      // listener — so the drain thread has to be free to pick it up while the first answer is
+      // still outstanding. Run inline on the drain thread this deadlocks outright, and the
+      // test hangs rather than failing, which is exactly why it is pinned here.
+      eq(Factory.ask("outer", registration), 42, "a listener may call back into the library");
+
+      // The listener threw. The failure crossed the boundary twice — inwards through
+      // _Return's error leg, and back out through the Go method's own cerr — which is what
+      // @throws on both sides buys.
+      //
+      // Qualified, because the answer carries Throwable.toString() rather than getMessage():
+      // a NullPointerException's message is routinely null, and "the listener failed and I
+      // cannot tell you what with" is the one answer worth never producing.
+      throwsFfi(
+          () -> Factory.ask("boom", registration),
+          "java.lang.IllegalStateException: the listener objected",
+          "a throwing listener reaches the caller as a failure");
+
+      // @optional on the answer, both branches. An empty Optional is something the caller
+      // *said*, and the Go side sees \`ok == false\` rather than an error — which is the whole
+      // point of carrying the two legs separately.
+      present[0] = true;
+      eq(Factory.ask("optional", registration), 5, "an @optional answer that was present");
+
+      present[0] = false;
+      eq(Factory.ask("optional", registration), -1, "an @optional answer that was absent");
     }
+
+    // A two-way callback with nobody left to answer it. The post is refused outright, so the
+    // goroutine is never parked and the Go implementation receives the error its @throws
+    // declared — the one property that matters is that this returns at all.
+    Events.Registration unanswerable = Events.register(listener);
+    unanswerable.close();
+
+    throwsFfi(
+        () -> Factory.ask("plain", unanswerable),
+        "callback Check was not delivered: the listener is closed, or the callback queue has been shut down",
+        "a closed registration answers with a failure rather than hanging");
 
     // Closed: the library drops what it posts afterwards rather than panicking, so this
     // returns normally and nothing new arrives.
@@ -761,7 +864,7 @@ it.skipIf(!go || !make || !jdk)(
     expect(
       Number(ran.output.match(/(\d+) checks passed/)?.[1]),
       "fewer checks ran than this suite is supposed to contain",
-    ).toBeGreaterThanOrEqual(84);
+    ).toBeGreaterThanOrEqual(90);
   },
   300_000,
 );

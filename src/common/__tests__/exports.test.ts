@@ -39,6 +39,10 @@ const sources = [
   // Async, where one method is two exports — the descriptor pair and the emitted pair have
   // to agree about which half carries the parameters and which carries the out-parameters.
   "src/common/__tests__/async.fixtures.ts",
+  // Callbacks, where the boundary runs the other way: the `_Args` accessor's arguments are
+  // out-parameters, and a two-way method's `_Return` carries the answer back in. The one
+  // fixture whose exports are not downcalls at all.
+  "src/go/__tests__/callback.fixtures.ts",
 ];
 
 const goParam = (p: ExportParam, callbacks: Set<string>): string => {
@@ -67,6 +71,12 @@ const goParam = (p: ExportParam, callbacks: Set<string>): string => {
       return needsLength(p.v.type)
         ? `${p.v.name} *${typeToCgo(p.v.type)}, ${p.v.name}_length *C.size_t`
         : `${p.v.name} *${typeToCgo(p.v.type)}`;
+    // A two-way callback's answer, which crosses inwards — so both are by value, one
+    // indirection shallower than the `cok`/`cerr` the library writes.
+    case "rok":
+      return "ok C.short";
+    case "rerr":
+      return "err *C.char";
   }
 };
 

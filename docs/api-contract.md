@@ -387,10 +387,13 @@ export interface Sync {
 }
 ```
 
-Every method **MUST** return `void` and carry neither `@throws` nor `@optional`
-**(CB001)**, and **MUST NOT** be async **(CB002)**: a callback is fire-and-forget, so
-nothing can travel back. A listener **MUST** appear only as an inbound parameter
-**(CB003)**, and **MUST** be taken by at least one method **(CB004)**.
+A method returning `void` is fire-and-forget: the library posts and carries on. One carrying
+`@throws` **answers back** — the library waits for it — so a method that returns a value or is
+`@optional` **MUST** also be `@throws` **(CB001)**, and **MUST NOT** answer with a `@handle` or
+a `@fold` **(CB006)**, because the answer travels inwards. No method may be async **(CB002)**:
+the future registry is for downcalls, and a callback that has to answer does so by blocking. A
+listener **MUST** appear only as an inbound parameter **(CB003)**, and **MUST** be taken by at
+least one method **(CB004)**.
 
 Note the tag is `@listener` and not `@callback`: TypeScript parses the latter as a
 `JSDocCallbackTag` and drops it, so an interface wearing it reads back as untagged

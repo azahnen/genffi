@@ -5,8 +5,9 @@ import type {
   StructType,
   VarType,
 } from "../common/api.ts";
-import { isModelType, isStringEnum } from "../common/api.ts";
+import { isModelType, isStringEnum, twoWay } from "../common/api.ts";
 import { typeToC } from "../common/c.ts";
+import { ANSWER } from "../common/exports.ts";
 import { GENERATED } from "../common/generated.ts";
 import type { Generator } from "../common/index.ts";
 import type { Result } from "../common/io.ts";
@@ -293,7 +294,9 @@ ${futuresUtil}`
       api.interfaces.some((i) => i.callback)
         ? `
 //=== CALLBACKS ===
-${callbacksUtil}
+${callbacksUtil(
+  api.interfaces.some((i) => i.callback && i.functions.some(twoWay)),
+)}
 ${api.interfaces
   .filter((i) => i.callback)
   .map(intfaceToProxy(callbackOrdinals(api)))
@@ -332,6 +335,7 @@ ${util}
     // declare what it uses.
     const imports = [
       `import "C"`,
+      ...(body.includes("errors.") ? [`import "errors"`] : []),
       ...(body.includes("fmt.") ? [`import "fmt"`] : []),
       ...(body.includes("unsafe.") ? [`import "unsafe"`] : []),
       ...(body.includes("sync.") ? [`import "sync"`] : []),
@@ -649,11 +653,17 @@ func FreeArray(array *C.char) {
  * One mechanism, consumable from Java, Node and hand-written C alike — and the same one
  * `Ffi_WaitAny` gives async, on a drain loop of its own.
  *
- * Posting never blocks. A callback method returns `void` and cannot fail, so there is
- * nothing for the implementation to wait for; the queue absorbs the difference in speed
- * between the two sides, and `Callback_Count` is what makes a backlog visible.
+ * Posting a fire-and-forget callback never blocks: the method returns `void` and cannot fail,
+ * so there is nothing for the implementation to wait for; the queue absorbs the difference in
+ * speed between the two sides, and `Callback_Count` is what makes a backlog visible.
+ *
+ * A **two-way** method — one carrying `@throws`, which is what `twoWay` reads — inverts that
+ * for itself alone: `postCallbackAnswer` parks the emitting goroutine until the caller's
+ * `<Iface>_<Method>_Return` arrives. The whole of the machinery for it is emitted only when
+ * the api declares one, so a fire-and-forget definitions file produces exactly the text it
+ * produced before answers existed.
  */
-const callbacksUtil = `
+const callbacksUtil = (answers: boolean) => `
 // A posted upcall: which listener it is for, which method, and the arguments the
 // implementation passed — still as Go values. They are converted to C only when the
 // caller collects them, in the generated <Iface>_<Method>_Args accessor, so an
@@ -661,7 +671,40 @@ const callbacksUtil = `
 type callbackInvocation struct {
 	listener int64
 	method   int32
-	args     []any
+	args     []any${
+    answers
+      ? `
+	// Non-nil only for a two-way method, and the flag every branch below reads to tell the
+	// two shapes apart: it is where the caller's answer is handed back, and its presence is
+	// what says the invocation is not over when its arguments have been collected.
+	answer chan callbackAnswer`
+      : ""
+  }
+}${
+  answers
+    ? `
+
+// What a two-way callback answered: the value, whether it was present, and what it failed
+// with. Only the legs the method declared are ever written — <Iface>_<Method>_Return's
+// argument list is what decides, and the error leg is always there because twoWay *is*
+// @throws.
+type callbackAnswer struct {
+	value any
+	ok    bool
+	err   error
+}
+
+// goError is the answer's error leg as it arrives: the caller's own string, NULL for success.
+// C.GoString copies, so the string stays the caller's to free — the same borrow a downcall
+// parameter is, because that is the direction this travels.
+func goError(err *C.char) error {
+	if err == nil {
+		return nil
+	}
+
+	return errors.New(C.GoString(err))
+}`
+    : ""
 }
 
 var (
@@ -742,7 +785,67 @@ func Callback_Unregister(listener int64, timeout_ms C.int) C.short {
 // than a boundary violation, there is nobody left to deliver to, and taking the process
 // for it would be wrong. Callback_Count is what makes the drop observable.
 func postCallback(listener int64, method int32, args []any) {
+	${
+    answers
+      ? `enqueueCallback(&callbackInvocation{listener: listener, method: method, args: args})
+}
+
+// enqueueCallback appends an invocation and wakes the drain, or reports false when there is
+// nobody to deliver to. Shared by the two posts so the drop policy above has one definition —
+// a two-way post drops for exactly the same reasons, and turns the false into the error its
+// @throws requires.
+func enqueueCallback(inv *callbackInvocation) bool {
 	callbacks_mu.Lock()
+	if callbacks_done || !callbacks[inv.listener] {
+		callbacks_mu.Unlock()
+		return false
+	}
+	callbacks_queue = append(callbacks_queue, inv)
+	callbacks_inflight[inv.listener]++
+	callbacks_mu.Unlock()
+
+	select {
+	case callbacks_wake <- struct{}{}:
+	default:
+	}
+
+	return true
+}
+
+// postCallbackAnswer queues a two-way invocation and **blocks** until the caller answers it.
+// That park is the whole cost of a callback that answers back: the goroutine that called the
+// listener waits here for the generated <Iface>_<Method>_Return.
+//
+// Reports false when there is no answer to be had — the listener was not registered, or the
+// queue was shut down while this goroutine was parked. The proxy turns that into the error the
+// method's @throws requires, so a dropped round trip is reported to the implementation rather
+// than answered with an invented zero.
+//
+// Selecting on callbacks_stop is what makes Callback_Shutdown a release valve. Without it,
+// shutting the queue down would strand every goroutine parked here with nothing left that
+// could ever wake them.
+func postCallbackAnswer(listener int64, method int32, args []any) (callbackAnswer, bool) {
+	inv := &callbackInvocation{
+		listener: listener,
+		method:   method,
+		args:     args,
+		// Buffered to one, and there is only ever one send: returnCallback must not block on
+		// a goroutine that has already given up and left through callbacks_stop.
+		answer: make(chan callbackAnswer, 1),
+	}
+
+	if !enqueueCallback(inv) {
+		return callbackAnswer{}, false
+	}
+
+	select {
+	case answer := <-inv.answer:
+		return answer, true
+	case <-callbacks_stop:
+		return callbackAnswer{}, false
+	}
+}`
+      : `callbacks_mu.Lock()
 	if callbacks_done || !callbacks[listener] {
 		callbacks_mu.Unlock()
 		return
@@ -755,7 +858,8 @@ func postCallback(listener int64, method int32, args []any) {
 	case callbacks_wake <- struct{}{}:
 	default:
 	}
-}
+}`
+  }
 
 // takeCallback collects a posted invocation's arguments and releases its slot. An id is
 // good for exactly one collection, and an unknown one panics — the same policy takeFuture
@@ -769,12 +873,24 @@ func takeCallback(inv int64) *callbackInvocation {
 	if slot == nil {
 		panic(fmt.Sprintf("no pending callback with id %d: its arguments were already collected", inv))
 	}
-	delete(callbacks_pending, inv)
+${
+  answers
+    ? `
+	// A two-way invocation is only *half* over here. Its arguments have been collected, but
+	// the emitting goroutine is still parked and returnCallback is what releases both the
+	// slot and the listener's inflight count — so Callback_Unregister's wait covers the whole
+	// round trip rather than just its outbound leg.
+	if slot.answer != nil {
+		return slot
+	}
+`
+    : ""
+}	delete(callbacks_pending, inv)
 
-	// Decremented here rather than after the listener runs, and that is exactly far enough:
-	// the caller reads the target *before* collecting the arguments, so once this reaches
-	// zero every invocation for the listener has already been bound to its object and
-	// Callback_Unregister may return.
+	// Decremented here rather than after the listener runs, and for a fire-and-forget
+	// invocation that is exactly far enough: the caller reads the target *before* collecting
+	// the arguments, so once this reaches zero every invocation for the listener has already
+	// been bound to its object and Callback_Unregister may return.
 	if callbacks_inflight[slot.listener] > 1 {
 		callbacks_inflight[slot.listener]--
 	} else {
@@ -782,6 +898,49 @@ func takeCallback(inv int64) *callbackInvocation {
 	}
 
 	return slot
+}${
+  answers
+    ? `
+
+// returnCallback hands a two-way callback's answer to the parked goroutine and releases its
+// slot — the half of the invocation takeCallback deliberately left outstanding, and what the
+// generated <Iface>_<Method>_Return calls.
+//
+// An unknown id panics, the same policy takeCallback and takeFuture apply: the caller-side
+// wrapper is what guarantees exactly one _Return per two-way invocation, so a second one is a
+// boundary violation rather than a race. The one exception is during teardown, where the
+// parked goroutine has already left through callbacks_stop — there is nothing to deliver and
+// nobody to report to, and a panic crossing the boundary mid-shutdown would be worse than
+// silence.
+func returnCallback(inv int64, answer callbackAnswer) {
+	callbacks_mu.Lock()
+
+	slot := callbacks_pending[inv]
+	if slot == nil || slot.answer == nil {
+		done := callbacks_done
+		callbacks_mu.Unlock()
+
+		if done {
+			return
+		}
+
+		panic(fmt.Sprintf("no two-way callback with id %d awaiting an answer: it was already answered, or the method is fire-and-forget", inv))
+	}
+
+	delete(callbacks_pending, inv)
+
+	if callbacks_inflight[slot.listener] > 1 {
+		callbacks_inflight[slot.listener]--
+	} else {
+		delete(callbacks_inflight, slot.listener)
+	}
+	callbacks_mu.Unlock()
+
+	// Buffered to one and the only send, so this cannot block — including on a goroutine that
+	// gave up during shutdown and is no longer receiving.
+	slot.answer <- answer
+}`
+    : ""
 }
 
 // Callback_Next blocks until an invocation is pending and hands back its id, writing the
@@ -858,11 +1017,55 @@ func Callback_Count() int64 {
 const proxyType = (iface: string) => `cb${firstLetterUpperCase(iface)}`;
 
 /**
- * The proxy satisfying `api.<Iface>` for a `@callback` interface, plus the accessor each of
- * its methods needs.
+ * The body of one two-way proxy method: post, park, and unpack whatever came back.
  *
- * The implementation calls the interface as it would any other Go interface; every method
- * on the proxy does the same thing, which is to post the arguments and return. The proxy
+ * The `!delivered` arm is what `@throws` is for. A round trip has no answer when the
+ * registration was already closed or the queue was shut down under it, and there is no value
+ * to invent — so the method reports it as an `error`, which is exactly why CB001 requires the
+ * tag of anything carrying a value.
+ *
+ * `var zero T` rather than a literal for the same reason `paramPre` declares one: there is no
+ * single literal that fits a scalar, a struct crossing by value and a slice at once. And
+ * `answer.value.(T)` is the two-value assertion `asyncAwait` uses on `fut.result` — the value
+ * was put in by generated code one function away, so a failed assertion is not something a
+ * caller can provoke, and the zero value is what the failing branch wants anyway.
+ */
+const answerPost = (f: FunctionType, ordinal: number): string[] => {
+  const returns = f.returnType !== "void";
+  const args = f.params.map((p) => p.name).join(", ");
+
+  const missing = [
+    ...(returns ? ["zero"] : []),
+    ...(f.returnOptional ? ["false"] : []),
+    `fmt.Errorf("callback %s was not delivered: the listener is closed, or the callback queue has been shut down", ${JSON.stringify(`${firstLetterUpperCase(f.name)}`)})`,
+  ];
+
+  const answered = [
+    ...(returns ? ["value"] : []),
+    ...(f.returnOptional ? ["answer.ok"] : []),
+    "answer.err",
+  ];
+
+  return [
+    `answer, delivered := postCallbackAnswer(recv.id, ${ordinal}, []any{${args}})`,
+    `if !delivered {`,
+    ...(returns ? [`\tvar zero ${typeToGo(f.returnType)}`] : []),
+    `\treturn ${missing.join(", ")}`,
+    `}`,
+    ...(returns
+      ? [`value, _ := answer.value.(${typeToGo(f.returnType)})`]
+      : []),
+    `return ${answered.join(", ")}`,
+  ];
+};
+
+/**
+ * The proxy satisfying `api.<Iface>` for a `@callback` interface, plus the accessor each of
+ * its methods needs — and, for a method that answers back, the export the answer arrives
+ * through.
+ *
+ * The implementation calls the interface as it would any other Go interface. A fire-and-forget
+ * method's proxy posts the arguments and returns; a two-way one posts and parks. The proxy
  * holds nothing but the listener id, so `paramOut` constructs one inline at each call site
  * rather than caching one per id.
  *
@@ -876,14 +1079,21 @@ const intfaceToProxy =
     const proxy = proxyType(i.name);
 
     const methods = i.functions
-      .map(
+      .map((f) => {
+        const ordinal = ordinals.get(`${i.name}.${f.name}`) as number;
+
         // The receiver is `recv` because `reservedNames` already claims that name for the
         // async closure's receiver — so the proxy introduces no identifier a declared
-        // parameter is not already stopped from shadowing (API009).
-        (f) => `func (recv *${proxy}) ${funcHeaderPkg(f, "api")}{
-	postCallback(recv.id, ${ordinals.get(`${i.name}.${f.name}`)}, []any{${f.params.map((p) => p.name).join(", ")}})
-}`,
-      )
+        // parameter is not already stopped from shadowing (API009). The four a two-way body
+        // adds are claimed by `answerReserved`, on that shape alone.
+        const body = twoWay(f)
+          ? answerPost(f, ordinal).join("\n\t")
+          : `postCallback(recv.id, ${ordinal}, []any{${f.params.map((p) => p.name).join(", ")}})`;
+
+        return `func (recv *${proxy}) ${funcHeaderPkg(f, "api")}{
+	${body}
+}`;
+      })
       .join("\n\n");
 
     return `
@@ -895,7 +1105,12 @@ type ${proxy} struct{ id int64 }
 
 ${methods}
 
-${i.functions.map(callbackArgs(i)).join("\n\n")}`;
+${i.functions
+  .flatMap((f) => [
+    callbackArgs(i)(f),
+    ...(twoWay(f) ? [callbackReturn(i)(f)] : []),
+  ])
+  .join("\n\n")}`;
   };
 
 /**
@@ -957,6 +1172,75 @@ const callbackArgs =
           ? "args := takeCallback(inv).args"
           : "takeCallback(inv)",
         ...body,
+      ].join("\n\t\t"),
+    );
+  };
+
+/**
+ * The export a two-way callback's answer arrives through, and the mirror image of
+ * `callbackArgs`: that one hands values *out* under the mapping a return value has, this one
+ * takes them *in* under the mapping a parameter has.
+ *
+ * Which is what makes the ownership question answer itself. These are inbound arguments, so
+ * they are the caller's memory, borrowed for the duration of the call — exactly a downcall
+ * parameter, and `valueToGo` is exactly the converter one goes through.
+ * `docs/memory-ownership.md` needs no new rule for either direction.
+ *
+ * The error leg is unconditional, because `twoWay` *is* `@throws`. A `GenModel` answer is the
+ * one shape with a prologue: decoding is two-valued, and a failure has somewhere to go that a
+ * downcall parameter's does not — straight into the answer's own error, where it reaches the
+ * implementation as the failure it is rather than as a panic.
+ */
+const callbackReturn =
+  (i: InterfaceType) =>
+  (f: FunctionType): string => {
+    const name = `${firstLetterUpperCase(i.name)}_${firstLetterUpperCase(f.name)}_Return`;
+    const returns = f.returnType !== "void";
+    const model = returns && isModelType(f.returnType);
+
+    const params = [
+      ...(returns
+        ? [
+            `${ANSWER} ${typeToCgo(f.returnType)}`,
+            ...(needsLength(f.returnType) ? [`${ANSWER}_length C.size_t`] : []),
+          ]
+        : []),
+      ...(f.returnOptional ? ["ok C.short"] : []),
+      "err *C.char",
+    ];
+
+    // A model answer decodes into a local of its own, and a decode failure *replaces* the
+    // answer rather than being reported beside it: bytes that are not the declared type mean
+    // there is no value, so `goError` is not consulted at all on that path.
+    const prologue = model
+      ? [
+          `${ANSWER}_value, ${ANSWER}_err := ${modelFunc("Unmarshal", f.returnType)}(${valueToGo("Uint8Array", ANSWER)})`,
+          `if ${ANSWER}_err != nil {`,
+          `\treturnCallback(inv, callbackAnswer{err: ${ANSWER}_err})`,
+          `\treturn`,
+          `}`,
+        ]
+      : [];
+
+    const fields = [
+      ...(returns
+        ? [
+            `value: ${model ? `${ANSWER}_value` : valueToGo(f.returnType, ANSWER)}`,
+          ]
+        : []),
+      ...(f.returnOptional ? ["ok: ok == 1"] : []),
+      "err: goError(err)",
+    ];
+
+    // Through `funcDef` for the same reason the accessor is: `exports.test.ts` compares the
+    // rendered signature against the descriptor `exportsOf` writes, whitespace included.
+    return cgoToGoBridge.funcDef(
+      name,
+      ["inv int64", ...params].join(", "),
+      "",
+      [
+        ...prologue,
+        `returnCallback(inv, callbackAnswer{${fields.join(", ")}})`,
       ].join("\n\t\t"),
     );
   };

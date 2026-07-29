@@ -10,6 +10,7 @@ import {
   isModelType,
   isUnreadablePromise,
   modelTypeOf,
+  twoWay,
 } from "./api.ts";
 import { foldOrder } from "./lang.ts";
 import { constsNs, enumsNs, firstLetterToLowerCase } from "./schema.ts";
@@ -257,6 +258,18 @@ const reservedNames = new Set([
  * checked.
  */
 const callbackReserved = new Set(["inv", "args"]);
+
+/**
+ * Four more again, in scope only inside a **two-way** listener method's proxy: the answer it
+ * parks for, whether one arrived, the zero value it falls back to, and the answer's value once
+ * asserted back out of the `any` that carried it.
+ *
+ * Narrower than `callbackReserved` for exactly the reason that set is narrower than
+ * `reservedNames`: a fire-and-forget method's proxy declares none of these, so `onBlob(value
+ * string)` is fine and reporting it would be a collision that cannot happen. `twoWay` is what
+ * decides, so the reserved surface follows the shape rather than the tag.
+ */
+const answerReserved = new Set(["answer", "delivered", "zero", "value"]);
 
 const promiseMessage = (code: "ASY001" | "ASY002" | "ASY005"): string => {
   if (code === "ASY001") {
@@ -612,32 +625,53 @@ export const validateApi = (
         }
       }
 
-      // v1 is fire-and-forget: the library posts the invocation and returns, so there is no
-      // moment at which a value or an error could travel back. Each of the three shapes is
-      // named separately rather than lumped into "must return void", because the fix is
-      // different for each and none of them is a typo.
+      // A callback that answers back is a **blocking** post: the emitting goroutine parks
+      // until the caller's `_Return` arrives. `@throws` is what makes that shape legal, and
+      // is the whole of what `twoWay` reads — so a method carrying a value without it is the
+      // one shape still refused here. Both halves are named when both apply, because
+      // `@optional` on a value-returning method is two reasons rather than one.
       if (iface.callback) {
-        const wants = [
+        const answers = [
           fn.returnType !== "void" && `returns \`${fn.returnType}\``,
-          fn.throws && "is `@throws`",
           fn.returnOptional && "is `@optional`",
         ].filter(Boolean) as string[];
 
-        if (wants.length > 0 && !fn.async) {
+        if (answers.length > 0 && !fn.throws && !fn.async) {
           diagnostics.push({
             code: "CB001",
-            message: `${where} ${wants.join(" and ")}, but \`${iface.name}\` is a \`@listener\` and a callback is fire-and-forget — the library posts the invocation and returns without waiting, so there is nothing to carry a value or a failure back. Return \`void\`, and hand results back through a method on a non-listener interface instead.`,
+            message: `${where} ${answers.join(" and ")} but is not \`@throws\`, and \`${iface.name}\` is a \`@listener\` — a callback that answers back parks the calling goroutine until the answer arrives, and that round trip fails in ways a fire-and-forget one cannot: the registration may already be closed, the queue may have been shut down, and the caller's implementation may throw. Without \`@throws\` there is nowhere to put any of it and the wrapper would have to invent a zero value. Add \`@throws\`, or declare the method \`=> void\` to leave it fire-and-forget.`,
             ...at(fn.loc),
           });
         }
 
-        // Not folded into CB001, because `Promise` on a listener is a *reasonable* thing to
-        // write for the opposite reason to the one it usually means: the author is asking
-        // for something they already have.
+        // The answer crosses **inwards**, which is the direction `checkType` below does not
+        // check a return type in — so neither of these is reported by anything else. A
+        // `@handle` return means "register a new handle" *outbound*; inbound it would be the
+        // caller choosing an index into a table it does not own, unchecked. A `@fold` has no
+        // C representation in either direction.
+        if (twoWay(fn) && handles.has(fn.returnType)) {
+          diagnostics.push({
+            code: "CB006",
+            message: `${where} answers with \`${fn.returnType}\`, which is a \`@handle\`, and \`${iface.name}\` is a \`@listener\` — a callback's answer travels *inwards*, so this would be the caller picking an index into the library's own handle table rather than the library registering one. Answer with a \`GenApi\` type or a \`GenModel\` type, and let a method on a non-listener interface hand the handle back.`,
+            ...at(fn.loc),
+          });
+        }
+
+        if (twoWay(fn) && folds.has(fn.returnType)) {
+          diagnostics.push({
+            code: "CB006",
+            message: `${where} answers with \`${fn.returnType}\`, which is a \`@fold\`, and \`${iface.name}\` is a \`@listener\` — a fold is a navigation chain the caller replays rather than a value, so it has no C representation to travel back in. Answer with a \`GenApi\` type or a \`GenModel\` type instead.`,
+            ...at(fn.loc),
+          });
+        }
+
+        // Not folded into CB001, because a `Promise` on a listener is a *reasonable* thing to
+        // write: it is the author reaching for the answer-back shape and picking the spelling
+        // an ordinary method would use for it.
         if (fn.async) {
           diagnostics.push({
             code: "CB002",
-            message: `${where} returns a \`Promise\`, but \`${iface.name}\` is a \`@listener\` and every callback is already non-blocking — the library never waits for one. Declare it \`=> void\`.`,
+            message: `${where} returns a \`Promise\`, but \`${iface.name}\` is a \`@listener\` — the future registry is for *downcalls*, and there is no id for a callback to hand back through it. A callback that has to answer does so by blocking: declare it \`=> ${fn.returnType === "void" ? "void" : fn.returnType}\` with \`@throws\`, or \`=> void\` to leave it fire-and-forget.`,
             ...at(fn.loc),
           });
         }
@@ -669,6 +703,17 @@ export const validateApi = (
           diagnostics.push({
             code: "API009",
             message: `parameter \`${param.name}\` of ${where} collides with an identifier the generated callback proxy or arguments accessor introduces (${[...callbackReserved].join(", ")}) — rename it.`,
+            ...at(fn.loc),
+          });
+        }
+
+        // Only on a method that answers back, whose proxy parks for an answer and unpacks it.
+        // A fire-and-forget proxy declares none of these, so the narrower rule is the honest
+        // one — see `answerReserved`.
+        if (iface.callback && twoWay(fn) && answerReserved.has(param.name)) {
+          diagnostics.push({
+            code: "API009",
+            message: `parameter \`${param.name}\` of ${where} collides with an identifier the generated proxy introduces for a callback that answers back (${[...answerReserved].join(", ")}) — rename it, or drop \`@throws\` to leave the method fire-and-forget, where none of them is declared.`,
             ...at(fn.loc),
           });
         }
@@ -728,9 +773,15 @@ export const validateApi = (
       // emitted wrapper, having each passed this check on its own.
       // A `@listener` method exports no downcall at all — what it claims is the arguments
       // accessor the caller collects through, which lands in the same flat C namespace and
-      // can collide with an ordinary method just as readily.
+      // can collide with an ordinary method just as readily. One that answers back claims a
+      // second, exactly as an async method claims both halves of its pair.
       const symbols = iface.callback
-        ? [`${iface.name}_${upperFirst(fn.name)}_Args`]
+        ? [
+            `${iface.name}_${upperFirst(fn.name)}_Args`,
+            ...(twoWay(fn)
+              ? [`${iface.name}_${upperFirst(fn.name)}_Return`]
+              : []),
+          ]
         : fn.async
           ? [
               `${iface.name}_${upperFirst(fn.name)}_Start`,

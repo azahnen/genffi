@@ -186,22 +186,28 @@ The handle arrives inside the future, not in the `try` header, so it has to be c
 
 ## Callbacks
 
-### A callback cannot answer back
+### A callback that answers back must be `@throws`
 
-**Symptom.** Generation reports **CB001** for a `@listener` method that returns a value, is
-`@throws` or is `@optional`, or **CB002** for one returning a `Promise`.
+**Symptom.** Generation reports **CB001** for a `@listener` method that returns a value or is
+`@optional` without also being `@throws`, **CB006** for one answering with a `@handle` or a
+`@fold`, or **CB002** for one returning a `Promise`.
 
-**Cause.** Deliberate, for now. A callback is fire-and-forget: the library appends the
-invocation to a queue and the calling goroutine carries on, so there is no moment at which a
-value or an error could travel back. Supporting it means a blocking post on the Go side and
-a `<Iface>_<Method>_Return` export on the C side — a real feature rather than a relaxed
-rule, so it is refused rather than half-supported.
+**Cause.** A callback that answers back parks the emitting goroutine until the answer arrives,
+and that round trip fails in ways a fire-and-forget post cannot: the registration may already
+be closed, the queue may have been shut down, and your own implementation may throw. A method
+carrying a value has nowhere to report any of it, and the wrapper would have to hand the Go
+implementation an invented zero — so `@throws` is required rather than optional, which also
+keeps `_Return`'s error leg unconditional.
 
-**Workaround.** Hand results back through a method on a non-listener interface: the listener
-tells you something happened, and you ask for the answer.
+`CB006` is the direction. An answer travels _inwards_, so a `@handle` would be the caller
+choosing an index into the library's own table and a `@fold` is a navigation chain rather than a
+value. `CB002` is the mechanism: the future registry serves downcalls, and there is no id for a
+callback to hand back through it.
 
-**Note.** It is a pure addition when it lands. Nothing in the current C ABI has to change,
-so a definitions file written against fire-and-forget keeps working.
+**Fix.** Add `@throws`, and take the `error` on the Go side. `=> void` with `@throws` is legal
+too, for a question whose answer is only whether you objected.
+
+**See** [callbacks §2](callbacks.md#2-fire-and-forget-or-answering-back).
 
 ---
 
@@ -209,14 +215,21 @@ so a definitions file written against fire-and-forget keeps working.
 
 **Symptom.** `Callback_Count()` climbs and does not come back down.
 
-**Cause.** One drain thread delivers callbacks inline, so a listener that blocks delays
-every callback behind it while the library keeps posting. It cannot _deadlock_ anything —
-the library never waits, and async is drained by a thread of its own, so a listener may even
-`join()` a future — but the queue is unbounded and the backlog is real memory.
+**Cause.** One drain thread delivers fire-and-forget callbacks inline, so a listener that blocks
+delays every callback behind it while the library keeps posting. It cannot _deadlock_ anything —
+the library is not waiting for a fire-and-forget post, and async is drained by a thread of its
+own, so a listener may even `join()` a future — but the queue is unbounded and the backlog is
+real memory.
+
+A **two-way** method is the same story with the sign flipped: the library _is_ waiting, so a slow
+one holds up the goroutine that asked rather than the ones behind it. There is no timeout, and
+`Callback_Count()` is likewise the only sign. `Callback_Shutdown()` releases every parked
+goroutine, so teardown is never what hangs.
 
 **Workaround.** Keep listener bodies short and hand anything slow to your own executor. A
-per-listener dispatch pool inside the binding is the obvious refinement and needs no ABI
-change.
+per-listener dispatch pool for the fire-and-forget path is the obvious refinement and needs no
+ABI change — two-way methods already have one, `genffi-answer`, for a different reason
+([callbacks §6](callbacks.md#a-two-way-method-runs-on-genffi-answer-instead)).
 
 ---
 

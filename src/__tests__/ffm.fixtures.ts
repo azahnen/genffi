@@ -110,6 +110,15 @@ export namespace GenApi {
      * @scoped
      */
     countSlowly: (of: Bundle, ticks: Ticks) => Promise<int>;
+
+    /**
+     * Asks the listener a question and hands back what it said, so that a two-way callback's
+     * answer is observable end to end rather than merely delivered. `@throws` on this side
+     * too, because the listener's own failure is what the Go implementation receives and it
+     * has to reach the caller from there.
+     * @throws
+     */
+    ask: (label: string, events: Events) => int;
   }
 
   /**
@@ -132,6 +141,26 @@ export namespace GenApi {
     onItem: (item: Item, encoding: Encoding) => void;
     onNames: (names: string[]) => void;
     onDone: () => void;
+
+    /**
+     * Two-way: the library waits for this one. `@throws` is the opt-in and is also where a
+     * failed round trip goes, which is why CB001 requires it of anything carrying a value.
+     *
+     * Its implementation in the test calls **back into the library**, which is the case the
+     * `genffi-answer` pool exists for: run inline on the drain thread, the nested invocation
+     * would be waiting for the very thread parked inside the downcall that posted it.
+     * @throws
+     */
+    check: (label: string) => int;
+
+    /**
+     * `@optional` and `@throws` at once, so that absence and failure are distinguishable at
+     * the far end: an empty `Optional` is an answer the caller chose, and an exception is the
+     * round trip not producing one.
+     * @optional
+     * @throws
+     */
+    resolve: (key: string) => string;
   }
 
   /**

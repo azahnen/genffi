@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { generateApi } from "../../common/api.ts";
+import { generateApi, twoWay } from "../../common/api.ts";
 import { exportsOf } from "../../common/exports.ts";
 import { callbackOrdinals, generateCgoWrapper } from "../cgo.ts";
 import { generateGoStubs } from "../stubs.ts";
@@ -41,6 +41,8 @@ describe("the @listener tag", () => {
     ]);
   });
 
+  // One ordinal per *method*, so a two-way method's `_Args` and `_Return` share one — it
+  // names what the caller is being asked, not which half of the exchange is running.
   it("should number every callback method by declaration index", () => {
     expect([...callbackOrdinals(api)]).toEqual([
       ["Events.onProgress", 0],
@@ -48,7 +50,19 @@ describe("the @listener tag", () => {
       ["Events.onFrame", 2],
       ["Events.onLabels", 3],
       ["Events.onDone", 4],
+      ["Events.confirm", 5],
+      ["Events.quota", 6],
+      ["Events.sign", 7],
+      ["Events.lookup", 8],
     ]);
+  });
+
+  it("should read @throws off a callback method as answering back", () => {
+    const events = api.interfaces.find((i) => i.name === "Events");
+
+    expect(
+      events?.functions.filter((f) => twoWay(f)).map((f) => f.name),
+    ).toEqual(["confirm", "quota", "sign", "lookup"]);
   });
 });
 
@@ -172,17 +186,186 @@ describe("what a @listener interface does *not* produce", () => {
   });
 });
 
+/**
+ * A callback that answers back. `@throws` is the whole of the opt-in — CB001 requires it of
+ * anything carrying a value — and what it buys is a blocking post: the goroutine that called
+ * the listener parks until the caller's `_Return` arrives.
+ *
+ * The mirror of the accessor above, and the direction is the whole difference. An argument goes
+ * *out* under the mapping a return value has and becomes the caller's to free; an answer comes
+ * *in* under the mapping a parameter has and stays the caller's. So every converter here is
+ * one a downcall parameter already goes through.
+ */
+describe("a two-way callback", () => {
+  it("should park the emitting goroutine and unpack what came back", () => {
+    expect(clib)
+      .toContain(`func (recv *cbEvents) Quota(bytes int64) (int32, error){
+	answer, delivered := postCallbackAnswer(recv.id, 6, []any{bytes})
+	if !delivered {
+		var zero int32
+		return zero, fmt.Errorf("callback %s was not delivered: the listener is closed, or the callback queue has been shut down", "Quota")
+	}
+	value, _ := answer.value.(int32)
+	return value, answer.err
+}`);
+  });
+
+  // The `!delivered` arm is what `@throws` is for: a round trip that never happened has no
+  // value to report, so the error is the only honest answer and there is nowhere else to put
+  // it. `var zero T` rather than a literal, because no one literal fits every return type.
+  it("should report an undelivered round trip as the error the tag asked for", () => {
+    expect(clib).toContain("var zero []byte");
+    expect(clib).toContain("var zero string");
+  });
+
+  // No value, so no `zero` and no assertion — the error leg alone, which is the shape that
+  // would break a body built by always declaring a value.
+  it("should carry an error and nothing else when the method returns void", () => {
+    expect(clib).toContain(`func (recv *cbEvents) Confirm(subject string) error{
+	answer, delivered := postCallbackAnswer(recv.id, 5, []any{subject})
+	if !delivered {
+		return fmt.Errorf("callback %s was not delivered: the listener is closed, or the callback queue has been shut down", "Confirm")
+	}
+	return answer.err
+}`);
+  });
+
+  it("should take a scalar answer by value, as a parameter would", () => {
+    expect(bodyOf("Events_Quota_Return")?.trim()).toBe(
+      "returnCallback(inv, callbackAnswer{value: int32(value), err: goError(err)})",
+    );
+  });
+
+  // Length-carrying inbound: `value_length` by value, not the `*C.size_t` the *outbound*
+  // accessor writes through. NUL bytes survive for the same reason they do going out.
+  it("should take a length-carrying answer with its length beside it", () => {
+    expect(clib).toContain(
+      "func Events_Sign_Return(inv int64, value *C.char, value_length C.size_t, err *C.char)",
+    );
+    expect(bodyOf("Events_Sign_Return")?.trim()).toBe(
+      "returnCallback(inv, callbackAnswer{value: C.GoBytes(unsafe.Pointer(value), C.int(value_length)), err: goError(err)})",
+    );
+  });
+
+  it("should keep @optional and @throws as separate legs", () => {
+    expect(clib).toContain(
+      "func Events_Lookup_Return(inv int64, value *C.char, ok C.short, err *C.char)",
+    );
+    expect(bodyOf("Events_Lookup_Return")).toContain("ok: ok == 1");
+    expect(clib).toContain(
+      "func (recv *cbEvents) Lookup(key string) (string, bool, error)",
+    );
+  });
+
+  // NULL is success, and `C.GoString` copies — so the string stays the caller's to free,
+  // exactly as a downcall parameter's does.
+  it("should read the error leg as a borrowed string", () => {
+    expect(clib).toContain(`func goError(err *C.char) error {
+	if err == nil {
+		return nil
+	}
+
+	return errors.New(C.GoString(err))
+}`);
+    expect(clib).toContain(`import "errors"`);
+  });
+
+  // An invocation is not over when its arguments have been collected: the goroutine is still
+  // parked, so `Callback_Unregister`'s drain wait has to cover the answer too.
+  it("should hold the slot open until the answer arrives", () => {
+    expect(clib).toContain(`	if slot.answer != nil {
+		return slot
+	}`);
+  });
+});
+
+describe("what a fire-and-forget-only api does *not* get", () => {
+  // The same fixture with every answer taken back off it, so the *only* difference between
+  // this wrapper and the one above is whether anything asks a question. Derived rather than
+  // written as a second fixture, because a second fixture could drift into differing in some
+  // other way and still pass.
+  const plain = (() => {
+    const api = generateApi(source);
+
+    for (const i of api.interfaces.filter((i) => i.callback)) {
+      for (const f of i.functions) {
+        f.throws = false;
+        f.returnOptional = false;
+        f.returnType = "void";
+      }
+    }
+
+    return generateCgoWrapper(
+      "m",
+      api,
+      "example/internal/clib",
+      "example/api",
+      "example.com/mod",
+      [],
+      {},
+    ).files[0].content;
+  })();
+
+  // The point of emitting the answer machinery conditionally: a definitions file that asks no
+  // questions produces exactly the text it produced before answers existed.
+  it("should emit none of the answer machinery", () => {
+    for (const symbol of [
+      "callbackAnswer",
+      "postCallbackAnswer",
+      "returnCallback",
+      "enqueueCallback",
+      "goError",
+      "_Return",
+    ]) {
+      expect(plain).not.toContain(symbol);
+    }
+  });
+
+  // `takeCallback` is the one shared function the two shapes both go through, so it is where
+  // a conditional splice would be most likely to leak.
+  it("should keep takeCallback free of the answer branch", () => {
+    expect(plain).not.toContain("slot.answer");
+    expect(plain).toContain("args := takeCallback(inv).args");
+  });
+});
+
 describe("the descriptors", () => {
+  // Both halves of a two-way method carry the same ordinal and are told apart by `phase`,
+  // which is what stops the Java binding emitting two `switch` cases with one label.
   it("should describe each accessor with its global ordinal", () => {
     const upcalls = exportsOf(api).exports.filter((e) => e.upcall);
 
-    expect(upcalls.map((e) => [e.symbol, e.upcall?.ordinal])).toEqual([
-      ["Events_OnProgress_Args", 0],
-      ["Events_OnBlob_Args", 1],
-      ["Events_OnFrame_Args", 2],
-      ["Events_OnLabels_Args", 3],
-      ["Events_OnDone_Args", 4],
+    expect(
+      upcalls.map((e) => [e.symbol, e.upcall?.ordinal, e.upcall?.phase]),
+    ).toEqual([
+      ["Events_OnProgress_Args", 0, "args"],
+      ["Events_OnBlob_Args", 1, "args"],
+      ["Events_OnFrame_Args", 2, "args"],
+      ["Events_OnLabels_Args", 3, "args"],
+      ["Events_OnDone_Args", 4, "args"],
+      ["Events_Confirm_Args", 5, "args"],
+      ["Events_Confirm_Return", 5, "return"],
+      ["Events_Quota_Args", 6, "args"],
+      ["Events_Quota_Return", 6, "return"],
+      ["Events_Sign_Args", 7, "args"],
+      ["Events_Sign_Return", 7, "return"],
+      ["Events_Lookup_Args", 8, "args"],
+      ["Events_Lookup_Return", 8, "return"],
     ]);
+  });
+
+  it("should carry the answer's legs in the order _Return declares them", () => {
+    const lookup = exportsOf(api).exports.find(
+      (e) => e.symbol === "Events_Lookup_Return",
+    );
+
+    expect(lookup?.params.map((p) => p.kind)).toEqual([
+      "inv",
+      "value",
+      "rok",
+      "rerr",
+    ]);
+    expect(lookup?.returns).toEqual({ kind: "void" });
   });
 
   it("should carry the invocation id and one out-parameter per argument", () => {

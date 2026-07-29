@@ -20,23 +20,45 @@ export namespace GenApi {
   };
 
   /**
-   * A listener whose methods each try to say something back. Three shapes, one diagnostic
-   * apiece, because the fix differs for each and none of them is a typo.
+   * A listener whose methods try to answer back without the `@throws` that makes the round
+   * trip legal, and two that answer with something no answer can carry.
+   *
+   * `fallible` is the shape that is *fine* — `=> void` with `@throws`, a two-way callback
+   * carrying an error and no value — and is here so that the accepted half of the rule is
+   * pinned by the same fixture as the rejected half.
    * @listener
    */
   export interface Answers {
-    /** Non-void: there is no moment at which the value could travel back. */
+    /** A value with nowhere to report a failed round trip (CB001). */
     ask: (question: string) => string;
 
-    /** @throws */
+    /**
+     * Absence is answering back too, so it needs `@throws` just the same — and both halves
+     * are named, because this is two reasons rather than one (CB001).
+     * @optional
+     */
+    maybe: () => bigint;
+
+    /** Legal: the answer is an error, and there is no value to invent. @throws */
     fallible: (name: string) => void;
 
-    /** @optional */
-    maybe: () => bigint;
+    /**
+     * A `@handle` travels back inwards, which would be the caller picking an index into the
+     * library's own table (CB006).
+     * @throws
+     */
+    pick: () => Session;
+
+    /**
+     * A `@fold` is a navigation chain rather than a value, so nothing can carry it (CB006).
+     * @throws
+     */
+    narrow: () => Viewer;
   }
 
   /**
-   * Asked to be asynchronous, which every callback already is.
+   * Asked to be asynchronous. A callback that answers does so by blocking — the future
+   * registry is for downcalls and has no id to hand a listener.
    * @listener
    */
   export interface Deferred {
@@ -71,6 +93,9 @@ export namespace GenApi {
     take: (one: Answers) => void;
     reachable: (a: Deferred, b: Nested) => void;
 
+    /** Keeps `Session` reachable, so `Answers.pick` is the only thing reported about it. */
+    open: () => Session;
+
     /**
      * `@scoped` with no listener to scope. The tag asserts something about a parameter that
      * is not there, so it generates nothing and silently means nothing (CB005).
@@ -90,6 +115,11 @@ export namespace GenApi {
   /** @fold */
   export interface Viewer {
     peek: () => string;
+  }
+
+  /** @handle */
+  export interface Session {
+    label: () => string;
   }
 
   /** A listener as a struct field, where the C struct carries every field by value. */

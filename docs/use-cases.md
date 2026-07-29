@@ -195,18 +195,21 @@ export interface Syncs {
 
 No function pointers cross — the library queues each invocation and the binding drains it
 on one daemon thread, which is what lets Java, Node and hand-written C share a mechanism.
-Every method returns `void` and is fire-and-forget; the arguments cross under the mapping
-their own type already has, so the caller frees them exactly as it frees a return value.
+A method returning `void` is fire-and-forget; the arguments cross under the mapping their own
+type already has, so the caller frees them exactly as it frees a return value. A method carrying
+`@throws` **answers back** instead — the library waits, and the answer crosses inwards under the
+mapping a _parameter_ has, staying the caller's memory.
 
-Composes with handles, folds and the command bus alike. It does **not** compose with
-anything that answers back (CB001, CB002) or with any position but an inbound parameter
-(CB003).
+Composes with handles, folds and the command bus alike, and a two-way listener may call into the
+library from its own body. It does **not** compose with a value that has nowhere to report a
+failed round trip (CB001), an answer that is a `@handle` or a `@fold` (CB006), a `Promise`
+(CB002), or any position but an inbound parameter (CB003).
 
 **Shown by:** `SyncEvents` in
-[`examples/callback-model.ts`](../examples/callback-model.ts).
+[`examples/callback-model.ts`](../examples/callback-model.ts), whose `mayReplace` is the
+two-way one.
 **Depends on:** [callbacks](callbacks.md), and see
-[known limitations](known-limitations.md#callbacks) for the back-pressure and two-way
-caveats.
+[known limitations](known-limitations.md#callbacks) for the back-pressure caveat.
 
 ---
 

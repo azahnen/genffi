@@ -446,28 +446,61 @@ describe("validateApi", () => {
     const messagesFor = (code: string) =>
       found.filter((d) => d.code === code).map((d) => d.message);
 
-    it("should report each way a callback tries to answer back (CB001)", () => {
+    // A callback that answers back parks the emitting goroutine until the answer arrives, so
+    // the round trip has failure modes a fire-and-forget post does not. `@throws` is where
+    // they go, and CB001 is what requires it of anything carrying a value.
+    it("should require @throws of a callback that answers back (CB001)", () => {
       const messages = messagesFor("CB001");
 
-      expect(messages).toHaveLength(3);
-      expect(messages.join("\n")).toContain("`Answers.ask` returns `string`");
-      expect(messages.join("\n")).toContain("`Answers.fallible` is `@throws`");
+      expect(messages).toHaveLength(2);
+      expect(messages.join("\n")).toContain(
+        "`Answers.ask` returns `string` but is not `@throws`",
+      );
       // Both halves named, because `@optional` on a value-returning method is two reasons
       // rather than one and a message naming only the first reads like the fix is smaller
       // than it is.
       expect(messages.join("\n")).toContain(
-        "`Answers.maybe` returns `bigint` and is `@optional`",
+        "`Answers.maybe` returns `bigint` and is `@optional` but is not `@throws`",
       );
     });
 
-    // Kept apart from CB001 because the author is asking for something they already have,
-    // which is a different mistake from asking for something that cannot exist.
+    // The accepted half of the same rule, pinned here so that narrowing CB001 cannot quietly
+    // go too far: `=> void` with `@throws` is a two-way callback carrying an error and no
+    // value, which is exactly the shape the tag is for.
+    it("should accept a @throws callback that answers with an error alone", () => {
+      expect(messagesFor("CB001").join("\n")).not.toContain(
+        "`Answers.fallible`",
+      );
+      expect(messagesFor("CB006").join("\n")).not.toContain(
+        "`Answers.fallible`",
+      );
+    });
+
+    // The answer travels *inwards*, which is the direction `checkType` does not check a
+    // return type in — so without CB006 neither of these is reported by anything at all.
+    it("should reject an answer nothing can carry inwards (CB006)", () => {
+      const messages = messagesFor("CB006");
+
+      expect(messages).toHaveLength(2);
+
+      const handle = messages.find((m) => m.includes("`Answers.pick`"));
+      expect(handle).toContain("is a `@handle`");
+      expect(handle).toContain("index into the library's own handle table");
+
+      const fold = messages.find((m) => m.includes("`Answers.narrow`"));
+      expect(fold).toContain("is a `@fold`");
+      expect(fold).toContain("no C representation");
+    });
+
+    // Kept apart from CB001 because the author is reaching for the answer-back shape and
+    // picking the spelling an ordinary method would use for it, which is a different mistake
+    // from asking for an answer with nowhere to report a failure.
     it("should report an async callback separately (CB002)", () => {
       const messages = messagesFor("CB002");
 
       expect(messages).toHaveLength(1);
       expect(messages[0]).toContain("`Deferred.later`");
-      expect(messages[0]).toContain("already non-blocking");
+      expect(messages[0]).toContain("the future registry is for *downcalls*");
     });
 
     it("should report every position but an inbound parameter (CB003)", () => {

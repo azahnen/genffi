@@ -12,6 +12,8 @@ exports[`examples/callback-model.ts > should extract the documented shape 1`] = 
         "onEntry",
         "onBlob",
         "onFinished",
+        "mayReplace throws",
+        "renameTo throws optional",
       ],
       "name": "SyncEvents",
       "tags": [

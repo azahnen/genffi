@@ -1,6 +1,19 @@
 import type { ApiType, FunctionType, Type, VarType } from "./api.ts";
+import { twoWay } from "./api.ts";
 import { foldOrder, needsLength } from "./lang.ts";
 import { firstLetterUpperCase } from "./schema.ts";
+
+/**
+ * What a two-way callback's answer is called in `<Iface>_<Method>_Return`, and therefore what
+ * its length companion is called too (`value_length`, the same `<name>_length` convention
+ * every length-carrying parameter follows).
+ *
+ * Shared rather than spelled twice: the Go export declares the parameter and the Java binding
+ * passes it, and a disagreement between the two would be a linker-level argument mismatch
+ * rather than a compile error. It cannot collide with anything the author wrote — `_Return`
+ * takes none of the method's declared parameters.
+ */
+export const ANSWER = "value";
 
 /**
  * The C ABI as data, independent of any emitter.
@@ -41,7 +54,20 @@ export type ExportParam =
    * library writes it, the caller reads it and owns whatever it points at, exactly as
    * for a return value.
    */
-  | { kind: "out"; v: VarType };
+  | { kind: "out"; v: VarType }
+  /**
+   * `ok short` on a two-way callback's `_Return` — the caller's answer to an `@optional`
+   * method. Distinct from `cok`, and the direction is the whole of why: that one is a
+   * pointer to the caller's storage for the library to write, and this one is the answer
+   * itself, arriving by value.
+   */
+  | { kind: "rok" }
+  /**
+   * `err *C.char` on a two-way callback's `_Return`, NULL when the callback succeeded.
+   * One indirection shallower than `cerr` for the same reason `rok` is not `cok`: the
+   * library reads this rather than writing it, and the string stays the caller's to free.
+   */
+  | { kind: "rerr" };
 
 export type ExportReturn =
   | { kind: "void" }
@@ -84,8 +110,13 @@ export type CExport = {
    * arguments. `ordinal` is the global method ordinal `Callback_Next` reports, assigned
    * by declaration index across every `@callback` interface — part of the ABI, so append
    * only.
+   *
+   * `phase` distinguishes the two exports a **two-way** method claims, which share one
+   * ordinal because the ordinal names the *method*: `args` collects the arguments,
+   * `return` carries the caller's answer back. The same split `Phase` describes for an
+   * async pair, and for the same reason — one declared method, two C calls.
    */
-  upcall?: { ordinal: number };
+  upcall?: { ordinal: number; phase: "args" | "return" };
 };
 
 /** How a `@fold` type is reached from the root handle. */
@@ -122,8 +153,10 @@ export const exportsOf = (api: ApiType): Exports => {
   let ordinal = 0;
   for (const i of api.interfaces.filter((i) => i.callback)) {
     for (const f of i.functions) {
+      const symbol = `${firstLetterUpperCase(i.name)}_${firstLetterUpperCase(f.name)}`;
+
       exports.push({
-        symbol: `${firstLetterUpperCase(i.name)}_${firstLetterUpperCase(f.name)}_Args`,
+        symbol: `${symbol}_Args`,
         iface: i.name,
         func: f,
         params: [
@@ -131,8 +164,36 @@ export const exportsOf = (api: ApiType): Exports => {
           ...f.params.map((v) => ({ kind: "out" as const, v })),
         ],
         returns: { kind: "void" },
-        upcall: { ordinal },
+        upcall: { ordinal, phase: "args" },
       });
+
+      // A two-way method claims a second export, emitted immediately after the accessor it
+      // belongs with. The error leg is unconditional: `twoWay` *is* `@throws`, so every
+      // answer has somewhere to put a failure and the argument list has one shape rather
+      // than one per combination of tags.
+      if (twoWay(f)) {
+        exports.push({
+          symbol: `${symbol}_Return`,
+          iface: i.name,
+          func: f,
+          params: [
+            { kind: "inv" },
+            ...(f.returnType === "void"
+              ? []
+              : [
+                  {
+                    kind: "value" as const,
+                    v: { name: ANSWER, type: f.returnType },
+                  },
+                ]),
+            ...(f.returnOptional ? [{ kind: "rok" as const }] : []),
+            { kind: "rerr" as const },
+          ],
+          returns: { kind: "void" },
+          upcall: { ordinal, phase: "return" },
+        });
+      }
+
       ordinal += 1;
     }
   }

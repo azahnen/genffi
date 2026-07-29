@@ -423,6 +423,13 @@ const paramLayouts =
         return needsLength(p.v.type)
           ? ["C_POINTER", "C_POINTER"]
           : ["C_POINTER"];
+      // A two-way callback's answer, which travels the other way: the library reads these
+      // rather than writing them, so both are by value. `rerr` is still a pointer — it is a
+      // `const char *` — but one indirection shallower than the `**C.char` cerr is.
+      case "rok":
+        return ["C_SHORT"];
+      case "rerr":
+        return ["C_POINTER"];
       // clen, cok and cerr are all out-parameters, i.e. pointers to caller storage.
       default:
         return ["C_POINTER"];
@@ -700,9 +707,248 @@ const collectArg = (lang: JavaLang, v: VarType): CollectedArg => {
 };
 
 /**
+ * The Java zero of an answer type. It initializes `value` before the listener runs, so the
+ * `_Return` on the failure path has something well-defined to send — the library ignores it,
+ * because `err` is non-NULL, but the marshalling still has to happen.
+ *
+ * Only the primitives need a real zero. Every reference shape starts `null` and
+ * `answerToC` is what tolerates it, which is the half that cannot be done here: an enum has
+ * no null ordinal and a struct crosses by value, so neither has a Java zero worth writing.
+ */
+const zeroAnswer = (lang: JavaLang, type: Type): string => {
+  if (type === "boolean") {
+    return "false";
+  }
+  if (type === "bigint") {
+    return "0L";
+  }
+  if (type === "int") {
+    return "0";
+  }
+  if (type === "number") {
+    return "0.0";
+  }
+
+  return "null";
+};
+
+/**
+ * An answer as the C argument to send it as — `toC`'s counterpart for the one path that has to
+ * survive a `null`.
+ *
+ * The difference is the failure path. A listener that threw never produced a value, so every
+ * reference shape arrives here `null`, and two of them would otherwise not survive it: an enum
+ * has no ordinal to read and a struct crosses **by value**, so there is no NULL to pass. Zeroed
+ * storage is what a by-value struct's nothing looks like, and `0` is an ordinal the enum
+ * certainly declares — neither is ever read, because `err` is what the library looks at first.
+ */
+const answerToC = (lang: JavaLang, type: Type, expr: string): string => {
+  if (lang.isArray(type)) {
+    return `array$${lang.elem(type)}(arena, ${expr})`;
+  }
+  if (type === "string") {
+    return `str(arena, ${expr})`;
+  }
+  if (type === "Uint8Array") {
+    return `bytes(arena, ${expr})`;
+  }
+  // Its JSON encoding, and from there the `Uint8Array` path unchanged.
+  if (lang.isModel(type)) {
+    return `${expr} == null ? MemorySegment.NULL : bytes(arena, json$write(${expr}))`;
+  }
+  if (type === "boolean") {
+    return `(short) (${expr} ? 1 : 0)`;
+  }
+  if (lang.isEnum(type)) {
+    return `${expr} == null ? 0 : ${expr}.ordinal()`;
+  }
+  if (lang.isStruct(type)) {
+    return `${expr} == null ? arena.allocate(${type}$LAYOUT) : ${type}$write(arena, ${expr})`;
+  }
+
+  return expr;
+};
+
+/**
+ * The Java statement that calls one two-way listener method and records what it answered.
+ *
+ * Three shapes, and `@optional` is what separates them: a plain answer assigns `value`, an
+ * `@optional` one unwraps the `Optional` into `value` and `ok`, and an `@optional` **void**
+ * method has only presence to report, so the boolean the interface returns *is* `ok`.
+ */
+const answerCall = (lang: JavaLang, e: CExport, call: string): string[] => {
+  const { returnType, returnOptional } = e.func;
+
+  if (returnType === "void") {
+    return returnOptional ? [`ok = ${call};`] : [`${call};`];
+  }
+
+  if (!returnOptional) {
+    return [`value = ${call};`];
+  }
+
+  // `orElse` rather than `get`, because the absent branch still has to leave `value` at
+  // something marshallable — and the zero it falls back to is the same one the failure path
+  // starts from.
+  return [
+    `${lang.optional(returnType)} got = ${call};`,
+    `ok = got.isPresent();`,
+    `value = got.orElse(${zeroAnswer(lang, returnType)});`,
+  ];
+};
+
+/**
+ * The pool two-way callbacks run on, and one `<Iface>_<Method>$answer` per method that
+ * answers.
+ *
+ * **The pool is the deadlock fix, not an optimization.** A two-way callback parks a goroutine
+ * in the library until its `_Return` arrives, so whichever thread runs the listener must not be
+ * the thread that has to deliver that answer. Run inline on the drain thread, a listener whose
+ * body calls back into the library — a perfectly ordinary thing to write — would post an
+ * invocation that only the drain thread could pick up, while the drain thread sat inside the
+ * downcall waiting for it. Handing the listener to a pool leaves the drain loop free, so the
+ * nested invocation is picked up and answered and the whole nest unwinds.
+ *
+ * Cached and unbounded, so there is no nesting depth at which the fix stops working; daemon, so
+ * an unanswered callback never keeps the JVM alive. Emitted only when the api declares a
+ * two-way method, which is why a fire-and-forget binding still starts exactly one thread.
+ *
+ * What it costs is the guarantee that callbacks never overlap: a two-way listener's body can now
+ * run alongside a one-way callback posted after it. Order *per emitting goroutine* survives,
+ * because the library is parked and cannot post that goroutine's next invocation until this one
+ * is answered — see `docs/callbacks.md` §6.
+ */
+const answersRuntime = (answering: CExport[], lang: JavaLang): string => {
+  const methods = answering
+    .map((e) => {
+      const base = e.symbol.replace(/_Return$/, "");
+      const { returnType, returnOptional } = e.func;
+      const returns = returnType !== "void";
+
+      const params = e.func.params.map((p) => `${lang.type(p.type)} ${p.name}`);
+
+      // `listener$` rather than `target`, which is `dispatch$`'s name for the same object: a
+      // declared parameter may legitimately be called `target`, and here it would be in scope
+      // beside it. The `$` is what keeps it out of the way, as everywhere else in this class.
+      const call = `((${e.iface}) listener$).${e.func.name}(${e.func.params
+        .map((p) => p.name)
+        .join(", ")})`;
+
+      // Built from the descriptor rather than from the declared shape, so the argument list
+      // cannot drift from the `FunctionDescriptor` the same descriptor produced — a mismatch
+      // there is a linker-level corruption rather than a compile error.
+      //
+      // **Every argument is bound to a typed local first**, and that is not tidiness.
+      // `invokeExact` is signature-polymorphic and matches on the *static* types at the call
+      // site, and a conditional expression in that position is a poly expression: javac types
+      // `err == null ? MemorySegment.NULL : str(arena, err)` as `Object` and the handle throws
+      // `WrongMethodTypeException` at the first call. A local with a declared type is what
+      // pins it, which is the same reason `lang.carrier` exists at all.
+      const locals: string[] = [];
+      const args = e.params.flatMap((p) => {
+        if (p.kind === "inv") {
+          return ["inv"];
+        }
+
+        if (p.kind === "value") {
+          locals.push(
+            `${lang.carrier(p.v.type)} value$ = ${answerToC(lang, p.v.type, "value")};`,
+          );
+
+          if (!needsLength(p.v.type)) {
+            return ["value$"];
+          }
+
+          // A model answer's length measures its *encoding*, so the bytes have to exist before
+          // it can be taken — the same ordering `returnBytes` establishes on the Go side.
+          locals.push(
+            lang.isModel(p.v.type)
+              ? `long value$n = value$.byteSize();`
+              : `long value$n = ${lengthOf("value")};`,
+          );
+
+          return ["value$", "value$n"];
+        }
+
+        if (p.kind === "rok") {
+          locals.push(`short ok$ = (short) (ok ? 1 : 0);`);
+          return ["ok$"];
+        }
+
+        // `str` already answers a null with MemorySegment.NULL, so there is no branch to
+        // write here — NULL is exactly what "the callback succeeded" looks like.
+        locals.push(`MemorySegment err$ = str(arena, err);`);
+        return ["err$"];
+      });
+
+      return `
+  private static void ${base}$answer(
+      long inv, Object listener$${params.length > 0 ? `, ${params.join(", ")}` : ""}) {
+${returns ? `    ${lang.type(returnType)} value = ${zeroAnswer(lang, returnType)};\n` : ""}${returnOptional ? "    boolean ok = false;\n" : ""}    String err = null;
+
+    try {
+      if (listener$ == null) {
+        // The registration was closed between the post and this task, so there is nobody to
+        // ask. Reported as a failure rather than skipped: the goroutine is parked on an answer
+        // and something has to arrive, and a silent zero would be a fabricated one.
+        throw new IllegalStateException(
+            "the listener was unregistered before this callback could be answered");
+      }
+
+${answerCall(lang, e, call)
+  .map((l) => `      ${l}`)
+  .join("\n")}
+    } catch (Throwable t) {
+      // Everything the listener can do wrong ends up here and travels back as the error the
+      // method's @throws promised. Nothing may propagate out of this task: the thread is the
+      // pool's, there is no caller to receive it, and a goroutine is waiting.
+      err = t.toString();
+    }
+
+    try (Arena arena = Arena.ofConfined()) {
+${locals.map((l) => `      ${l}`).join("\n")}
+
+      ${base}_Return$MH.invokeExact(${args.join(", ")});
+    } catch (Throwable t) {
+      // The answer itself could not be delivered, which nothing here can retry — the arena is
+      // gone and the value with it. The parked goroutine stays parked until the queue is shut
+      // down, and Callback_Count is what shows it.
+      System.err.println("genffi: could not answer callback ${base}");
+      t.printStackTrace();
+    }
+  }
+`;
+    })
+    .join("");
+
+  return `
+
+  /**
+   * The pool two-way callbacks run on — see {@code docs/callbacks.md} §6.
+   *
+   * <p>Not the drain thread, and that is the whole point rather than a refinement. A callback
+   * that answers back parks a goroutine inside the library until its {@code _Return} arrives,
+   * so a listener run <b>on</b> the drain thread could not call back into the library: the
+   * invocation it posted would be waiting for the very thread sitting inside its downcall.
+   * Running listeners here leaves the drain loop free to pick that nested invocation up.
+   *
+   * <p>Cached and unbounded, so no nesting depth defeats it. Daemon, so an unanswered callback
+   * never holds the JVM open.
+   */
+  private static final java.util.concurrent.ExecutorService ANSWERS =
+      java.util.concurrent.Executors.newCachedThreadPool(
+          r -> {
+            Thread t = new Thread(r, "genffi-answer");
+            t.setDaemon(true);
+            return t;
+          });
+${methods}`;
+};
+
+/**
  * The consumer side of the callback queue: a registry of live listeners, one daemon thread
  * draining the library's invocations, and a `switch` over the global method ordinal that
- * collects each one's arguments and calls the listener.
+ * collects each one's arguments and either calls the listener or hands it to `ANSWERS`.
  *
  * There are no upcall stubs and no function pointers here, deliberately. The library queues
  * an invocation and this thread pulls it, which is the one mechanism Java, Node and a
@@ -714,8 +960,10 @@ const collectArg = (lang: JavaLang, v: VarType): CollectedArg => {
  * would not.
  */
 const callbacksRuntime = (exports: Exports, lang: JavaLang): string => {
+  const answering = exports.exports.filter((e) => e.upcall?.phase === "return");
+
   const cases = exports.exports
-    .filter((e) => e.upcall)
+    .filter((e) => e.upcall?.phase === "args")
     .map((e) => {
       const args = e.func.params.map((p) => collectArg(lang, p));
       const indent = (lines: string[], by: string) =>
@@ -747,6 +995,26 @@ const callbacksRuntime = (exports: Exports, lang: JavaLang): string => {
             ].join("\n")
           : `          ${call}`;
 
+      const answer = answering.find(
+        (r) => r.upcall?.ordinal === e.upcall?.ordinal,
+      );
+
+      // A two-way callback runs on the ANSWERS pool rather than here, and the invocation is
+      // not finished until its `_Return` has been made — so the whole of it, the listener call
+      // and the answer both, becomes one task. `dispatch$` returning is no longer "the
+      // callback has been delivered", which is exactly what frees the drain thread to pick up
+      // whatever the listener's own body posts.
+      // Captured directly rather than copied. `inv` is a parameter and each argument is
+      // assigned exactly once, in a `try` whose only `catch` throws — so all of them are
+      // effectively final at this point and the lambda may close over them as they are.
+      const deliver = answer
+        ? `        ANSWERS.execute(
+            () -> ${answer.symbol.replace(/_Return$/, "")}$answer(
+                inv, target${e.func.params.length > 0 ? `, ${e.func.params.map((p) => p.name).join(", ")}` : ""}));`
+        : `        if (target != null) {
+          ((${e.iface}) target).${e.func.name}(${e.func.params.map((p) => p.name).join(", ")});
+        }`;
+
       return `      case ${e.upcall?.ordinal} -> {
 ${indent(hoisted, "        ")}${hoisted.length > 0 ? "\n" : ""}
         try (Arena arena = Arena.ofConfined()) {
@@ -755,15 +1023,13 @@ ${body}
           throw rethrow(t);
         }
 
-        if (target != null) {
-          ((${e.iface}) target).${e.func.name}(${e.func.params.map((p) => p.name).join(", ")});
-        }
+${deliver}
       }`;
     })
     .join("\n\n");
 
   return `
-  //=== CALLBACKS ===
+  //=== CALLBACKS ===${answering.length > 0 ? answersRuntime(answering, lang) : ""}
 
   private static final MethodHandle Callback_Register$MH =
       downcall("Callback_Register", FunctionDescriptor.of(C_LONG_LONG));

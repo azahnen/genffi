@@ -394,6 +394,90 @@ describe("@listener interfaces", () => {
     expect(plain).not.toContain("Callback_Register");
   });
 
+  /**
+   * A two-way callback runs on a pool rather than on the drain thread, and that is the
+   * feature rather than a refinement: the library is parked waiting for the answer, so a
+   * listener whose body calls back into the library must not be occupying the one thread that
+   * could deliver the nested invocation.
+   *
+   * `ffm-build.test.ts` is where that is actually *run* — and where removing the pool hangs
+   * rather than fails. What is checked here is that the two paths are wired the way they claim.
+   */
+  describe("a two-way callback", () => {
+    it("should run on a cached daemon pool of its own", () => {
+      expect(file("Ffi")).toContain('new Thread(r, "genffi-answer")');
+      expect(file("Ffi")).toContain("newCachedThreadPool(");
+    });
+
+    it("should be handed to the pool rather than called inline", () => {
+      expect(file("Ffi")).toContain("ANSWERS.execute(");
+      expect(file("Ffi")).toContain("Events_Quota$answer(");
+    });
+
+    // Fire-and-forget delivery is untouched — it still runs inline on the drain thread, which
+    // is what keeps its ordering guarantee.
+    it("should leave a fire-and-forget method dispatched inline", () => {
+      expect(file("Ffi")).toContain("((Events) target).onBlob(name, payload);");
+    });
+
+    // Every argument bound to a typed local first. `invokeExact` matches on *static* types, and
+    // a conditional expression in that position is typed `Object` — so a ternary passed
+    // directly compiles and then throws WrongMethodTypeException on the first call.
+    it("should bind each answer argument to a typed local", () => {
+      expect(file("Ffi")).toContain("int value$ = value;");
+      expect(file("Ffi")).toContain("MemorySegment err$ = str(arena, err);");
+      expect(file("Ffi")).toContain(
+        "Events_Quota_Return$MH.invokeExact(inv, value$, err$);",
+      );
+    });
+
+    it("should unwrap an @optional answer into its two legs", () => {
+      expect(file("Ffi")).toContain("ok = got.isPresent();");
+      expect(file("Ffi")).toContain("short ok$ = (short) (ok ? 1 : 0);");
+    });
+
+    // A goroutine is parked on the answer, so every path has to reach `_Return` — a listener
+    // that threw and a registration that was closed included.
+    it("should answer even when there is nobody to ask", () => {
+      expect(file("Ffi")).toContain("if (listener$ == null) {");
+      expect(file("Ffi")).toContain("err = t.toString();");
+    });
+
+    it("should declare the interface method with its answer and throws", () => {
+      expect(file("Events")).toContain(
+        "int quota(long bytes) throws Exception;",
+      );
+      expect(file("Events")).toContain(
+        "java.util.Optional<String> lookup(String key) throws Exception;",
+      );
+      expect(file("Events")).toContain("void onDone();");
+    });
+
+    // The same fixture with every answer taken back off it, so the only difference from the
+    // binding above is whether anything asks a question — a binding with listeners and no
+    // answers keeps exactly the single-thread shape it had before answers existed.
+    it("should emit no answer pool when nothing answers back", () => {
+      const api = generateApi("src/go/__tests__/callback.fixtures.ts");
+
+      for (const i of api.interfaces.filter((i) => i.callback)) {
+        for (const f of i.functions) {
+          f.throws = false;
+          f.returnOptional = false;
+          f.returnType = "void";
+        }
+      }
+
+      const plain = generateJavaApi("plain", api, pkg, "demo").files.find((f) =>
+        f.path.endsWith("/Ffi.java"),
+      )?.content;
+
+      expect(plain).toContain("genffi-upcall");
+      expect(plain).not.toContain("genffi-answer");
+      expect(plain).not.toContain("ANSWERS");
+      expect(plain).not.toContain("$answer(");
+    });
+  });
+
   // `@scoped` is the author asserting the one thing genffi cannot infer: that the method
   // does not retain the listener. Given it, the binding can take the interface itself, so a
   // lambda can be written at the call site instead of a registration held by hand.

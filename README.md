@@ -150,9 +150,10 @@ close — `try (var reg = Progress.register(impl)) { Sync.run("/data", reg); }`.
 you asserting the method does not keep the listener, which genffi cannot see for itself, and
 in exchange the binding manages the registration and takes the interface directly.
 
-Every callback method returns `void` and is fire-and-forget in this version. Arguments cross
-under the mapping their own type already has — the same allocator and the same freer a
-return value of that type would use. See [callbacks](./docs/callbacks.md).
+A callback method returning `void` is fire-and-forget; one carrying `@throws` **answers back**,
+and the library waits for it. Arguments cross under the mapping their own type already has — the
+same allocator and the same freer a return value of that type would use — and an answer crosses
+the other way, under the mapping a parameter has. See [callbacks](./docs/callbacks.md).
 
 ### Supported types
 

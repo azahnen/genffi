@@ -3,8 +3,8 @@
  *
  * A `@listener` interface is implemented by the *caller* and called by the library, so the
  * wrapper generates a proxy that satisfies it by posting to the callback queue, and the
- * impl stubs generate nothing for it at all. It is named as a parameter, crosses as the
- * `int64` listener id, and every one of its methods returns `void`.
+ * impl stubs generate nothing for it at all. It is named as a parameter and crosses as the
+ * `int64` listener id.
  *
  * The point of the shapes below is that a callback argument crosses **exactly as a return
  * value would**, under the mapping its own type already has — so every allocator and every
@@ -19,7 +19,14 @@
  *   - an array, which is one `malloc` plus one allocation per element
  *   - a method with **no** parameters, whose accessor exists only to release the slot
  *
- * `go-build.test.ts` compiles it; `ffm-build.test.ts` is what actually runs a callback.
+ * The last four methods run the *answer* back the other way again, which inverts every
+ * sentence above: an answer is an inbound argument, so it crosses under the mapping a
+ * **parameter** has and stays the caller's memory. `@throws` is what marks them, and the four
+ * are one per leg of `_Return` — error alone, a scalar, a length-carrying value, and
+ * `@optional` beside the error.
+ *
+ * `go-build.test.ts` compiles it and drives the queue under `-race`; `ffm-build.test.ts` is
+ * what actually runs a callback, and the only thing that completes a round trip.
  */
 export namespace GenApi {
   export type int = number & { readonly __int: unique symbol };
@@ -35,9 +42,10 @@ export namespace GenApi {
   };
 
   /**
-   * Implemented by the caller. Every method returns `void` and carries neither `@throws`
-   * nor `@optional`: v1 is fire-and-forget, so there is nothing for the library to wait
-   * for and nowhere to put a failure. Anything else is reported (CB001).
+   * Implemented by the caller. A method without `@throws` is fire-and-forget — the library
+   * posts and carries on, so there is nothing to wait for and nowhere to put a failure. One
+   * *with* it answers back, which parks the emitting goroutine until the caller replies.
+   * Carrying a value without the tag is reported (CB001).
    * @listener
    */
   export interface Events {
@@ -55,6 +63,38 @@ export namespace GenApi {
 
     /** No parameters at all — the accessor exists only to release the slot. */
     onDone: () => void;
+
+    /**
+     * Two-way, carrying an error and no value: the library waits, and all it learns is
+     * whether the caller objected. The one shape where `_Return` has nothing but its
+     * error leg.
+     * @throws
+     */
+    confirm: (subject: string) => void;
+
+    /**
+     * Two-way with a scalar answer. `@throws` is not decoration here — CB001 requires it of
+     * anything carrying a value, because a round trip that never happened has no value to
+     * report and the tag is where that goes.
+     * @throws
+     */
+    quota: (bytes: bigint) => int;
+
+    /**
+     * A length-carrying answer, so `value_length` rides inbound beside it exactly as a
+     * declared `Uint8Array` parameter's does — and NUL bytes survive for the same reason.
+     * @throws
+     */
+    sign: (payload: Uint8Array) => Uint8Array;
+
+    /**
+     * `@optional` and `@throws` together, which is the shape that pins the two apart:
+     * absence is an answer the caller chose, and failure is the round trip not producing
+     * one at all.
+     * @optional
+     * @throws
+     */
+    lookup: (key: string) => string;
   }
 
   /**

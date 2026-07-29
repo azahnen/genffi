@@ -22,6 +22,7 @@ typedef struct Frame {
 	
 */
 import "C"
+import "errors"
 import "fmt"
 import "unsafe"
 import "sync"
@@ -243,6 +244,31 @@ type callbackInvocation struct {
 	listener int64
 	method   int32
 	args     []any
+	// Non-nil only for a two-way method, and the flag every branch below reads to tell the
+	// two shapes apart: it is where the caller's answer is handed back, and its presence is
+	// what says the invocation is not over when its arguments have been collected.
+	answer chan callbackAnswer
+}
+
+// What a two-way callback answered: the value, whether it was present, and what it failed
+// with. Only the legs the method declared are ever written — <Iface>_<Method>_Return's
+// argument list is what decides, and the error leg is always there because twoWay *is*
+// @throws.
+type callbackAnswer struct {
+	value any
+	ok    bool
+	err   error
+}
+
+// goError is the answer's error leg as it arrives: the caller's own string, NULL for success.
+// C.GoString copies, so the string stays the caller's to free — the same borrow a downcall
+// parameter is, because that is the direction this travels.
+func goError(err *C.char) error {
+	if err == nil {
+		return nil
+	}
+
+	return errors.New(C.GoString(err))
 }
 
 var (
@@ -323,18 +349,62 @@ func Callback_Unregister(listener int64, timeout_ms C.int) C.short {
 // than a boundary violation, there is nobody left to deliver to, and taking the process
 // for it would be wrong. Callback_Count is what makes the drop observable.
 func postCallback(listener int64, method int32, args []any) {
+	enqueueCallback(&callbackInvocation{listener: listener, method: method, args: args})
+}
+
+// enqueueCallback appends an invocation and wakes the drain, or reports false when there is
+// nobody to deliver to. Shared by the two posts so the drop policy above has one definition —
+// a two-way post drops for exactly the same reasons, and turns the false into the error its
+// @throws requires.
+func enqueueCallback(inv *callbackInvocation) bool {
 	callbacks_mu.Lock()
-	if callbacks_done || !callbacks[listener] {
+	if callbacks_done || !callbacks[inv.listener] {
 		callbacks_mu.Unlock()
-		return
+		return false
 	}
-	callbacks_queue = append(callbacks_queue, &callbackInvocation{listener: listener, method: method, args: args})
-	callbacks_inflight[listener]++
+	callbacks_queue = append(callbacks_queue, inv)
+	callbacks_inflight[inv.listener]++
 	callbacks_mu.Unlock()
 
 	select {
 	case callbacks_wake <- struct{}{}:
 	default:
+	}
+
+	return true
+}
+
+// postCallbackAnswer queues a two-way invocation and **blocks** until the caller answers it.
+// That park is the whole cost of a callback that answers back: the goroutine that called the
+// listener waits here for the generated <Iface>_<Method>_Return.
+//
+// Reports false when there is no answer to be had — the listener was not registered, or the
+// queue was shut down while this goroutine was parked. The proxy turns that into the error the
+// method's @throws requires, so a dropped round trip is reported to the implementation rather
+// than answered with an invented zero.
+//
+// Selecting on callbacks_stop is what makes Callback_Shutdown a release valve. Without it,
+// shutting the queue down would strand every goroutine parked here with nothing left that
+// could ever wake them.
+func postCallbackAnswer(listener int64, method int32, args []any) (callbackAnswer, bool) {
+	inv := &callbackInvocation{
+		listener: listener,
+		method:   method,
+		args:     args,
+		// Buffered to one, and there is only ever one send: returnCallback must not block on
+		// a goroutine that has already given up and left through callbacks_stop.
+		answer: make(chan callbackAnswer, 1),
+	}
+
+	if !enqueueCallback(inv) {
+		return callbackAnswer{}, false
+	}
+
+	select {
+	case answer := <-inv.answer:
+		return answer, true
+	case <-callbacks_stop:
+		return callbackAnswer{}, false
 	}
 }
 
@@ -350,12 +420,20 @@ func takeCallback(inv int64) *callbackInvocation {
 	if slot == nil {
 		panic(fmt.Sprintf("no pending callback with id %d: its arguments were already collected", inv))
 	}
+
+	// A two-way invocation is only *half* over here. Its arguments have been collected, but
+	// the emitting goroutine is still parked and returnCallback is what releases both the
+	// slot and the listener's inflight count — so Callback_Unregister's wait covers the whole
+	// round trip rather than just its outbound leg.
+	if slot.answer != nil {
+		return slot
+	}
 	delete(callbacks_pending, inv)
 
-	// Decremented here rather than after the listener runs, and that is exactly far enough:
-	// the caller reads the target *before* collecting the arguments, so once this reaches
-	// zero every invocation for the listener has already been bound to its object and
-	// Callback_Unregister may return.
+	// Decremented here rather than after the listener runs, and for a fire-and-forget
+	// invocation that is exactly far enough: the caller reads the target *before* collecting
+	// the arguments, so once this reaches zero every invocation for the listener has already
+	// been bound to its object and Callback_Unregister may return.
 	if callbacks_inflight[slot.listener] > 1 {
 		callbacks_inflight[slot.listener]--
 	} else {
@@ -363,6 +441,45 @@ func takeCallback(inv int64) *callbackInvocation {
 	}
 
 	return slot
+}
+
+// returnCallback hands a two-way callback's answer to the parked goroutine and releases its
+// slot — the half of the invocation takeCallback deliberately left outstanding, and what the
+// generated <Iface>_<Method>_Return calls.
+//
+// An unknown id panics, the same policy takeCallback and takeFuture apply: the caller-side
+// wrapper is what guarantees exactly one _Return per two-way invocation, so a second one is a
+// boundary violation rather than a race. The one exception is during teardown, where the
+// parked goroutine has already left through callbacks_stop — there is nothing to deliver and
+// nobody to report to, and a panic crossing the boundary mid-shutdown would be worse than
+// silence.
+func returnCallback(inv int64, answer callbackAnswer) {
+	callbacks_mu.Lock()
+
+	slot := callbacks_pending[inv]
+	if slot == nil || slot.answer == nil {
+		done := callbacks_done
+		callbacks_mu.Unlock()
+
+		if done {
+			return
+		}
+
+		panic(fmt.Sprintf("no two-way callback with id %d awaiting an answer: it was already answered, or the method is fire-and-forget", inv))
+	}
+
+	delete(callbacks_pending, inv)
+
+	if callbacks_inflight[slot.listener] > 1 {
+		callbacks_inflight[slot.listener]--
+	} else {
+		delete(callbacks_inflight, slot.listener)
+	}
+	callbacks_mu.Unlock()
+
+	// Buffered to one and the only send, so this cannot block — including on a goroutine that
+	// gave up during shutdown and is no longer receiving.
+	slot.answer <- answer
 }
 
 // Callback_Next blocks until an invocation is pending and hands back its id, writing the
@@ -461,6 +578,44 @@ func (recv *cbEvents) OnDone() {
 	postCallback(recv.id, 4, []any{})
 }
 
+func (recv *cbEvents) Confirm(subject string) error{
+	answer, delivered := postCallbackAnswer(recv.id, 5, []any{subject})
+	if !delivered {
+		return fmt.Errorf("callback %s was not delivered: the listener is closed, or the callback queue has been shut down", "Confirm")
+	}
+	return answer.err
+}
+
+func (recv *cbEvents) Quota(bytes int64) (int32, error){
+	answer, delivered := postCallbackAnswer(recv.id, 6, []any{bytes})
+	if !delivered {
+		var zero int32
+		return zero, fmt.Errorf("callback %s was not delivered: the listener is closed, or the callback queue has been shut down", "Quota")
+	}
+	value, _ := answer.value.(int32)
+	return value, answer.err
+}
+
+func (recv *cbEvents) Sign(payload []byte) ([]byte, error){
+	answer, delivered := postCallbackAnswer(recv.id, 7, []any{payload})
+	if !delivered {
+		var zero []byte
+		return zero, fmt.Errorf("callback %s was not delivered: the listener is closed, or the callback queue has been shut down", "Sign")
+	}
+	value, _ := answer.value.([]byte)
+	return value, answer.err
+}
+
+func (recv *cbEvents) Lookup(key string) (string, bool, error){
+	answer, delivered := postCallbackAnswer(recv.id, 8, []any{key})
+	if !delivered {
+		var zero string
+		return zero, false, fmt.Errorf("callback %s was not delivered: the listener is closed, or the callback queue has been shut down", "Lookup")
+	}
+	value, _ := answer.value.(string)
+	return value, answer.ok, answer.err
+}
+
 //export Events_OnProgress_Args
 	func Events_OnProgress_Args(inv int64, done *C.longlong, ratio *C.double, step *C.int, last *C.short)  {
 		args := takeCallback(inv).args
@@ -504,6 +659,55 @@ func (recv *cbEvents) OnDone() {
 //export Events_OnDone_Args
 	func Events_OnDone_Args(inv int64)  {
 		takeCallback(inv)
+	}
+
+//export Events_Confirm_Args
+	func Events_Confirm_Args(inv int64, subject **C.char)  {
+		args := takeCallback(inv).args
+		subject_arg := args[0].(string)
+		*subject = C.CString(subject_arg)
+	}
+
+//export Events_Confirm_Return
+	func Events_Confirm_Return(inv int64, err *C.char)  {
+		returnCallback(inv, callbackAnswer{err: goError(err)})
+	}
+
+//export Events_Quota_Args
+	func Events_Quota_Args(inv int64, bytes *C.longlong)  {
+		args := takeCallback(inv).args
+		bytes_arg := args[0].(int64)
+		*bytes = C.longlong(bytes_arg)
+	}
+
+//export Events_Quota_Return
+	func Events_Quota_Return(inv int64, value C.int, err *C.char)  {
+		returnCallback(inv, callbackAnswer{value: int32(value), err: goError(err)})
+	}
+
+//export Events_Sign_Args
+	func Events_Sign_Args(inv int64, payload **C.char, payload_length *C.size_t)  {
+		args := takeCallback(inv).args
+		payload_arg := args[0].([]byte)
+		*payload = (*C.char)(C.CBytes(payload_arg))
+		*payload_length = C.size_t(len(payload_arg))
+	}
+
+//export Events_Sign_Return
+	func Events_Sign_Return(inv int64, value *C.char, value_length C.size_t, err *C.char)  {
+		returnCallback(inv, callbackAnswer{value: C.GoBytes(unsafe.Pointer(value), C.int(value_length)), err: goError(err)})
+	}
+
+//export Events_Lookup_Args
+	func Events_Lookup_Args(inv int64, key **C.char)  {
+		args := takeCallback(inv).args
+		key_arg := args[0].(string)
+		*key = C.CString(key_arg)
+	}
+
+//export Events_Lookup_Return
+	func Events_Lookup_Return(inv int64, value *C.char, ok C.short, err *C.char)  {
+		returnCallback(inv, callbackAnswer{value: C.GoString(value), ok: ok == 1, err: goError(err)})
 	}
 
 

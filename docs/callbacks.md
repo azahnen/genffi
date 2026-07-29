@@ -132,27 +132,80 @@ about lifetime, not representation.
 
 ---
 
-## 2. Fire-and-forget
+## 2. Fire-and-forget, or answering back
 
-**Every callback method returns `void`, and the library never waits for it.**
+**A callback method returning `void` is fire-and-forget, and the library never waits for it.**
+`postCallback` appends to a queue and returns, and the goroutine that called the listener
+carries on. So a listener that takes a long time applies **back-pressure** — the queue grows,
+and `Callback_Count` says so — but it cannot hold the library up, because nothing on the Go
+side is waiting.
 
-| You write                | Reported |
-| ------------------------ | -------- |
-| a non-`void` return      | `CB001`  |
-| `@throws` or `@optional` | `CB001`  |
-| `Promise<T>`             | `CB002`  |
+**`@throws` makes a method two-way instead: the library asks, and waits.**
 
-There is no moment at which a value or an error could travel back: `postCallback` appends to
-a queue and returns, and the goroutine that called the listener carries on. So a listener
-that takes a long time applies **back-pressure** — the queue grows, and `Callback_Count`
-says so — but it can never deadlock the library, because nothing on the Go side is waiting.
+```ts
+/** @listener */
+export interface Progress {
+  onStep: (done: bigint, total: bigint) => void; // fire-and-forget
 
-Hand results back through a method on a non-listener interface instead.
+  /** @throws */
+  mayReplace: (file: string) => boolean; // two-way — the library waits
+}
+```
 
-> Two-way callbacks are a pure addition later — a blocking post plus a
-> `<Iface>_<Method>_Return` export — and nothing in the ABI below has to change for them.
-> They are refused rather than half-supported so that a signature which looks like it
-> answers back never silently does not.
+```go
+func (s *sync) Run(target string, progress api.Progress) {
+    progress.OnStep(0, 100)
+
+    ok, err := progress.MayReplace("a.bin")   // parks this goroutine until the caller answers
+    if err != nil {
+        return
+    }
+    if ok {
+        …
+    }
+}
+```
+
+### `@throws` is the whole of the opt-in
+
+There is no separate tag, because unlike the blocking that
+[#81](../TODO.md) describes, this one is **visible in the signature**: a value came from
+somewhere, and the generated `api.<Iface>` interface changes shape, so the Go implementation
+has to be edited to consume it.
+
+`@throws` rather than the return type alone, because the round trip fails in ways a
+fire-and-forget post cannot — the registration may already be closed, the queue may have been
+shut down, the caller's implementation may throw — and a method carrying a value has nothing to
+report those with. Hence:
+
+| You write                                   | Meaning                         |
+| ------------------------------------------- | ------------------------------- |
+| `=> void`                                   | fire-and-forget                 |
+| `=> void` + `@throws`                       | two-way, an error and no value  |
+| `=> T` + `@throws`, optionally `@optional`  | two-way, an answer and an error |
+| `=> T` or `@optional` **without** `@throws` | `CB001`                         |
+| a `@handle` or a `@fold` answer             | `CB006`                         |
+| `Promise<T>`                                | `CB002`                         |
+
+`CB006` is the direction: an answer travels _inwards_, so a `@handle` would be the caller
+picking an index into the library's own table, and a `@fold` is a navigation chain rather than
+a value.
+
+### What it costs
+
+The parked goroutine, and one shape that cannot resolve: **a two-way listener must not wait on
+something that can only happen once the same listener has been called again.** Calling _back
+into the library_ is fine and is supported deliberately — see [§6](#6-delivery-in-java), where
+the second thread pool exists for exactly that.
+
+An answer that never comes leaves the goroutine parked, with `Callback_Count` the only sign.
+There is no timeout: a slow listener is back-pressure here as much as anywhere else, and
+`Callback_Shutdown` releases every parked goroutine, so teardown is never the thing that hangs.
+
+> It landed as the pure addition this section used to promise it would be: nothing in the ABI
+> below changed, and a definitions file that asks no questions still generates exactly the
+> wrapper it generated before — the answer machinery, `_Return` included, is emitted only when
+> something declares `@throws`.
 
 ---
 
@@ -207,6 +260,30 @@ that is what releases the slot. An unknown or twice-collected id **panics**, the
 a twice-awaited future gets. A method with no parameters still has an accessor, for exactly
 that reason.
 
+Plus one more per **two-way** method, which is where the answer goes back:
+
+```c
+void Progress_MayReplace_Return(long long inv, short value, const char *err);
+```
+
+Present per shape: `value` when the method returns one, a `size_t value_length` beside it when
+that type is length-carrying, a `short ok` when the method is `@optional`, and `const char *err`
+always — NULL for success, because [`@throws` is what makes a method two-way](#2-fire-and-forget-or-answering-back).
+
+Two rules follow, and both matter more than the accessor's does, because a goroutine is parked
+on them:
+
+- The caller **MUST** call `_Return` exactly once for a two-way invocation — **including when
+  it has no listener left to dispatch to.** A registration closed between the post and the
+  dispatch is an ordinary race, but the parked goroutine is not: something has to arrive, and an
+  error saying the listener is gone is the honest one. A second `_Return` **panics**.
+- `_Args` does **not** complete a two-way invocation. `Callback_Count` keeps counting it and
+  `Callback_Unregister` keeps waiting for it until the answer arrives, so the drain wait covers
+  the whole round trip rather than its outbound leg alone.
+
+`Callback_Shutdown` releases every goroutine parked on an answer, each reporting failure to its
+implementation. It is the one thing that releases a caller that has stopped answering.
+
 ### The method ordinal is part of the ABI
 
 `Callback_Next` reports a **global** ordinal over every callback method, assigned by
@@ -241,6 +318,17 @@ rather than as a return value. The generated Java binding does all of this for y
 Length-carrying arguments carry an explicit length for the same reason they do outbound: a
 payload with a NUL in the middle has to survive, and `strlen` would truncate it.
 
+### An answer crosses the way an argument does
+
+A two-way method's answer inverts every sentence above, and consistently: it travels **inwards**,
+so it crosses under the mapping its own type has as a **parameter**, it is the _caller's_ memory,
+and the library only borrows it for the duration of the `_Return` call. That is the same contract
+a downcall argument has — _what you pass stays yours_ — so memory-ownership needs no new rule for
+this direction either, only a new place it applies.
+
+Which means `err` is yours to free too, and the library has copied whatever it needed before
+`_Return` returns.
+
 ---
 
 ## 6. Delivery, in Java
@@ -248,14 +336,13 @@ payload with a NUL in the middle has to survive, and `strlen` would truncate it.
 The generated `Ffi` starts **one daemon thread** named `genffi-upcall` on the first
 registration — so a consumer that never registers anything starts no thread, the same way a
 synchronous binding starts no await pool. It blocks in `Callback_Next`, collects the
-arguments, and calls your listener **inline**.
+arguments, and calls your fire-and-forget listener methods **inline**.
 
 What follows from that:
 
-- **Calls never overlap**, and arrive in the order the library made them. A pool would be
-  faster and would not.
+- **Fire-and-forget calls never overlap**, and arrive in the order the library made them.
 - **A slow listener delays the ones behind it** and grows the library's queue. It cannot
-  deadlock anything, because the library is not waiting.
+  hold the library up, because the library is not waiting.
 - **It is not the thread async uses.** `Ffi_WaitAny` is drained by `genffi-await`, a thread of
   its own, precisely so that a listener which awaits a future is merely slow rather than
   blocking the thread that has to notice the completion. Two drains, one job each.
@@ -269,13 +356,54 @@ What follows from that:
 The arguments are collected **whether or not the listener is still registered**, because the
 accessor is what releases the library's slot.
 
-> `Enforced by:` `src/common/api.ts` (the tags), `src/common/validate.ts` (CB001–CB005),
-> `src/common/exports.ts` (`upcall`), `src/go/cgo.ts` (`callbacksUtil`, `intfaceToProxy`,
-> `callbackArgs`), `src/java/api.ts` (`generateCallback`, `scopedOverload`),
-> `src/java/ffi.ts` (`callbacksRuntime`) · `src/go/__tests__/callback.test.ts`,
-> `src/java/__tests__/api.test.ts`, `src/__tests__/go-build.test.ts` — which runs the queue
-> under `-race` — and `src/__tests__/ffm-build.test.ts`, which is the only thing that
-> delivers a callback to real Java through the real library. The two timing rules are pinned
-> there and only there: that `close()` waits for the backlog, and that a `@scoped` async
-> method releases on the future rather than on the call, so `join()` returning implies every
-> callback has already been delivered.
+### A two-way method runs on `genffi-answer` instead
+
+A second daemon pool, emitted only when the api declares a method that answers back. **This is
+not an optimization — it is what makes the feature usable.**
+
+A two-way callback parks a goroutine in the library until its `_Return` arrives, so whichever
+thread runs your listener must not be the thread that has to deliver that answer. Run inline on
+the drain thread, a listener whose body called back into the library would post an invocation
+that only the drain thread could pick up, while the drain thread sat inside the downcall waiting
+for it:
+
+```
+  inline (deadlock)                     on the pool (works)
+
+  drain ──> listener                    drain ────> pool ──> listener
+              └─> downcall                 │                   └─> downcall
+                    └─> library parks      │                         └─> library parks
+        ▲                    │             └──> picks the nested one up ──> pool ──> answers
+        └── the only thread ─┘                                                  └─> unwinds
+            that could deliver
+```
+
+So, concretely:
+
+- **You may call into the library from a two-way listener.** That is the whole reason the pool
+  is there, and `ffm-build.test.ts` pins it by doing exactly that.
+- **The pool is cached and unbounded**, so no nesting depth defeats it, and daemon, so an
+  unanswered callback never holds the JVM open.
+- **"Calls never overlap" weakens to "in order per emitting goroutine."** A two-way listener's
+  body can run alongside a fire-and-forget callback posted after it. Order within one emitting
+  goroutine survives regardless, because the library is parked and cannot post that goroutine's
+  next invocation until this one is answered — and two goroutines never had an order to promise.
+- **Whatever you throw becomes the implementation's `error`**, carried as
+  `Throwable.toString()` — the class name included, because a `NullPointerException`'s message
+  is routinely null and "it failed but I cannot say what with" is the one answer worth never
+  producing.
+- **`_Return` is made on every path**, including when the registration was closed before the
+  task ran. A goroutine is waiting, so an answer always arrives.
+
+> `Enforced by:` `src/common/api.ts` (the tags, and `twoWay`), `src/common/validate.ts`
+> (CB001–CB006), `src/common/exports.ts` (`upcall`, `ANSWER`), `src/go/cgo.ts`
+> (`callbacksUtil`, `intfaceToProxy`, `callbackArgs`, `callbackReturn`), `src/java/api.ts`
+> (`generateCallback`, `scopedOverload`), `src/java/ffi.ts` (`callbacksRuntime`,
+> `answersRuntime`) · `src/go/__tests__/callback.test.ts`, `src/java/__tests__/api.test.ts`,
+> `src/__tests__/go-build.test.ts` — which runs the queue under `-race`, both directions — and
+> `src/__tests__/ffm-build.test.ts`, which is the only thing that delivers a callback to real
+> Java through the real library. Three timing rules are pinned there and only there: that
+> `close()` waits for the backlog; that a `@scoped` async method releases on the future rather
+> than on the call, so `join()` returning implies every callback has already been delivered; and
+> that a two-way listener may call back into the library, which is the assertion that would
+> **hang** rather than fail if the answer pool were removed.

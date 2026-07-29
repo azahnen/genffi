@@ -40,9 +40,11 @@ export namespace GenApi {
    * declaration and drops it, so an interface wearing it would read back as untagged
    * (API005). See docs/callbacks.md §1.
    *
-   * Every method returns `void`. A callback is fire-and-forget in this version — the library
-   * posts and carries on — so there is no moment at which a value or an error could travel
-   * back, and asking for one is reported (CB001, CB002).
+   * A method returning `void` is **fire-and-forget**: the library posts and carries on, so
+   * nothing you do in it can be observed and taking a long time is back-pressure rather than a
+   * block. `@throws` makes one **two-way** instead — the library waits for it, so it can carry
+   * an answer and a failure. Carrying a value without the tag is reported (CB001), because a
+   * round trip that never happened has no value to report and nowhere to say so.
    * @listener
    */
   export interface SyncEvents {
@@ -63,6 +65,31 @@ export namespace GenApi {
 
     /** No parameters. Its accessor exists so that the invocation slot still goes back. */
     onFinished: () => void;
+
+    /**
+     * **Two-way**, which is what `@throws` buys: the library asks, and waits. The goroutine
+     * that called is parked until you return, so this one is a question rather than a
+     * notification — the sync asks whether it may overwrite a file, and does what you say.
+     *
+     * The answer travels *inwards*, which inverts the ownership rule above: it is your memory,
+     * borrowed for the duration of the call, exactly as a downcall argument is. Anything you
+     * throw reaches the Go implementation as its `error`.
+     *
+     * You may call back into the library from here — the binding runs two-way callbacks on a
+     * pool of their own so that the thread delivering answers is never the thread waiting for
+     * one. See docs/callbacks.md §2 and §6.
+     * @throws
+     */
+    mayReplace: (file: string) => boolean;
+
+    /**
+     * `@optional` alongside `@throws`, so absence and failure stay distinguishable: an empty
+     * `Optional` is a rename you declined to supply, and an exception is the question not
+     * getting answered at all.
+     * @optional
+     * @throws
+     */
+    renameTo: (file: string) => string;
   }
 
   /**

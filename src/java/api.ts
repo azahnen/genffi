@@ -6,6 +6,7 @@ import type {
   Type,
   VarType,
 } from "../common/api.ts";
+import { twoWay } from "../common/api.ts";
 import { layoutsOf } from "../common/clayout.ts";
 import {
   type CExport,
@@ -968,27 +969,82 @@ ${methods}${producers(i, lang, folds, "", (p) => chainField(lang, p).name)}}
  * *closed* one is harmless — the library drops invocations for an unregistered listener
  * rather than panicking — so `close()` is idempotent and needs no poisoned-state guard.
  */
+/**
+ * What one callback method returns in Java: `void` for fire-and-forget, and otherwise the
+ * declared type — as an `Optional` when the method is `@optional`, or a bare `boolean` when
+ * absence is all it reports.
+ *
+ * The same three-way choice `returnTypeOf` makes for a downcall, spelled separately because
+ * that one reads a `CExport`'s `returns` and a callback's is always `void`: the answer is not
+ * the export's return value but an argument of a second export.
+ */
+/** `a`, `a and b`, `a, b and c` — a list that reads as prose in a Javadoc sentence. */
+const links = (items: string[]): string =>
+  items.length < 2
+    ? (items[0] ?? "")
+    : `${items.slice(0, -1).join(", ")} and ${items[items.length - 1]}`;
+
+const callbackReturnType = (f: FunctionType, lang: JavaLang): string => {
+  if (f.returnType === "void") {
+    return f.returnOptional ? "boolean" : "void";
+  }
+
+  return f.returnOptional
+    ? lang.optional(f.returnType)
+    : lang.type(f.returnType);
+};
+
 const generateCallback = (
   i: InterfaceType,
   lang: JavaLang,
   pkg: string,
 ): string => {
+  // A method that answers back declares `throws Exception` so that a lambda may throw a
+  // checked one: whatever it throws becomes the error the library's `@throws` receives, so
+  // narrowing what may be thrown here would only push the try/catch into the caller's own
+  // implementation for no gain.
   const methods = i.functions
-    .map((f) => `  void ${f.name}(${declaredParams(f, lang)});`)
+    .map(
+      (f) =>
+        `  ${callbackReturnType(f, lang)} ${f.name}(${declaredParams(f, lang)})${
+          twoWay(f) ? " throws Exception" : ""
+        };`,
+    )
     .join("\n\n");
+
+  const answers = i.functions.filter(twoWay);
 
   return `${header(
     pkg,
     `/**
  * A {@code @listener}: implemented by you, called by the library.
  *
- * <p>Every method returns {@code void} and is <b>fire-and-forget</b> — the library posts the
- * invocation and carries on without waiting, so nothing you do here can be observed by the
+ * <p>A method returning {@code void} is <b>fire-and-forget</b> — the library posts the
+ * invocation and carries on without waiting, so nothing you do there can be observed by the
  * caller, and taking a long time applies back-pressure rather than blocking it.
+ *${
+   answers.length > 0
+     ? `
+ * <p>${links(answers.map((f) => `{@link #${f.name}}`))} <b>${
+   answers.length > 1 ? "answer" : "answers"
+ } back</b>: the
+ * library waits for the value or the exception, so the goroutine that called is parked until
+ * you return. Whatever you throw reaches the Go implementation as its error. Take as long as
+ * you need — but do not wait on something that can only happen once this same listener has
+ * been called again, which is the one shape that cannot resolve.
  *
+ * <p>Calls arrive on a daemon thread. Fire-and-forget ones are delivered in the order the
+ * library made them, on {@code genffi-upcall}; a method that answers runs on
+ * {@code genffi-answer} instead, so that a body which calls back into the library does not
+ * block the thread that has to deliver the answer. Calling into the library from here is
+ * therefore safe, and is the reason for the second pool.`
+     : `
  * <p>Calls arrive on a single daemon thread named {@code genffi-upcall}, so they are
- * delivered in the order the library made them and never overlap. An exception you throw is
- * caught and reported to {@code System.err}; it cannot reach the library.
+ * delivered in the order the library made them and never overlap.`
+ }
+ *
+ * <p>An exception thrown by a fire-and-forget method is caught and reported to
+ * {@code System.err}; it cannot reach the library.
  *
  * <pre>{@code
  * try (var registration = ${i.name}.register(myImplementation)) {
