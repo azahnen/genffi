@@ -37,6 +37,7 @@
     "example:command": "npm run build && node ./build/cli.js examples/command.config.ts",
     "example:fold": "npm run build && node ./build/cli.js examples/fold-model.ts",
     "example:data": "npm run build && node ./build/cli.js examples/data.config.ts",
+    "example:callback": "npm run build && node ./build/cli.js examples/callback.config.ts",
     "clean": "rimraf build coverage",
     "type:check": "tsc --noEmit",
     "lint": "oxlint --fix --no-error-on-unmatched-pattern && oxfmt",

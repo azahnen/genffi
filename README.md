@@ -23,7 +23,7 @@ definitions file and a config must satisfy, including the conventions that are n
 visible in the syntax:
 [`GenApi`](./docs/api-contract.md) · [`GenModel`](./docs/model-contract.md) ·
 [use cases](./docs/use-cases.md) · [configuration](./docs/configuration.md) ·
-[validation](./docs/validation.md) ·
+[validation](./docs/validation.md) · [callbacks](./docs/callbacks.md) ·
 [FFI memory ownership](./docs/memory-ownership.md) ·
 [known limitations](./docs/known-limitations.md).
 
@@ -87,11 +87,12 @@ namespace GenApi {
 Exactly one per interface — there is no default, and an untagged interface does not
 compile.
 
-| Tag          | Meaning                                                                                                                                                                     |
-| ------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `@singleton` | One global instance, created in the generated `InitLibrary()` via `clib.NewInit()` — the one function **you** own, scaffolded once with `go.cgo.init`.                      |
-| `@handle`    | Stateful object passed across the FFI boundary as an `int64` index into a generated handle table (`<type>_handles`). Returned by factory methods, consumed by later calls.  |
-| `@fold`      | A lightweight accessor object whose methods are **inlined** into the parent's call chain instead of getting their own handle — avoids a round-trip for cheap value objects. |
+| Tag          | Meaning                                                                                                                                                                      |
+| ------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `@singleton` | One global instance, created in the generated `InitLibrary()` via `clib.NewInit()` — the one function **you** own, scaffolded once with `go.cgo.init`.                       |
+| `@handle`    | Stateful object passed across the FFI boundary as an `int64` index into a generated handle table (`<type>_handles`). Returned by factory methods, consumed by later calls.   |
+| `@fold`      | A lightweight accessor object whose methods are **inlined** into the parent's call chain instead of getting their own handle — avoids a round-trip for cheap value objects.  |
+| `@listener`  | The boundary the other way: **you** implement it and the library calls it. Crosses as a registration id, never as a function pointer — see [callbacks](./docs/callbacks.md). |
 
 > Summaries. Declaration order, parameter uniqueness along a fold chain, the structural
 > `close` convention and the interaction between `extends` and `@fold` are normative in
@@ -99,10 +100,11 @@ compile.
 
 ### Method annotations
 
-| Tag         | Effect on the generated C ABI                                                                                 |
-| ----------- | ------------------------------------------------------------------------------------------------------------- |
-| `@throws`   | Adds a `cerr **C.char` out-parameter; a non-nil Go `error` is written back as a C string the caller owns.     |
-| `@optional` | Adds a `cok *C.short` out-parameter, written back as `1` when the value is present and `0` when it is absent. |
+| Tag         | Effect on the generated C ABI                                                                                                                                |
+| ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `@throws`   | Adds a `cerr **C.char` out-parameter; a non-nil Go `error` is written back as a C string the caller owns.                                                    |
+| `@optional` | Adds a `cok *C.short` out-parameter, written back as `1` when the value is present and `0` when it is absent.                                                |
+| `@scoped`   | On a method taking a `@listener`: asserts it is not retained past the call, so Java also gets an overload taking the interface itself. Changes no signature. |
 
 Asynchrony is not a tag — it is the return type. A method declared `=> Promise<T>` is split
 into a non-blocking `_Start` that returns a future id and an `_Await` that produces the
@@ -116,6 +118,41 @@ syncBlobsToFs: (path: string) => Promise<string>;
 Your Go implementation is unchanged — it stays an ordinary blocking method, and the wrapper
 supplies the goroutine. `@throws` and `@optional` compose with it.
 See [`docs/api-contract.md` §7](./docs/api-contract.md#7-async-methods).
+
+### Callbacks
+
+A `@listener` interface runs the boundary the other way: you implement it, register it, and
+the Go core calls it. There are **no function pointers in the C ABI** — the library queues
+an invocation and the binding drains it on a daemon thread — which is what lets Java, Node
+and a hand-written C caller share one mechanism.
+
+```ts
+/** @listener */
+export interface Progress {
+  onStep: (done: bigint, total: bigint) => void;
+}
+
+/** @singleton */
+export interface Sync {
+  /** @scoped */
+  run: (target: string, progress: Progress) => void;
+}
+```
+
+Your Go implementation just calls the interface it was handed. In Java:
+
+```java
+Sync.run("/data", (done, total) -> System.out.println(done + "/" + total));
+```
+
+A listener crosses as a registration the caller owns, so the general form is a token you
+close — `try (var reg = Progress.register(impl)) { Sync.run("/data", reg); }`. `@scoped` is
+you asserting the method does not keep the listener, which genffi cannot see for itself, and
+in exchange the binding manages the registration and takes the interface directly.
+
+Every callback method returns `void` and is fire-and-forget in this version. Arguments cross
+under the mapping their own type already has — the same allocator and the same freer a
+return value of that type would use. See [callbacks](./docs/callbacks.md).
 
 ### Supported types
 
@@ -252,7 +289,7 @@ axes, and [`examples/data-model.ts`](./examples/data-model.ts) the model-only on
 
 ## Try it
 
-Four complete, runnable examples live in [`examples/`](./examples), indexed by
+Five complete, runnable examples live in [`examples/`](./examples), indexed by
 [`examples/README.md`](./examples/README.md). Each owns one story, so none of them
 repeats a pattern or an axis another already shows:
 
@@ -261,10 +298,11 @@ npm run example            # typed service         → ./examples/gen
 npm run example:command    # command handler       → ./examples/gen-command
 npm run example:fold       # handles + folds       → ./examples/gen-fold
 npm run example:data       # model only, no FFI    → ./examples/gen-data
+npm run example:callback   # listeners (callbacks) → ./examples/gen-callback
 ```
 
 Each builds the library, then generates whichever targets it configures — a good way to
-see exactly what each annotation produces. All three run with `strict: true`.
+see exactly what each annotation produces. All of them run with `strict: true`.
 
 `examples/gen/` and `examples/gen-command/` are git-ignored; regenerate any time.
 **`examples/gen-fold/` is committed**, because the docs link into it — a test fails if

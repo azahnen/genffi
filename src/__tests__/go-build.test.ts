@@ -93,6 +93,11 @@ const cases: Case[] = [
     source: "src/go/__tests__/model-type.fixtures.ts",
     model: true,
   },
+  // `@listener`, which brings the callback queue, a proxy per interface and an `_Args`
+  // accessor per method — all emitted whole, and all of it writing through out-parameters
+  // rather than returning. The proxy is pinned with `var _ api.Events = …`, so the compiler
+  // is what says it really satisfies the interface the impl will be handed.
+  { name: "callback", source: "src/go/__tests__/callback.fixtures.ts" },
 ];
 
 const build = ({ name, source, model }: Case) => {
@@ -367,6 +372,31 @@ describe.skipIf(!go)(`go build (${go})`, () => {
 
     expect(run(dir, ["test", `./${pkg}/internal/clib/main/`])).toBe("");
   }, 300_000);
+
+  /**
+   * The third piece of generated runtime no method signature produces: the callback queue.
+   *
+   * It is the only one that is *written to* from an arbitrary goroutine — the implementation
+   * calls the listener from wherever it happens to be — and *read* from the caller's drain
+   * thread, so `callbacks_mu` guards a genuinely concurrent structure rather than a
+   * defensively locked one. Nothing else in the repository calls `Callback_Next`,
+   * `Callback_Shutdown` or `Callback_Count`; `ffm-build` drives the queue through the
+   * binding but only ever with one producer and one consumer.
+   *
+   * Split in two for the same reason the JSON leg is: Go refuses cgo in a `_test.go`, and
+   * draining takes out-parameters.
+   */
+  it("should keep the callback queue race-free and leak no invocation", () => {
+    const dir = build(named("callback"));
+    const main = join(dir, pkg, "internal/clib/main");
+
+    writeFileSync(join(main, "callbackdriver.go"), callbackDriver);
+    writeFileSync(join(main, "callbacks_test.go"), callbacks);
+
+    expect(run(dir, ["test", "-race", `./${pkg}/internal/clib/main/`])).toBe(
+      "",
+    );
+  }, 300_000);
 });
 
 /**
@@ -607,6 +637,259 @@ func TestFuturesAreRaceFree(t *testing.T) {
 	if count := Future_Count(); count != 0 {
 		t.Errorf("count %d after every await, want 0", count)
 	}
+}
+`;
+
+/**
+ * The cgo half of the callback drain, which a `_test.go` may not contain.
+ *
+ * `drain` is a miniature of what the generated Java drain thread does: block in
+ * `Callback_Next`, read the listener and the method ordinal out of the out-parameters, then
+ * call the matching `_Args` accessor to collect the arguments and release the slot. Doing it
+ * from Go is what lets the queue be exercised under `-race`.
+ */
+const callbackDriver = `package main
+
+// #include <stdlib.h>
+import "C"
+
+import "unsafe"
+
+type drained struct {
+	listener int64
+	method   int32
+	name     string
+	payload  []byte
+}
+
+// drain takes one invocation, or reports false when the timeout elapses.
+func drain(timeoutMs int) (drained, bool) {
+	var listener C.longlong
+	var method C.int
+
+	inv := Callback_Next(C.int(timeoutMs), &listener, &method)
+	if inv == 0 {
+		return drained{}, false
+	}
+
+	got := drained{listener: int64(listener), method: int32(method)}
+
+	// Only OnBlob (ordinal 1) carries arguments worth reading back here; the others still
+	// have to have their accessor called, because that is what releases the slot.
+	switch got.method {
+	case 1:
+		var name *C.char
+		var payload *C.char
+		var length C.size_t
+
+		Events_OnBlob_Args(inv, &name, &payload, &length)
+
+		got.name = C.GoString(name)
+		got.payload = C.GoBytes(unsafe.Pointer(payload), C.int(length))
+
+		// The caller owns everything the accessor handed over, exactly as it owns a return
+		// value — so the drain frees it with the same two functions a return would use.
+		FreeString(name)
+		FreeBytes(payload)
+	case 4:
+		Events_OnDone_Args(inv)
+	default:
+		panic("unexpected method ordinal")
+	}
+
+	return got, true
+}
+`;
+
+const callbacks = `package main
+
+import (
+	"bytes"
+	"sync"
+	"testing"
+)
+
+// The queue's own C surface, none of which any binding in this repository calls.
+func TestCallbackQueue(t *testing.T) {
+	if count := Callback_Count(); count != 0 {
+		t.Fatalf("count %d before anything was posted, want 0", count)
+	}
+
+	listener := Callback_Register()
+	events := &cbEvents{id: listener}
+
+	// A payload with a NUL in the middle: the length companion is the only reason it
+	// survives, and strlen would truncate it at the second byte.
+	blob := []byte{1, 0, 2}
+	events.OnBlob("a.bin", blob)
+
+	if count := Callback_Count(); count != 1 {
+		t.Errorf("count %d with one posted, want 1", count)
+	}
+
+	got, ok := drain(1000)
+	if !ok {
+		t.Fatal("nothing drained")
+	}
+	if got.listener != listener {
+		t.Errorf("listener %d, want %d", got.listener, listener)
+	}
+	if got.method != 1 {
+		t.Errorf("method ordinal %d, want 1 for OnBlob", got.method)
+	}
+	if got.name != "a.bin" {
+		t.Errorf("name %q, want %q", got.name, "a.bin")
+	}
+	if !bytes.Equal(got.payload, blob) {
+		t.Errorf("payload %v, want %v", got.payload, blob)
+	}
+
+	// Collecting the arguments is what releases the slot, so the count is back to zero
+	// without anything else being called.
+	if count := Callback_Count(); count != 0 {
+		t.Errorf("count %d after the accessor ran, want 0", count)
+	}
+
+	Callback_Unregister(listener, 1000)
+}
+
+// An invocation id is good for exactly one collection. The second panics rather than
+// handing back a zero value — the same policy takeFuture applies to a taken future.
+func TestCollectingTwicePanics(t *testing.T) {
+	listener := Callback_Register()
+	defer Callback_Unregister(listener, 1000)
+
+	(&cbEvents{id: listener}).OnDone()
+
+	if _, ok := drain(1000); !ok {
+		t.Fatal("nothing drained")
+	}
+
+	defer func() {
+		if recover() == nil {
+			t.Error("no panic for an invocation that was already collected")
+		}
+	}()
+
+	takeCallback(1 << 40)
+}
+
+// Posting to a listener that is no longer registered is *dropped*, not a panic. A
+// registration closing while the implementation is mid-emit is an ordinary race, and there
+// is nobody left to deliver to — taking the process for it would be wrong.
+func TestPostingToAClosedListenerIsDropped(t *testing.T) {
+	listener := Callback_Register()
+	Callback_Unregister(listener, 1000)
+
+	(&cbEvents{id: listener}).OnDone()
+
+	if count := Callback_Count(); count != 0 {
+		t.Errorf("count %d after posting to a closed listener, want 0", count)
+	}
+}
+
+// Unregistering waits for what was already posted, and that wait is the whole reason a
+// caller can emit through a listener and close it on the next line. Without it the tail of
+// the call's own callbacks is discarded — silently, because a dropped invocation looks
+// exactly like one that was never made. It is the first thing a caller writes, and it was
+// broken until ffm-build ran a @scoped overload through the real boundary.
+func TestUnregisterWaitsForWhatWasPosted(t *testing.T) {
+	listener := Callback_Register()
+
+	(&cbEvents{id: listener}).OnDone()
+
+	// Nothing is draining yet, so the wait has to time out rather than lie about it.
+	if drained := int(Callback_Unregister(listener, 20)); drained != 0 {
+		t.Errorf("reported drained %d with one still posted, want 0", drained)
+	}
+
+	// Collect it, and a second unregister has nothing left to wait for.
+	if _, ok := drain(1000); !ok {
+		t.Fatal("nothing drained")
+	}
+	if drained := int(Callback_Unregister(listener, 1000)); drained != 1 {
+		t.Errorf("reported drained %d with nothing posted, want 1", drained)
+	}
+}
+
+// The shape a scoped registration actually has: post, then close while a consumer is
+// running. The close must return only once the consumer has taken it.
+func TestUnregisterReturnsOnceTheConsumerCatchesUp(t *testing.T) {
+	listener := Callback_Register()
+
+	for i := 0; i < 8; i++ {
+		(&cbEvents{id: listener}).OnDone()
+	}
+
+	taken := make(chan int, 1)
+
+	go func() {
+		count := 0
+		for {
+			if _, ok := drain(2000); !ok {
+				break
+			}
+			count++
+			if count == 8 {
+				break
+			}
+		}
+		taken <- count
+	}()
+
+	if drained := int(Callback_Unregister(listener, 5000)); drained != 1 {
+		t.Fatalf("reported drained %d, want 1", drained)
+	}
+
+	if count := <-taken; count != 8 {
+		t.Errorf("consumer took %d invocations, want 8", count)
+	}
+}
+
+// Many producers, one consumer — which is the shape callbacks_mu exists for, and the shape
+// the real thing has: the implementation calls the listener from whatever goroutine it is
+// on, and the caller drains on one thread of its own.
+func TestCallbackQueueIsRaceFree(t *testing.T) {
+	const posted = 64
+
+	listener := Callback_Register()
+	defer Callback_Unregister(listener, 1000)
+
+	var wg sync.WaitGroup
+
+	for i := 0; i < posted; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			(&cbEvents{id: listener}).OnDone()
+		}()
+	}
+
+	wg.Wait()
+
+	for i := 0; i < posted; i++ {
+		if _, ok := drain(1000); !ok {
+			t.Fatalf("only %d of %d invocations drained", i, posted)
+		}
+	}
+
+	if count := Callback_Count(); count != 0 {
+		t.Errorf("count %d after draining every invocation, want 0", count)
+	}
+}
+
+// Shutdown is what lets a caller's drain loop end: every blocked Callback_Next returns 0
+// and stays that way, so a daemon thread parked in it comes back rather than being killed
+// mid-call. Last, because there is no way back from it.
+func TestShutdownUnblocksTheDrain(t *testing.T) {
+	Callback_Shutdown()
+
+	if _, ok := drain(60_000); ok {
+		t.Error("drained something after shutdown")
+	}
+
+	// Idempotent: a second call must not close the same channel twice.
+	Callback_Shutdown()
 }
 `;
 

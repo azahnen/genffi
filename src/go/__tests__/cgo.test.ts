@@ -50,6 +50,7 @@ const mockApi: ApiType = {
       name: "TestInterface",
       handle: true,
       fold: false,
+      callback: false,
       singleton: false,
       functions: [
         {
@@ -59,6 +60,7 @@ const mockApi: ApiType = {
           returnOptional: false,
           throws: false,
           async: false,
+          scoped: false,
         },
       ],
     },
@@ -153,6 +155,7 @@ describe("intfaceToVar", () => {
       name: "TestInterface",
       handle: false,
       fold: false,
+      callback: false,
       singleton: true,
       functions: [],
     };
@@ -167,6 +170,7 @@ describe("intfaceToGetter", () => {
       name: "TestInterface",
       handle: false,
       fold: false,
+      callback: false,
       singleton: true,
       functions: [],
     };
@@ -181,6 +185,7 @@ describe("intfaceToInit", () => {
       name: "TestInterface",
       handle: false,
       fold: false,
+      callback: false,
       singleton: true,
       functions: [],
     };
@@ -195,6 +200,7 @@ describe("intfaceToHandles", () => {
       name: "TestInterface",
       handle: true,
       fold: false,
+      callback: false,
       singleton: false,
       functions: [],
     };
@@ -315,6 +321,7 @@ describe("funcToGo", () => {
       name: "TestInterface",
       handle: false,
       fold: false,
+      callback: false,
       singleton: false,
       functions: [
         {
@@ -324,10 +331,11 @@ describe("funcToGo", () => {
           returnOptional: false,
           throws: false,
           async: false,
+          scoped: false,
         },
       ],
     };
-    const special = { handle: [], fold: [], folded: {} };
+    const special = { handle: [], fold: [], callback: [], folded: {} };
     const result = funcToGo(intface, intface.functions[0], special);
     expect(
       result.includes("func TestInterface_TestFunction(param1 *C.char)"),

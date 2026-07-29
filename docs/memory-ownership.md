@@ -26,6 +26,14 @@ The converse also holds: **everything you pass in stays yours.** The library cop
 what it needs during the call and retains nothing, so you may free your arguments as
 soon as the call returns.
 
+Both halves of the rule survive [callbacks](callbacks.md) unchanged too, and that is not a
+coincidence — it is what picked the design. A callback argument crosses under the mapping
+its own type already has, allocated by the same converter a **return value** of that type
+would use, so a `string` argument is a `C.CString` you free with `FreeString` and a struct
+argument is one you free with its `Free<Struct>`. The only difference is where it arrives:
+through the `<Iface>_<Method>_Args` accessor rather than as a return. Everything in the
+table below applies verbatim. (For Java, the generated drain thread does all of it.)
+
 Both halves of the rule survive [async](api-contract.md#7-async-methods) unchanged, which
 is the reason async needed no new memory rules. An async method's `_Start` marshals every
 argument _before_ handing the work to a goroutine — the conversions are arguments to the

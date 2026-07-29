@@ -21,7 +21,10 @@ the type in the message is exactly what you wrote.
 
 **Workaround.** Keep to `(a: T, b: U) => R` over basic and `GenApi`-declared types. Use
 `@optional` for a value that may be absent rather than a `| undefined` return, and declare
-an `export type` instead of an inline object.
+an `export type` instead of an inline object. If what you wanted was a **callback** — an
+inline `(v: T) => void` parameter for the library to call — declare it as a
+[`@listener`](callbacks.md) interface and take that instead; the boundary cannot carry a
+function, but it can carry a registration.
 
 **Was worse.** Until 2026-07-26 the signature was read by a regex over the printed type,
 which _corrupted_ two of these shapes rather than refusing them: a function-typed parameter
@@ -179,6 +182,92 @@ _internal #69_
 
 The handle arrives inside the future, not in the `try` header, so it has to be closed in a
 `whenComplete` instead.
+
+---
+
+## Callbacks
+
+### A callback cannot answer back
+
+**Symptom.** Generation reports **CB001** for a `@listener` method that returns a value, is
+`@throws` or is `@optional`, or **CB002** for one returning a `Promise`.
+
+**Cause.** Deliberate, for now. A callback is fire-and-forget: the library appends the
+invocation to a queue and the calling goroutine carries on, so there is no moment at which a
+value or an error could travel back. Supporting it means a blocking post on the Go side and
+a `<Iface>_<Method>_Return` export on the C side — a real feature rather than a relaxed
+rule, so it is refused rather than half-supported.
+
+**Workaround.** Hand results back through a method on a non-listener interface: the listener
+tells you something happened, and you ask for the answer.
+
+**Note.** It is a pure addition when it lands. Nothing in the current C ABI has to change,
+so a definitions file written against fire-and-forget keeps working.
+
+---
+
+### A slow listener grows the library's queue
+
+**Symptom.** `Callback_Count()` climbs and does not come back down.
+
+**Cause.** One drain thread delivers callbacks inline, so a listener that blocks delays
+every callback behind it while the library keeps posting. It cannot _deadlock_ anything —
+the library never waits — but the queue is unbounded and the backlog is real memory.
+
+**Workaround.** Keep listener bodies short and hand anything slow to your own executor. A
+per-listener dispatch pool inside the binding is the obvious refinement and needs no ABI
+change.
+
+---
+
+### `@scoped` is an assertion genffi cannot check
+
+**Symptom.** A listener passed through a `@scoped` overload stops firing partway through,
+with nothing reported.
+
+**Cause.** `@scoped` says "this method does not retain the listener", and the binding acts on
+it by closing the registration when the call returns (or when the future completes). If the
+method _does_ retain it — an `open(cfg, events) => Session` whose `Session` keeps reporting
+— every later invocation is posted to a listener nothing is registered for, and dropped.
+
+genffi cannot tell the two apart: `run(target, events)` and `open(cfg, events) => Session`
+are the same shape, and only the author knows which is which. That is the whole reason the
+tag exists rather than the behavior being the default.
+
+**Workaround.** Leave `@scoped` off when you are unsure. The `Registration` overload is
+always generated and always correct; the tag only adds a convenience.
+
+---
+
+### Delivery to a closed registration is silent
+
+**Symptom.** A listener stops receiving after `close()`, with nothing reported.
+
+**Cause.** Deliberate, and different from the handle-table policy of panicking on a closed
+slot. A registration closing while the implementation is mid-emit is an ordinary race rather
+than a boundary violation, and there is nobody left to deliver to — taking the process for it
+would be wrong.
+
+Note this is only about posts made _after_ the close. Ones already posted are delivered:
+`close()` waits for the listener's backlog to be collected before it returns, which is what
+makes "emit, then close on the next line" work at all.
+
+**Workaround.** `Callback_Count()` is what makes the drop observable; close the registration
+after the work that reports through it has finished.
+
+---
+
+### Closing from inside your own callback drops the rest
+
+**Symptom.** A listener that closes its own registration stops receiving, including
+invocations the library had already posted behind the one being handled.
+
+**Cause.** `close()` normally waits for the listener's backlog to drain, and that wait is
+skipped here because it cannot be honoured: the drain thread is the thread asking, so waiting
+on it would be waiting for itself.
+
+**Workaround.** Set a flag in the callback and close from the thread that owns the
+registration.
 
 ---
 

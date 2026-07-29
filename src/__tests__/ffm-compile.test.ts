@@ -108,6 +108,13 @@ const sources = [
   // generated as separate private methods — several ways for the emitted Java not to
   // compile that no snapshot would catch.
   "src/common/__tests__/async.fixtures.ts",
+  // `@listener`, whose binding is the one that generates a whole *runtime* rather than
+  // wrappers: an interface with a nested `AutoCloseable` token, a registry, a drain thread
+  // and a `switch` over method ordinals whose every arm allocates cells, invokes an
+  // accessor and reads them back. The reads are typed by `lang.carrier`, and `invokeExact`
+  // matches on static types — so a carrier that is off by one compiles here and throws at
+  // runtime, which is why `ffm-build` runs it too.
+  "src/go/__tests__/callback.fixtures.ts",
   // `GenModel` types in the signatures, which is the case where the binding is not
   // self-contained: it names classes the *other* half emitted and marshals them with
   // Jackson, so the model records and the annotation stubs have to compile alongside it.

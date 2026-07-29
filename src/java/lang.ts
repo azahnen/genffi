@@ -42,9 +42,17 @@ export type JavaLang = {
   isEnum: (t: Type) => boolean;
   isHandle: (t: Type) => boolean;
   isModel: (t: Type) => boolean;
+  /** A `@listener`, which crosses as its registration id — see `docs/callbacks.md`. */
+  isCallback: (t: Type) => boolean;
 };
 
-/** `int64` on the Go side of an exported function, i.e. `long long`. */
+/**
+ * `int64` on the Go side of an exported function, i.e. `long long`.
+ *
+ * A `@listener` id crosses the same way, and deliberately shares the constants: both are an
+ * opaque `int64` naming an object one side of the boundary owns, differing only in which
+ * side that is.
+ */
 const HANDLE_LAYOUT = "C_LONG_LONG";
 const HANDLE_CARRIER = "long";
 
@@ -117,6 +125,9 @@ export const javaLang = (api: ApiType, model?: JavaModel): JavaLang => {
   const handles = new Set(
     api.interfaces.filter((i) => i.handle).map((i) => i.name),
   );
+  const callbacks = new Set(
+    api.interfaces.filter((i) => i.callback).map((i) => i.name),
+  );
 
   const isArray = (t: Type) => t.endsWith("[]");
   const elem = (t: Type) => t.slice(0, -2) as Type;
@@ -124,6 +135,7 @@ export const javaLang = (api: ApiType, model?: JavaModel): JavaLang => {
   const isEnum = (t: Type) => enums.has(t);
   const isHandle = (t: Type) => handles.has(t);
   const isModel = (t: Type) => isModelType(t);
+  const isCallback = (t: Type) => callbacks.has(t);
 
   /**
    * The fully-qualified record a `GenModel` type was emitted as. Qualified because the
@@ -140,6 +152,9 @@ export const javaLang = (api: ApiType, model?: JavaModel): JavaLang => {
     return `${model.pkg}.${getName(ref.name, ref.ns, model.classSuffixes)}`;
   };
 
+  // A `@listener` is named by its registration token rather than by the interface itself:
+  // what a method takes is a live registration with an id, and the interface is only what
+  // the consumer implements to obtain one.
   const type = (t: Type): string =>
     isArray(t)
       ? `${type(elem(t))}[]`
@@ -147,7 +162,9 @@ export const javaLang = (api: ApiType, model?: JavaModel): JavaLang => {
         ? types[t]
         : isModel(t)
           ? modelClass(t)
-          : t;
+          : isCallback(t)
+            ? `${t}.Registration`
+            : t;
 
   const boxed = (t: Type): string =>
     isArray(t)
@@ -168,7 +185,7 @@ export const javaLang = (api: ApiType, model?: JavaModel): JavaLang => {
     if (isEnum(t)) {
       return "C_INT";
     }
-    if (isHandle(t)) {
+    if (isHandle(t) || isCallback(t)) {
       return HANDLE_LAYOUT;
     }
     // Its JSON encoding, so the same `char*` a `Uint8Array` is — and, unlike a struct, no
@@ -190,7 +207,7 @@ export const javaLang = (api: ApiType, model?: JavaModel): JavaLang => {
     if (isEnum(t)) {
       return "int";
     }
-    if (isHandle(t)) {
+    if (isHandle(t) || isCallback(t)) {
       return HANDLE_CARRIER;
     }
 
@@ -232,6 +249,7 @@ export const javaLang = (api: ApiType, model?: JavaModel): JavaLang => {
     isEnum,
     isHandle,
     isModel,
+    isCallback,
   };
 };
 

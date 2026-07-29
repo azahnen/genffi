@@ -169,6 +169,12 @@ const marshal = (lang: JavaLang, type: Type, expr: string): string => {
   if (lang.isHandle(type)) {
     return `${expr}.handle()`;
   }
+  // A live registration, whose accessor refuses once closed for the same reason a handle's
+  // does — except that here the closed side is *ours*: the library would post to a listener
+  // nothing is left to dispatch, and the invocations would be dropped silently.
+  if (lang.isCallback(type)) {
+    return `${expr}.id()`;
+  }
 
   return expr;
 };
@@ -499,6 +505,111 @@ const javaBoxes: Record<string, string> = {
 const boxedJava = (java: string): string => javaBoxes[java] ?? java;
 
 /**
+ * What the public half of an async pair returns. Read off the `_Await`, which is the half
+ * that has a value; the `_Start` only ever hands back the id.
+ */
+const futureTypeOf = (lang: JavaLang, await_: CExport): string =>
+  await_.returns.kind === "void" && !await_.func.returnOptional
+    ? "java.util.concurrent.CompletableFuture<Void>"
+    : `java.util.concurrent.CompletableFuture<${boxedJava(returnTypeOf(lang, await_))}>`;
+
+/** The local a `@scoped` overload binds each listener's registration to. */
+const REG = "$reg";
+
+/**
+ * The extra overload a [`@scoped`](../../docs/callbacks.md) method gets: one taking the
+ * listener **interface** where the declared method takes its `Registration`, so a lambda or
+ * an anonymous class can be written at the call site.
+ *
+ * ```java
+ * Syncs.run("/data", (done, total) -> …);   // instead of registering by hand
+ * ```
+ *
+ * It delegates to the declared method rather than duplicating any of it — there is no
+ * marshaling here at all, only the registration and its release. Two overloads of one name,
+ * distinguished by `Events` versus `Events.Registration`, which are unrelated types, so
+ * resolution is unambiguous and a lambda can only ever match the first.
+ *
+ * **When the registration is released is the whole point of the tag.** For a synchronous
+ * method it is try-with-resources: the call is over when the method returns, which is what
+ * `@scoped` asserts. For an async one the call is *not* over when the method returns — the
+ * operation is still running — so it is released in a `whenComplete` on the future instead.
+ * Closing at the end of `_Start` would unregister the listener while the work that reports
+ * through it was still going, and the invocations would be dropped in silence.
+ */
+const scopedOverload = (
+  lang: JavaLang,
+  f: FunctionType,
+  returns: string,
+  modifier: string,
+  async: boolean,
+): string => {
+  const listeners = f.params.filter((p) => lang.isCallback(p.type));
+
+  if (!f.scoped || listeners.length === 0) {
+    return "";
+  }
+
+  const params = f.params
+    .map(
+      (p) =>
+        `${lang.isCallback(p.type) ? p.type : lang.type(p.type)} ${p.name}`,
+    )
+    .join(", ");
+
+  const args = f.params
+    .map((p) => (lang.isCallback(p.type) ? `${p.name}${REG}` : p.name))
+    .join(", ");
+
+  const many = listeners.length > 1;
+  const named = listeners.map((p) => `{@code ${p.name}}`).join(" and ");
+
+  const doc = `
+  /**
+   * Registers ${named} and releases ${many ? "them" : "it"} again when
+   * ${async ? "the returned future completes" : "this call returns"}.
+   *
+   * <p>Available because the method is declared {@code @scoped}, which asserts that it does
+   * not retain the listener${many ? "s" : ""} beyond that point. Use the {@code Registration}
+   * overload for a listener that has to outlive it.
+   */`;
+
+  if (async) {
+    const opens = listeners
+      .map(
+        (p) =>
+          `    ${p.type}.Registration ${p.name}${REG} = ${p.type}.register(${p.name});`,
+      )
+      .join("\n");
+
+    const closes = listeners.map((p) => `${p.name}${REG}.close();`).join(" ");
+
+    return `${doc}
+  public ${modifier}${returns} ${f.name}(${params}) {
+${opens}
+
+    return ${f.name}(${args}).whenComplete((result$, error$) -> { ${closes} });
+  }
+`;
+  }
+
+  const resources = listeners
+    .map(
+      (p) =>
+        `${p.type}.Registration ${p.name}${REG} = ${p.type}.register(${p.name})`,
+    )
+    .join("; ");
+
+  return `${doc}
+  public ${modifier}${returns} ${f.name}(${params}) {
+    try (${resources}) {
+      ${returns === "void" ? "" : "return "}${f.name}(${args});
+    }
+  }
+`;
+};
+
+/**
  * The pair of an async method, folded back into the one method a caller sees.
  *
  * `_Start` runs on the calling thread — it does not block, so there is nothing to gain by
@@ -534,9 +645,7 @@ const asyncMethod = (
   const nothing = await_.returns.kind === "void" && !await_.func.returnOptional;
   const helper = `await$${await_.func.name}`;
 
-  const future = nothing
-    ? "java.util.concurrent.CompletableFuture<Void>"
-    : `java.util.concurrent.CompletableFuture<${boxedJava(returns)}>`;
+  const future = futureTypeOf(lang, await_);
 
   const submit = nothing
     ? `java.util.concurrent.CompletableFuture.runAsync(() -> ${helper}(${FUTURE}), Ffi.ASYNC)`
@@ -586,7 +695,10 @@ const methodsOf = (
     .filter((e) => e.phase !== "await")
     .map((e) => {
       if (e.phase !== "start") {
-        return method(lang, e, source, modifier);
+        return (
+          method(lang, e, source, modifier) +
+          scopedOverload(lang, e.func, returnTypeOf(lang, e), modifier, false)
+        );
       }
 
       const await_ = mine.find(
@@ -597,7 +709,10 @@ const methodsOf = (
         throw new Error(`no _Await export for async ${e.iface}.${e.func.name}`);
       }
 
-      return asyncMethod(lang, e, await_, source, modifier);
+      return (
+        asyncMethod(lang, e, await_, source, modifier) +
+        scopedOverload(lang, e.func, futureTypeOf(lang, await_), modifier, true)
+      );
     })
     .join("");
 
@@ -830,6 +945,105 @@ ${methods}${producers(i, lang, folds, "", (p) => chainField(lang, p).name)}}
 `;
 };
 
+/**
+ * A `@listener`: the interface the *consumer* implements, plus the token that keeps a live
+ * registration of it.
+ *
+ * Everything about the shape follows from the direction. There is no handle, because the
+ * object is Java's and never crosses; there is no native call in any method, because the
+ * library is the caller; and the only thing that does cross is the `int64` id
+ * `Callback_Register` allocated, which the token holds.
+ *
+ * The token is nested inside the interface rather than standing on its own so that
+ * `ProgressListener.register(…)` and `ProgressListener.Registration` read as one thing and
+ * cannot be paired up wrongly — a `Registration` for one listener type is not assignable
+ * where another's is expected, which is what makes a mixed-up argument a compile error
+ * rather than a listener that silently never fires.
+ *
+ * It is `AutoCloseable` for the same reason a `@handle` is: the library holds the id until
+ * something releases it, and pretending otherwise would leak. Unlike a handle, though, a
+ * *closed* one is harmless — the library drops invocations for an unregistered listener
+ * rather than panicking — so `close()` is idempotent and needs no poisoned-state guard.
+ */
+const generateCallback = (
+  i: InterfaceType,
+  lang: JavaLang,
+  pkg: string,
+): string => {
+  const methods = i.functions
+    .map((f) => `  void ${f.name}(${declaredParams(f, lang)});`)
+    .join("\n\n");
+
+  return `${header(
+    pkg,
+    `/**
+ * A {@code @listener}: implemented by you, called by the library.
+ *
+ * <p>Every method returns {@code void} and is <b>fire-and-forget</b> — the library posts the
+ * invocation and carries on without waiting, so nothing you do here can be observed by the
+ * caller, and taking a long time applies back-pressure rather than blocking it.
+ *
+ * <p>Calls arrive on a single daemon thread named {@code genffi-upcall}, so they are
+ * delivered in the order the library made them and never overlap. An exception you throw is
+ * caught and reported to {@code System.err}; it cannot reach the library.
+ *
+ * <pre>{@code
+ * try (var registration = ${i.name}.register(myImplementation)) {
+ *   // pass registration wherever the api declares a ${i.name} parameter
+ * }
+ * }</pre>
+ *
+ * <p>Generated — do not edit.
+ */`,
+  )}
+public interface ${i.name} {
+
+${methods}
+
+  /**
+   * Registers {@code implementation} with the library and returns the token holding its id.
+   * Close the token when you are done; until you do, the library keeps delivering to it.
+   */
+  static Registration register(${i.name} implementation) {
+    return new Registration(Ffi.register$(implementation));
+  }
+
+  /** A live registration. Pass it where a {@code ${i.name}} parameter is declared. */
+  final class Registration implements AutoCloseable {
+
+    private final long id;
+    private boolean closed;
+
+    Registration(long id) {
+      this.id = id;
+    }
+
+    long id() {
+      return id;
+    }
+
+    /**
+     * Stops delivery and releases the id. Idempotent.
+     *
+     * <p>Invocations the library has already posted may still arrive; ones it posts
+     * afterwards are dropped. That is deliberate — a registration closing while the
+     * implementation is mid-emit is an ordinary race, and there is nobody left to deliver
+     * to.
+     */
+    @Override
+    public void close() {
+      if (closed) {
+        return;
+      }
+
+      closed = true;
+      Ffi.unregister$(id);
+    }
+  }
+}
+`;
+};
+
 //=== package documentation ===
 
 /**
@@ -959,7 +1173,9 @@ export const generateJavaApi = (
           ? generateHandle(i, lang, exports, pkg)
           : i.fold
             ? generateFold(i, lang, exports, pkg)
-            : generateSingleton(i, lang, exports, pkg),
+            : i.callback
+              ? generateCallback(i, lang, pkg)
+              : generateSingleton(i, lang, exports, pkg),
       ),
     ),
   ];

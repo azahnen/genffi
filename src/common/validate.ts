@@ -240,6 +240,24 @@ const reservedNames = new Set([
   "result_json",
 ]);
 
+/**
+ * Two more, in scope only inside a `@listener` interface's own generated code: `inv` is the
+ * arguments accessor's parameter and `args` its local.
+ *
+ * Kept apart from `reservedNames` rather than merged into it because these are reachable
+ * from nowhere else — `args` is a perfectly ordinary parameter name on an ordinary method,
+ * and reserving it globally would report a collision that cannot happen.
+ *
+ * The proxy method's receiver is deliberately `recv`, which `reservedNames` already claims
+ * for the async closure, so the one identifier that would otherwise have needed a third
+ * list needs none.
+ *
+ * `<name>_arg`, the local each argument is bound to, is derived rather than fixed and so
+ * cannot be listed: it collides the way `<name>_length` does, and is documented rather than
+ * checked.
+ */
+const callbackReserved = new Set(["inv", "args"]);
+
 const promiseMessage = (code: "ASY001" | "ASY002" | "ASY005"): string => {
   if (code === "ASY001") {
     return "a parameter cannot be a `Promise`. Only a return type makes a method asynchronous, and the value a parameter carries has to exist by the time the call is made.";
@@ -345,6 +363,9 @@ export const validateApi = (
   const handles = new Set(
     interfaces.filter((i) => i.handle).map((i) => i.name),
   );
+  const callbacks = new Set(
+    interfaces.filter((i) => i.callback).map((i) => i.name),
+  );
 
   /**
    * `position` is where in a declaration the type was written, and two rules read it
@@ -420,6 +441,31 @@ export const validateApi = (
         ...at(loc),
       });
       return;
+    }
+
+    // A `@listener` type is a *registration*, not a value: it crosses as the `int64` id of
+    // an object living on the caller's side of the boundary, which the caller registered and
+    // will close. That makes exactly one position meaningful — a parameter, which is how the
+    // library is handed one — and every other one incoherent rather than merely unsupported.
+    // Reported before the rules below for the same reason a `GenModel` type is: it is
+    // `declared`, so nothing further would object, and the emitters would go on to write
+    // `C.ProgressListener`, a type nothing declares.
+    if (callbacks.has(element)) {
+      const why =
+        position === "field"
+          ? "a `GenApi` struct crosses by value, and a listener is a registration the caller owns rather than data"
+          : position === "return"
+            ? "the library cannot hand back a listener it never owned — a listener crosses inwards only, as a parameter"
+            : "one length covers a whole array, and a listener is registered and closed one at a time";
+
+      if (position !== "param" || type.endsWith("[]")) {
+        diagnostics.push({
+          code: "CB003",
+          message: `${where} has the type \`${type}\`, which is a \`@listener\` — ${why}. Take \`${element}\` as a plain parameter of a method on a non-listener interface instead.`,
+          ...at(loc),
+        });
+        return;
+      }
     }
 
     // A `GenModel` type, which crosses as JSON bytes rather than as a C declaration —
@@ -514,12 +560,13 @@ export const validateApi = (
       iface.singleton && "@singleton",
       iface.handle && "@handle",
       iface.fold && "@fold",
+      iface.callback && "@listener",
     ].filter(Boolean) as string[];
 
     if (tags.length === 0) {
       diagnostics.push({
         code: "API005",
-        message: `interface \`${iface.name}\` has no lifecycle tag — the wrapper would call methods on a package-level variable that \`InitLibrary\` never creates, so the generated package does not compile. Add \`@singleton\`, \`@handle\` or \`@fold\`.`,
+        message: `interface \`${iface.name}\` has no lifecycle tag — the wrapper would call methods on a package-level variable that \`InitLibrary\` never creates, so the generated package does not compile. Add \`@singleton\`, \`@handle\`, \`@fold\` or \`@listener\`.`,
         ...at(iface.loc),
       });
     } else if (tags.length > 1) {
@@ -541,6 +588,61 @@ export const validateApi = (
     for (const fn of iface.functions) {
       const where = `\`${iface.name}.${fn.name}\``;
 
+      // `@scoped` asserts that this method does not retain the listener it is handed, which
+      // is what lets the Java binding manage the registration around the call instead of
+      // making the caller hold a token. Both shapes below are the tag saying nothing at all
+      // — reported rather than ignored, because a tag that silently does nothing reads as a
+      // guarantee the generated code does not actually give.
+      if (fn.scoped) {
+        if (!fn.params.some((p) => callbacks.has(p.type))) {
+          diagnostics.push({
+            code: "CB005",
+            message: `${where} is \`@scoped\`, but it takes no \`@listener\` parameter — the tag asserts that a listener handed to this method is not retained beyond the call, and there is none to assert it about. Remove it, or add the listener parameter it was meant for.`,
+            ...at(fn.loc),
+          });
+        } else if (folds.has(fn.returnType)) {
+          // A fold producer makes no native call at all — it captures its parameters into a
+          // chain the *folded* methods replay. There is no call for a registration to be
+          // scoped to, and the listener genuinely outlives the producer by construction.
+          diagnostics.push({
+            code: "CB005",
+            message: `${where} is \`@scoped\` and produces the \`@fold\` \`${fn.returnType}\`, so it makes no native call for a registration to be scoped to — the listener is captured into the fold's chain and replayed by every method below it, which is the opposite of not being retained. Remove the tag and let the caller hold the registration.`,
+            ...at(fn.loc),
+          });
+        }
+      }
+
+      // v1 is fire-and-forget: the library posts the invocation and returns, so there is no
+      // moment at which a value or an error could travel back. Each of the three shapes is
+      // named separately rather than lumped into "must return void", because the fix is
+      // different for each and none of them is a typo.
+      if (iface.callback) {
+        const wants = [
+          fn.returnType !== "void" && `returns \`${fn.returnType}\``,
+          fn.throws && "is `@throws`",
+          fn.returnOptional && "is `@optional`",
+        ].filter(Boolean) as string[];
+
+        if (wants.length > 0 && !fn.async) {
+          diagnostics.push({
+            code: "CB001",
+            message: `${where} ${wants.join(" and ")}, but \`${iface.name}\` is a \`@listener\` and a callback is fire-and-forget — the library posts the invocation and returns without waiting, so there is nothing to carry a value or a failure back. Return \`void\`, and hand results back through a method on a non-listener interface instead.`,
+            ...at(fn.loc),
+          });
+        }
+
+        // Not folded into CB001, because `Promise` on a listener is a *reasonable* thing to
+        // write for the opposite reason to the one it usually means: the author is asking
+        // for something they already have.
+        if (fn.async) {
+          diagnostics.push({
+            code: "CB002",
+            message: `${where} returns a \`Promise\`, but \`${iface.name}\` is a \`@listener\` and every callback is already non-blocking — the library never waits for one. Declare it \`=> void\`.`,
+            ...at(fn.loc),
+          });
+        }
+      }
+
       for (const param of fn.params) {
         checkType(
           param.type,
@@ -548,6 +650,28 @@ export const validateApi = (
           fn.loc,
           "param",
         );
+
+        // A listener handed to a listener. The proxy would have to register a *second*
+        // listener on the caller's behalf and hand back its id, which is the caller's own
+        // job — and there is no export for it, because the id crosses inwards only.
+        if (iface.callback && callbacks.has(elementOf(param.type))) {
+          diagnostics.push({
+            code: "CB003",
+            message: `parameter \`${param.name}\` of ${where} is a \`@listener\`, and \`${iface.name}\` is one too — a callback cannot carry another listener, because a listener id is allocated by the caller and only ever crosses inwards. Take it on the method that installs \`${iface.name}\` instead.`,
+            ...at(fn.loc),
+          });
+        }
+
+        // Only inside a `@listener`, because these three are locals of the generated proxy
+        // and accessor and are in scope nowhere else — reserving them everywhere would
+        // reject `args` and `recv` on an ordinary method that has never met them.
+        if (iface.callback && callbackReserved.has(param.name)) {
+          diagnostics.push({
+            code: "API009",
+            message: `parameter \`${param.name}\` of ${where} collides with an identifier the generated callback proxy or arguments accessor introduces (${[...callbackReserved].join(", ")}) — rename it.`,
+            ...at(fn.loc),
+          });
+        }
 
         if (param.type === "void") {
           diagnostics.push({
@@ -602,12 +726,17 @@ export const validateApi = (
       // go in the map: the flat C namespace means an async `resolve` and a sync
       // `resolveStart` on the same interface would otherwise collide silently in the
       // emitted wrapper, having each passed this check on its own.
-      const symbols = fn.async
-        ? [
-            `${iface.name}_${upperFirst(fn.name)}_Start`,
-            `${iface.name}_${upperFirst(fn.name)}_Await`,
-          ]
-        : [`${iface.name}_${upperFirst(fn.name)}`];
+      // A `@listener` method exports no downcall at all — what it claims is the arguments
+      // accessor the caller collects through, which lands in the same flat C namespace and
+      // can collide with an ordinary method just as readily.
+      const symbols = iface.callback
+        ? [`${iface.name}_${upperFirst(fn.name)}_Args`]
+        : fn.async
+          ? [
+              `${iface.name}_${upperFirst(fn.name)}_Start`,
+              `${iface.name}_${upperFirst(fn.name)}_Await`,
+            ]
+          : [`${iface.name}_${upperFirst(fn.name)}`];
 
       for (const symbol of symbols) {
         const previous = exported.get(symbol);
@@ -621,6 +750,28 @@ export const validateApi = (
           exported.set(symbol, `${iface.name}.${fn.name}`);
         }
       }
+    }
+  }
+
+  // A listener reaches the library exactly one way: as a parameter. One nothing takes can
+  // never be registered against anything, so its proxy is dead code and its accessors are
+  // exports no caller can reach — the same dead end `HDL001` reports for a `@handle` no
+  // method returns.
+  for (const iface of interfaces.filter((i) => i.callback)) {
+    const taken = interfaces.some(
+      (other) =>
+        !other.callback &&
+        other.functions.some((fn) =>
+          fn.params.some((p) => p.type === iface.name),
+        ),
+    );
+
+    if (!taken) {
+      diagnostics.push({
+        code: "CB004",
+        message: `\`${iface.name}\` is a \`@listener\` that no method takes as a parameter, so nothing can ever install one — the generated proxy is unreachable and its \`_Args\` accessors are exports no caller has an id for. Add a parameter of type \`${iface.name}\` to the method that should report through it.`,
+        ...at(iface.loc),
+      });
     }
   }
 

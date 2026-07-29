@@ -1,17 +1,18 @@
 # Examples
 
-Four definitions files, each a complete, runnable genffi input. They exist to show a
+Five definitions files, each a complete, runnable genffi input. They exist to show a
 consumer what to write — [`docs/`](../docs) is the contract, this is the demonstration.
 
 **Each example owns exactly one story.** None of them repeats a pattern or an axis that
 another already shows, so if you are looking for a construct, exactly one file has it.
 
-| Read this                                | To see                                                                                          | Run                       | Output                               |
-| ---------------------------------------- | ----------------------------------------------------------------------------------------------- | ------------------------- | ------------------------------------ |
-| [`model.ts`](./model.ts)                 | the **typed service** (P2): structs, enums, `int`, arrays, byte payloads, handles, async        | `npm run example`         | `gen/` — every target                |
-| [`command-model.ts`](./command-model.ts) | the **command bus** (P1): one function taking and returning a `GenModel` union, carried as JSON | `npm run example:command` | `gen-command/` — every target        |
-| [`fold-model.ts`](./fold-model.ts)       | `@handle` + `@fold` navigation, two levels deep, and where `extends` is and is not safe         | `npm run example:fold`    | `gen-fold/` — Go only, **committed** |
-| [`data-model.ts`](./data-model.ts)       | a model with **no API at all** — genffi as a plain DTO generator, plus the Java naming knobs    | `npm run example:data`    | `gen-data/` — everything but the FFI |
+| Read this                                  | To see                                                                                          | Run                        | Output                               |
+| ------------------------------------------ | ----------------------------------------------------------------------------------------------- | -------------------------- | ------------------------------------ |
+| [`model.ts`](./model.ts)                   | the **typed service** (P2): structs, enums, `int`, arrays, byte payloads, handles, async        | `npm run example`          | `gen/` — every target                |
+| [`command-model.ts`](./command-model.ts)   | the **command bus** (P1): one function taking and returning a `GenModel` union, carried as JSON | `npm run example:command`  | `gen-command/` — every target        |
+| [`fold-model.ts`](./fold-model.ts)         | `@handle` + `@fold` navigation, two levels deep, and where `extends` is and is not safe         | `npm run example:fold`     | `gen-fold/` — Go only, **committed** |
+| [`data-model.ts`](./data-model.ts)         | a model with **no API at all** — genffi as a plain DTO generator, plus the Java naming knobs    | `npm run example:data`     | `gen-data/` — everything but the FFI |
+| [`callback-model.ts`](./callback-model.ts) | `@listener` — the boundary the **other way**, with the core calling back into the caller        | `npm run example:callback` | `gen-callback/` — Go and Java        |
 
 New to genffi? Read `model.ts` first: it is the only one that drives every target, and its
 header says what it deliberately leaves to the others.
@@ -22,12 +23,13 @@ The definitions files say _what_ to generate. The config that says _where_ and _
 targets_ is a TypeScript module the [CLI](../docs/cli.md) imports — and these examples
 show both places it can live:
 
-| Config                                     | For                | Layout                                    |
-| ------------------------------------------ | ------------------ | ----------------------------------------- |
-| [`model.config.ts`](./model.config.ts)     | `model.ts`         | beside the definitions file               |
-| [`command.config.ts`](./command.config.ts) | `command-model.ts` | beside the definitions file               |
-| [`data.config.ts`](./data.config.ts)       | `data-model.ts`    | beside the definitions file               |
-| _(inside the file)_                        | `fold-model.ts`    | **single-file** — `source` defaults to it |
+| Config                                       | For                 | Layout                                    |
+| -------------------------------------------- | ------------------- | ----------------------------------------- |
+| [`model.config.ts`](./model.config.ts)       | `model.ts`          | beside the definitions file               |
+| [`command.config.ts`](./command.config.ts)   | `command-model.ts`  | beside the definitions file               |
+| [`data.config.ts`](./data.config.ts)         | `data-model.ts`     | beside the definitions file               |
+| [`callback.config.ts`](./callback.config.ts) | `callback-model.ts` | beside the definitions file               |
+| _(inside the file)_                          | `fold-model.ts`     | **single-file** — `source` defaults to it |
 
 `fold-model.ts` is the one in single-file mode, so it is the example to read for what
 `genffi defs.ts` looks like with nothing beside it.
@@ -60,5 +62,6 @@ documentation links into it by line, so it has to be real, current code. A drift
 | What may I write in `GenApi`, and what does each tag do? | [`GenApi` contract](../docs/api-contract.md)      |
 | What may I write in `GenModel`?                          | [`GenModel` contract](../docs/model-contract.md)  |
 | What does this diagnostic code mean?                     | [validation](../docs/validation.md)               |
+| How does the library call back into me?                  | [callbacks](../docs/callbacks.md)                 |
 | What do I have to free on the other side of the FFI?     | [memory ownership](../docs/memory-ownership.md)   |
 | Is this a bug or am I holding it wrong?                  | [known limitations](../docs/known-limitations.md) |

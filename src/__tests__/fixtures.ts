@@ -12,6 +12,7 @@ const execute: FunctionType = {
   returnOptional: false,
   throws: false,
   async: false,
+  scoped: false,
 };
 
 const commandHandler: InterfaceType = {
@@ -19,6 +20,7 @@ const commandHandler: InterfaceType = {
   singleton: true,
   handle: false,
   fold: false,
+  callback: false,
   functions: [execute],
 };
 
@@ -67,6 +69,7 @@ const open: FunctionType = {
   returnOptional: false,
   throws: false,
   async: false,
+  scoped: false,
 };
 
 const close: FunctionType = {
@@ -76,6 +79,7 @@ const close: FunctionType = {
   returnOptional: false,
   throws: false,
   async: false,
+  scoped: false,
 };
 
 const stores: InterfaceType = {
@@ -83,6 +87,7 @@ const stores: InterfaceType = {
   singleton: true,
   handle: false,
   fold: false,
+  callback: false,
   functions: [open, close],
 };
 
@@ -101,6 +106,7 @@ const config: FunctionType = {
   returnOptional: false,
   throws: false,
   async: false,
+  scoped: false,
 };
 
 const status: FunctionType = {
@@ -110,6 +116,7 @@ const status: FunctionType = {
   returnOptional: false,
   throws: false,
   async: false,
+  scoped: false,
 };
 
 const getBlobReader: FunctionType = {
@@ -119,6 +126,7 @@ const getBlobReader: FunctionType = {
   returnOptional: false,
   throws: false,
   async: false,
+  scoped: false,
 };
 
 const store: InterfaceType = {
@@ -126,6 +134,7 @@ const store: InterfaceType = {
   singleton: false,
   handle: true,
   fold: false,
+  callback: false,
   functions: [config, status, getBlobReader],
 };
 
@@ -136,6 +145,7 @@ const path: FunctionType = {
   returnOptional: false,
   throws: false,
   async: false,
+  scoped: false,
 };
 
 const getReadOnlyBlob: FunctionType = {
@@ -145,6 +155,7 @@ const getReadOnlyBlob: FunctionType = {
   returnOptional: false,
   throws: false,
   async: false,
+  scoped: false,
 };
 
 const syncBlobsToFs: FunctionType = {
@@ -154,6 +165,7 @@ const syncBlobsToFs: FunctionType = {
   returnOptional: false,
   throws: true,
   async: false,
+  scoped: false,
 };
 
 const blobReader: InterfaceType = {
@@ -161,6 +173,7 @@ const blobReader: InterfaceType = {
   singleton: false,
   handle: false,
   fold: true,
+  callback: false,
   functions: [path, getReadOnlyBlob, syncBlobsToFs],
 };
 
@@ -171,6 +184,7 @@ const path2: FunctionType = {
   returnOptional: false,
   throws: false,
   async: false,
+  scoped: false,
 };
 
 const exists: FunctionType = {
@@ -180,6 +194,7 @@ const exists: FunctionType = {
   returnOptional: false,
   throws: false,
   async: false,
+  scoped: false,
 };
 
 const size: FunctionType = {
@@ -189,6 +204,7 @@ const size: FunctionType = {
   returnOptional: true,
   throws: false,
   async: false,
+  scoped: false,
 };
 
 const readOnlyBlob: InterfaceType = {
@@ -196,6 +212,7 @@ const readOnlyBlob: InterfaceType = {
   singleton: false,
   handle: false,
   fold: true,
+  callback: false,
   functions: [path2, exists, size],
 };
 

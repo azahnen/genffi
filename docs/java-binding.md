@@ -131,6 +131,34 @@ panics **across the boundary** — which in a JVM means the process. The
 with no closer gets no `close()` and is not `AutoCloseable`, matching the fact that
 nothing would release it.
 
+### `@listener` → an interface you implement, plus a registration token
+
+The one tag that inverts the boundary: you implement the interface, register it, and the
+library calls it. There is no wrapper class and no handle — the object is Java's and never
+crosses; only the `int64` id does.
+
+```java
+try (Progress.Registration registration = Progress.register(myProgress)) {
+    Sync.run("/data", registration);
+}
+```
+
+A method tagged [`@scoped`](callbacks.md#scoped--when-you-do-not-need-the-token) also gets an
+overload taking the interface itself, which registers and releases around the call — so the
+common case is a lambda and no token at all:
+
+```java
+Sync.run("/data", (done, total) -> …);
+```
+
+Calls arrive on a single daemon thread named `genffi-upcall`, started on the first
+registration, so they never overlap and arrive in the order the library made them. An
+exception your listener throws is caught and reported to `System.err`; it cannot reach the
+library. `close()` stops further delivery and waits for what the library already posted, so
+closing immediately after a call that emitted does not lose its tail.
+
+Full rules and the C ABI behind it: [callbacks](callbacks.md).
+
 ### `@fold` → a value object holding the chain
 
 A fold has no handle. Its producing method makes **no native call at all** — the C ABI has
@@ -148,20 +176,21 @@ traversal from the root. That is the trade-off `@fold` exists to make.
 
 ## Types
 
-| `GenApi`            | Java                   | C                        |
-| ------------------- | ---------------------- | ------------------------ |
-| `boolean`           | `boolean`              | `short`                  |
-| `number`            | `double`               | `double`                 |
-| `int`               | `int`                  | `int`                    |
-| `bigint`            | `long`                 | `long long`              |
-| `string`            | `String`               | `char*`                  |
-| `Uint8Array`        | `byte[]`               | `char*` + `size_t`       |
-| `T[]`               | `T[]`                  | `T*` + `size_t`          |
-| `export type`       | a `record`, by value   | `struct`, by value       |
-| `export enum`       | an `enum`              | `enum`, ordinals         |
-| `@handle`           | its wrapper class      | `long long`              |
-| `Promise<T>`        | `CompletableFuture<T>` | a `_Start`/`_Await` pair |
-| `GenModel.<Ns>.<T>` | the generated record   | `char*` + `size_t`       |
+| `GenApi`            | Java                                      | C                        |
+| ------------------- | ----------------------------------------- | ------------------------ |
+| `boolean`           | `boolean`                                 | `short`                  |
+| `number`            | `double`                                  | `double`                 |
+| `int`               | `int`                                     | `int`                    |
+| `bigint`            | `long`                                    | `long long`              |
+| `string`            | `String`                                  | `char*`                  |
+| `Uint8Array`        | `byte[]`                                  | `char*` + `size_t`       |
+| `T[]`               | `T[]`                                     | `T*` + `size_t`          |
+| `export type`       | a `record`, by value                      | `struct`, by value       |
+| `export enum`       | an `enum`                                 | `enum`, ordinals         |
+| `@handle`           | its wrapper class                         | `long long`              |
+| `@listener`         | `X.Registration`, plus `X` when `@scoped` | `long long`              |
+| `Promise<T>`        | `CompletableFuture<T>`                    | a `_Start`/`_Await` pair |
+| `GenModel.<Ns>.<T>` | the generated record                      | `char*` + `size_t`       |
 
 Note the API half uses **primitives** where the model half uses boxed types. The model
 records need nullability for `@default`; these are FFI values and have nowhere for a null

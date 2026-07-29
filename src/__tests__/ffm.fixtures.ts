@@ -17,6 +17,12 @@
  * - `@optional` and `@throws`, each reached on both of its branches
  * - a `@handle` with a closer, and a two-level `@fold` chain hanging off it
  *
+ * - a `@listener`, which runs the boundary the *other* way: the library posts invocations
+ *   and the binding's drain thread collects them. Every argument shape above that behaves
+ *   differently on the way out is repeated on the way in, because the cells the drain
+ *   allocates are typed by `lang.carrier` and `invokeExact` matches on static types — so a
+ *   carrier that is off by one compiles and throws only when it is actually called.
+ *
  * Parameter names are unique down the whole fold chain (`prefix`, then `key`) because R2
  * requires it — see `docs/api-contract.md`.
  */
@@ -76,6 +82,56 @@ export namespace GenApi {
 
     /** An async factory: the handle is registered on the awaiting thread. */
     openSlowly: (bundle: Bundle) => Promise<Session>;
+
+    /**
+     * Drives the listener: one call, several invocations, so that ordering is observable
+     * and not merely plausible. Returns how many it posted, which is what the caller
+     * compares its own tally against.
+     */
+    emit: (of: Bundle, events: Events) => int;
+
+    /**
+     * The same thing through a `@scoped` listener, whose Java overload takes the interface
+     * itself and manages the registration around the call. A single-method listener, so the
+     * call site can be a lambda — which is the whole point of the tag and the one thing a
+     * compile cannot prove is *usable*.
+     * @scoped
+     */
+    count: (of: Bundle, ticks: Ticks) => int;
+
+    /**
+     * Async and `@scoped` together, which is the combination where the tag's two halves
+     * come apart: the *call* is over as soon as `_Start` returns and the *operation* is not,
+     * so the registration has to be released by the future rather than by the method. The
+     * observable consequence — and the reason this is worth running rather than compiling —
+     * is that the future the caller holds completes only after the release, and releasing
+     * waits for the listener's backlog. So `join()` returning implies every callback has
+     * already been delivered, with no sleep and no latch on the caller's side.
+     * @scoped
+     */
+    countSlowly: (of: Bundle, ticks: Ticks) => Promise<int>;
+  }
+
+  /**
+   * One method, so it is a functional interface and a lambda binds to it.
+   * @listener
+   */
+  export interface Ticks {
+    onTick: (index: int) => void;
+  }
+
+  /**
+   * Called by the library, implemented by the caller. One method per argument shape that
+   * behaves differently at the boundary — a scalar of each width, a string, a byte payload
+   * with an embedded NUL, a struct by value, an enum ordinal, and an array.
+   * @listener
+   */
+  export interface Events {
+    onScalars: (count: int, ratio: number, big: bigint, on: boolean) => void;
+    onBlob: (name: string, payload: Uint8Array) => void;
+    onItem: (item: Item, encoding: Encoding) => void;
+    onNames: (names: string[]) => void;
+    onDone: () => void;
   }
 
   /**

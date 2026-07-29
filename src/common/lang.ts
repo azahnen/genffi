@@ -152,6 +152,13 @@ export const langMapper = (
 export type Special = {
   handle: string[];
   fold: string[];
+  /**
+   * The `@callback` interfaces. A parameter of one of these types crosses as the `int64`
+   * listener id rather than as a C declaration, so `paramIn`/`paramOut` have to know the
+   * set — it cannot be read off the type name the way `GenModel.` can, and routing it
+   * through `toCustom` would emit `C.ProgressListener`, a type nothing declares.
+   */
+  callback: string[];
   folded: {
     [key: string]: {
       /** The interface whose method produces this fold — see `bridgeToLang`. */
@@ -174,8 +181,14 @@ export type BridgeMapping = {
   /** What a `_Start` returns — the id itself, whatever the method's own return type. */
   futureReturn: string;
   closer: string;
-  paramIn: (param: VarType) => string;
-  paramOut: (param: VarType) => string;
+  /**
+   * `callback` is the set of `@callback` interface names, which a parameter of that type
+   * needs and no other information in a `VarType` can supply. Both hooks take it because
+   * both halves change together: the declaration becomes `int64` and the argument becomes
+   * the generated proxy over that id.
+   */
+  paramIn: (param: VarType, callback: string[]) => string;
+  paramOut: (param: VarType, callback: string[]) => string;
   handles: (type: string) => string;
   /** Reads the handle table slot the current export's `handle` parameter names. */
   handleValue: (type: string) => string;
@@ -360,8 +373,12 @@ export const bridgeToLang = (
   const closerHandle = closer
     ? bridge.handleValue(bridge.typeToName(closerType))
     : "";
-  const paramsIn = closer ? [bridge.handle] : f.params.map(bridge.paramIn);
-  const paramsOut = closer ? [closerHandle] : f.params.map(bridge.paramOut);
+  const paramsIn = closer
+    ? [bridge.handle]
+    : f.params.map((p) => bridge.paramIn(p, special.callback));
+  const paramsOut = closer
+    ? [closerHandle]
+    : f.params.map((p) => bridge.paramOut(p, special.callback));
   const obj = bridge.obj(i.name, i.handle, i.fold);
 
   // Given the *type* whose slot is released, not the expression that reads it: reading a

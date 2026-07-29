@@ -13,7 +13,13 @@ import { generateJsonSchema } from "../json-schema/index.ts";
 // resolved against the repo root, which is vitest's root
 const example = (name: string) => `examples/${name}.ts`;
 
-const examples = ["model", "command-model", "fold-model", "data-model"];
+const examples = [
+  "model",
+  "command-model",
+  "fold-model",
+  "data-model",
+  "callback-model",
+];
 
 describe.each(examples)("examples/%s.ts", (name) => {
   const source = example(name);
@@ -39,6 +45,7 @@ describe.each(examples)("examples/%s.ts", (name) => {
           i.singleton && "singleton",
           i.handle && "handle",
           i.fold && "fold",
+          i.callback && "listener",
         ].filter(Boolean),
         functions: i.functions.map((f) =>
           [

@@ -277,9 +277,9 @@ declared strings do not appear in the generated Go at all.
 
 ## 4. Lifecycle tags
 
-Every interface **MUST** carry exactly one of `@singleton`, `@handle` or `@fold`
-**(API005, API006)**. There is no default: an untagged interface still gets its methods
-exported, and they call through a package-level variable that `InitLibrary` never
+Every interface **MUST** carry exactly one of `@singleton`, `@handle`, `@fold` or
+`@listener` **(API005, API006)**. There is no default: an untagged interface still gets its
+methods exported, and they call through a package-level variable that `InitLibrary` never
 declares, so the generated package does not compile.
 
 ### `@singleton`
@@ -368,6 +368,36 @@ that owns state or is expensive to reach.
 The method that _produces_ a fold is **not itself exported** — it has no
 C-representable return value and contributes only a link in the chain.
 
+### `@listener`
+
+The one tag pointing the other way: an interface the **caller** implements and the library
+calls. It gets no singleton variable, no handle table and no downcall export — it crosses as
+an `int64` registration id, inwards only, and the wrapper generates a proxy satisfying the
+Go interface by posting to a queue.
+
+```ts
+/** @listener */
+export interface Progress {
+  onStep: (done: bigint, total: bigint) => void;
+}
+
+/** @singleton */
+export interface Sync {
+  run: (target: string, progress: Progress) => void;
+}
+```
+
+Every method **MUST** return `void` and carry neither `@throws` nor `@optional`
+**(CB001)**, and **MUST NOT** be async **(CB002)**: a callback is fire-and-forget, so
+nothing can travel back. A listener **MUST** appear only as an inbound parameter
+**(CB003)**, and **MUST** be taken by at least one method **(CB004)**.
+
+Note the tag is `@listener` and not `@callback`: TypeScript parses the latter as a
+`JSDocCallbackTag` and drops it, so an interface wearing it reads back as untagged
+(**API005**).
+
+Full rules, the C ABI and the delivery model: [callbacks](callbacks.md).
+
 > `Enforced by:` `src/common/api.ts` (tag reading), `src/common/lang.ts`
 > (`bridgeToLang`), `src/go/cgo.ts` · `src/common/__tests__/doc-tags.fixtures.ts`,
 > `src/go/__tests__/bridge.test.ts`
@@ -433,6 +463,13 @@ ReadOnlyBlob` (a leaf, safe) but _not_ `BlobWriter extends BlobReader` (a produc
 | _(none)_    | `T`          | returns `T`             |
 | `@throws`   | `(T, error)` | appends `cerr **C.char` |
 | `@optional` | `(T, bool)`  | appends `cok *C.short`  |
+| `@scoped`   | unchanged    | unchanged               |
+
+`@scoped` is the odd one: it changes neither signature, because it is an assertion about
+**lifetime** rather than representation. On a method taking a [`@listener`](#listener) it
+says the listener is not retained past the call, which lets the Java binding emit an
+overload taking the interface itself and manage the registration around it. With nothing to
+assert it about it is reported **(CB005)**. See [callbacks](callbacks.md#scoped--when-you-do-not-need-the-token).
 
 Out-parameters appear in a **fixed order**: `clen`, then `cok`, then `cerr`, after every
 declared parameter. The Go return order is `result, ok, err`.
@@ -597,6 +634,16 @@ Two further name rules:
   named `x` and `x_length` collide. A [model-typed](#model-types) parameter claims
   `<name>_value` and `<name>_err` the same way, for the local its decode binds and the
   error beside it.
+
+Two further names are reserved **only inside a [`@listener`](#listener)**, because they are
+locals of its generated arguments accessor and are in scope nowhere else — reserving them
+everywhere would report a collision that cannot happen:
+
+`inv`, `args`
+
+A callback argument also claims `<name>_arg`, the local it is bound to, the same way a
+length-carrying parameter claims `<name>_length`. The proxy's receiver is `recv`, which the
+list above already reserves.
 
 > `Enforced by:` `src/common/validate.ts` (`reservedNames`, `API010`) ·
 > `src/common/__tests__/validate.test.ts`

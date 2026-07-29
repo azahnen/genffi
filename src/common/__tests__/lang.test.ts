@@ -38,6 +38,7 @@ const valueMapper: ValueMapper = {
 const special: Special = {
   handle: ["HandleType"],
   fold: ["FoldType"],
+  callback: [],
   folded: {
     FoldType: {
       producer: "ProducerType",
@@ -93,6 +94,7 @@ describe("foldOrder", () => {
     singleton: false,
     handle: false,
     fold,
+    callback: false,
     functions: returns.map((returnType, i) => ({
       name: `m${i}`,
       params: [],
@@ -100,6 +102,7 @@ describe("foldOrder", () => {
       returnOptional: false,
       throws: false,
       async: false,
+      scoped: false,
     })),
   });
 
@@ -222,6 +225,7 @@ describe("funcToLang", () => {
     name: "TestInterface",
     handle: true,
     fold: true,
+    callback: false,
     singleton: false,
     functions: [],
   };
@@ -233,6 +237,7 @@ describe("funcToLang", () => {
     returnOptional: false,
     throws: false,
     async: false,
+    scoped: false,
   };
 
   it("should generate function definition correctly", () => {
@@ -248,6 +253,7 @@ describe("funcToLang", () => {
       returnOptional: false,
       throws: false,
       async: false,
+      scoped: false,
     };
     const result = bridgeToLang(
       interfaceType,

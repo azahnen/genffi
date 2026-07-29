@@ -176,6 +176,44 @@ func (factory) OpenSlowly(bundle api.Bundle) api.Session {
 	return &session{bundle: bundle}
 }
 
+// Ordinary Go: the listener is just an interface the implementation was handed, and every
+// call on it is a plain method call. That the wrapper turns each one into a queued
+// invocation is invisible from here, which is the point.
+func (factory) Emit(of api.Bundle, events api.Events) int32 {
+	events.OnScalars(7, 1.5, 9000000000, true)
+	events.OnBlob("a.bin", []byte{1, 0, 2})
+	events.OnItem(of.Head, api.EncodingGZIP)
+
+	names := make([]string, 0, len(of.Items))
+	for _, it := range of.Items {
+		names = append(names, it.Name)
+	}
+	events.OnNames(names)
+
+	events.OnDone()
+
+	return 5
+}
+
+func (factory) Count(of api.Bundle, ticks api.Ticks) int32 {
+	for i := range of.Items {
+		ticks.OnTick(int32(i))
+	}
+	return int32(len(of.Items))
+}
+
+// The sleep is what makes the ordering real: the ticks are emitted well after _Start has
+// returned, so a caller that observed them at all observed them through the future.
+func (factory) CountSlowly(of api.Bundle, ticks api.Ticks) int32 {
+	time.Sleep(50 * time.Millisecond)
+
+	for i := range of.Items {
+		ticks.OnTick(int32(i) + 100)
+	}
+
+	return int32(len(of.Items))
+}
+
 func (factory) Total(values []int32) int64 {
 	var sum int64
 	for _, v := range values {
@@ -262,7 +300,9 @@ public final class Main {
 
   private static int checks;
 
-  public static void main(String[] args) {
+  // Declared throws because the callback leg waits on a latch rather than on a wall clock,
+  // and both of those are interruptible.
+  public static void main(String[] args) throws InterruptedException {
     Item head = new Item("head", 7, 1.5d, 9000000000L, true, Encoding.GZIP);
     Item alpha = new Item("alpha", 1, 0.5d, 1L, false, Encoding.RAW);
     Item beta = new Item("beta", 2, 0.25d, 2L, true, Encoding.GZIP);
@@ -402,6 +442,134 @@ public final class Main {
         checks++;
       }
     }
+
+    //=== callbacks: the boundary run the other way ===
+    //
+    // The drain thread is what calls the listener, so everything it records has to be
+    // handed back across a memory barrier — hence the synchronized list and the latch.
+    // Nothing here waits on a wall clock: the library reports how many it posted, and the
+    // latch is released by the last one.
+    java.util.List<String> seen =
+        java.util.Collections.synchronizedList(new java.util.ArrayList<>());
+    java.util.concurrent.CountDownLatch done = new java.util.concurrent.CountDownLatch(1);
+
+    Events listener = new Events() {
+      @Override
+      public void onScalars(int count, double ratio, long big, boolean on) {
+        seen.add("scalars:" + count + "," + ratio + "," + big + "," + on);
+      }
+
+      @Override
+      public void onBlob(String name, byte[] payload) {
+        seen.add("blob:" + name + ":" + Arrays.toString(payload));
+      }
+
+      @Override
+      public void onItem(Item item, Encoding encoding) {
+        seen.add("item:" + item.name() + "," + item.count() + "," + item.big()
+            + "," + item.encoding() + "," + encoding);
+      }
+
+      @Override
+      public void onNames(String[] names) {
+        seen.add("names:" + Arrays.toString(names));
+      }
+
+      @Override
+      public void onDone() {
+        seen.add("done");
+        done.countDown();
+      }
+    };
+
+    try (Events.Registration registration = Events.register(listener)) {
+      eq(Factory.emit(bundle, registration), 5, "the library posted every callback");
+
+      if (!done.await(10, java.util.concurrent.TimeUnit.SECONDS)) {
+        throw new AssertionError("callbacks did not arrive: " + seen);
+      }
+
+      // One drain thread invoking inline, so this is the order the library called in — not
+      // an order that merely happened.
+      eq(seen.size(), 5, "every callback arrived");
+      eq(seen.get(4), "done", "callbacks arrive in the order they were made");
+
+      // All four widths at once: a double read as a long, or an int as a short, shows up
+      // here as a wrong number rather than as a type error anywhere.
+      eq(seen.get(0), "scalars:7,1.5,9000000000,true", "scalar callback arguments");
+
+      // The NUL in the middle is the whole reason the length crosses beside the pointer.
+      eq(seen.get(1), "blob:a.bin:[1, 0, 2]", "a byte payload with an embedded NUL");
+
+      // A struct by value and an enum ordinal, both read out of cells the drain allocated.
+      eq(seen.get(2), "item:head,7,9000000000,GZIP,GZIP", "a struct and an enum");
+
+      eq(seen.get(3), "names:[alpha, beta]", "an array of strings");
+    }
+
+    // Closed: the library drops what it posts afterwards rather than panicking, so this
+    // returns normally and nothing new arrives.
+    Events.Registration stale = Events.register(listener);
+    stale.close();
+    stale.close();
+
+    int before = seen.size();
+    Factory.emit(bundle, stale);
+    Thread.sleep(200);
+    eq(seen.size(), before, "a closed registration receives nothing");
+
+    //=== @scoped: the overload that takes the interface, so a lambda is the call site ===
+    //
+    // This is the whole point of the tag, and the one thing javac cannot prove: that the
+    // call reads as a callback rather than as a registration ceremony. If the overload were
+    // missing or ambiguous, this line would not compile.
+    java.util.List<Integer> ticks =
+        java.util.Collections.synchronizedList(new java.util.ArrayList<>());
+    java.util.concurrent.CountDownLatch ticked = new java.util.concurrent.CountDownLatch(2);
+
+    eq(Factory.count(bundle, index -> {
+      ticks.add(index);
+      ticked.countDown();
+    }), 2, "the scoped overload reached the library");
+
+    if (!ticked.await(10, java.util.concurrent.TimeUnit.SECONDS)) {
+      throw new AssertionError("scoped callbacks did not arrive: " + ticks);
+    }
+
+    eq(ticks.toString(), "[0, 1]", "the scoped listener received every tick, in order");
+
+    // The registration was closed by the overload when the call returned, so the next one
+    // gets a fresh id and the old lambda hears nothing more.
+    int ticksBefore = ticks.size();
+    Factory.count(bundle, index -> {});
+    Thread.sleep(200);
+    eq(ticks.size(), ticksBefore, "the scoped registration did not outlive its call");
+
+    //=== @scoped + async: the registration belongs to the future, not to the call ===
+    //
+    // The one property worth *running* rather than compiling. The overload releases in a
+    // whenComplete, so the future the caller holds completes only after the release — and
+    // releasing waits for the listener's backlog. Everything below therefore reads the list
+    // with no sleep and no latch: if that chain were wrong, these would be flaky rather
+    // than merely failing, which is the other reason to pin it here.
+    java.util.List<Integer> slowTicks =
+        java.util.Collections.synchronizedList(new java.util.ArrayList<>());
+
+    java.util.concurrent.CompletableFuture<Integer> slowPending =
+        Factory.countSlowly(bundle, index -> slowTicks.add(index));
+
+    // Emitted 50ms into the operation, so nothing can have arrived while _Start was running.
+    eq(slowTicks.isEmpty(), true, "the async scoped call did not block");
+
+    eq(slowPending.join(), 2, "the async scoped overload reached the library");
+    eq(slowTicks.toString(), "[100, 101]",
+        "join() returning implies every callback was already delivered");
+
+    // And the release really happened: the next operation gets a fresh id, so this lambda
+    // hears nothing further.
+    int slowBefore = slowTicks.size();
+    Factory.countSlowly(bundle, index -> {}).join();
+    eq(slowTicks.size(), slowBefore, "the async scoped registration did not outlive its future");
 
     //=== handle lifecycle ===
     Session closed = Factory.open(bundle);
@@ -560,7 +728,7 @@ it.skipIf(!go || !make || !jdk)(
     expect(
       Number(ran.output.match(/(\d+) checks passed/)?.[1]),
       "fewer checks ran than this suite is supposed to contain",
-    ).toBeGreaterThanOrEqual(51);
+    ).toBeGreaterThanOrEqual(66);
   },
   300_000,
 );

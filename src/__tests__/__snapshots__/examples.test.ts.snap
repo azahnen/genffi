@@ -1,5 +1,52 @@
 // Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
 
+exports[`examples/callback-model.ts > should extract the documented shape 1`] = `
+{
+  "enums": [
+    "Severity",
+  ],
+  "interfaces": [
+    {
+      "functions": [
+        "onProgress",
+        "onEntry",
+        "onBlob",
+        "onFinished",
+      ],
+      "name": "SyncEvents",
+      "tags": [
+        "listener",
+      ],
+    },
+    {
+      "functions": [
+        "run",
+        "open",
+        "close",
+      ],
+      "name": "Syncs",
+      "tags": [
+        "singleton",
+      ],
+    },
+    {
+      "functions": [
+        "watch",
+        "entries",
+      ],
+      "name": "Session",
+      "tags": [
+        "handle",
+      ],
+    },
+  ],
+  "namespaces": [],
+  "structs": [
+    "Entry",
+  ],
+}
+`;
+
 exports[`examples/command-model.ts > should extract the documented shape 1`] = `
 {
   "enums": [],

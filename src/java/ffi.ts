@@ -1,4 +1,4 @@
-import type { ApiType, StructType, Type } from "../common/api.ts";
+import type { ApiType, StructType, Type, VarType } from "../common/api.ts";
 import { containmentOrder, type Layout } from "../common/clayout.ts";
 import type { CExport, ExportParam, Exports } from "../common/exports.ts";
 import { needsLength } from "../common/lang.ts";
@@ -409,10 +409,20 @@ const paramLayouts =
       // misread the whole rest of the argument list at the linker level.
       case "future":
         return ["C_LONG_LONG"];
+      // A callback invocation id, likewise by value.
+      case "inv":
+        return ["C_LONG_LONG"];
       case "value":
         return needsLength(p.v.type)
           ? [lang.layout(p.v.type), "C_SIZE_T"]
           : [lang.layout(p.v.type)];
+      // A callback argument arrives *through* a pointer to our own storage, so the layout is
+      // `C_POINTER` whatever the argument's type — and the length beside it is a pointer too,
+      // unlike the plain `C_SIZE_T` an inbound length-carrying value passes by value.
+      case "out":
+        return needsLength(p.v.type)
+          ? ["C_POINTER", "C_POINTER"]
+          : ["C_POINTER"];
       // clen, cok and cerr are all out-parameters, i.e. pointers to caller storage.
       default:
         return ["C_POINTER"];
@@ -456,7 +466,7 @@ const elementTypes = (
 
   for (const e of exports.exports) {
     for (const p of e.params) {
-      if (p.kind === "value") {
+      if (p.kind === "value" || p.kind === "out") {
         note(p.v.type);
       }
     }
@@ -495,6 +505,290 @@ const asyncExecutor = `
           });
 `;
 
+/**
+ * How one callback argument is collected: the cell to allocate for it, the statements that
+ * read a Java value out of that cell, and the statements that release whatever the library
+ * allocated for it.
+ *
+ * The releases are not an extra: an argument crosses exactly the way a return value does, so
+ * a `String` arrives as a `C.CString` the caller owns and every one of these is the same
+ * freer `releaseReturn` would have picked. The drain thread is the caller here, and leaking
+ * on every event is what "the caller frees it" costs if this is skipped.
+ */
+type CollectedArg = {
+  /** Storage for the library to write through. */
+  alloc: string[];
+  /** The cell pointers, in the order the accessor's descriptor expects them. */
+  pass: string[];
+  /** Assignments to the pre-declared local, then the release of what came with it. */
+  read: string[];
+};
+
+const collectArg = (lang: JavaLang, v: VarType): CollectedArg => {
+  const cell = `${v.name}$`;
+  const type = v.type;
+
+  // A struct arrives *as* the cell — it crosses by value, so the storage allocated here is
+  // the struct itself rather than a pointer to one, and `Free<Struct>` takes that same
+  // address. No indirection to read through, and no length.
+  if (lang.isStruct(type)) {
+    return {
+      alloc: [`MemorySegment ${cell} = arena.allocate(${type}$LAYOUT);`],
+      pass: [cell],
+      read: [`${v.name} = ${type}$read(${cell});`, `free${type}(${cell});`],
+    };
+  }
+
+  const raw = `${cell}p`;
+  const len = `${cell}n`;
+  const carries = needsLength(type);
+
+  const value = lang.isModel(type)
+    ? `json$read(${raw}, ${len}, ${lang.type(type)}.class)`
+    : fromC(lang, type, raw, len);
+
+  const release = lang.isArray(type)
+    ? [`free$${lang.elem(type)}(${raw}, ${len});`]
+    : type === "string"
+      ? [`freeString(${raw});`]
+      : type === "Uint8Array" || lang.isModel(type)
+        ? [`freeBytes(${raw});`]
+        : [];
+
+  return {
+    alloc: [
+      `MemorySegment ${cell} = arena.allocate(${lang.layout(type)});`,
+      ...(carries
+        ? [`MemorySegment ${cell}len = arena.allocate(C_SIZE_T);`]
+        : []),
+    ],
+    pass: carries ? [cell, `${cell}len`] : [cell],
+    read: [
+      `var ${raw} = ${cell}.get(${lang.layout(type)}, 0);`,
+      // Read, never measured: the payload may contain NUL bytes, which is the whole reason
+      // the length crosses beside it.
+      ...(carries ? [`long ${len} = ${cell}len.get(C_SIZE_T, 0);`] : []),
+      `${v.name} = ${value};`,
+      ...release,
+    ],
+  };
+};
+
+/**
+ * The consumer side of the callback queue: a registry of live listeners, one daemon thread
+ * draining the library's invocations, and a `switch` over the global method ordinal that
+ * collects each one's arguments and calls the listener.
+ *
+ * There are no upcall stubs and no function pointers here, deliberately. The library queues
+ * an invocation and this thread pulls it, which is the one mechanism Java, Node and a
+ * hand-written C caller can all consume — see `docs/callbacks.md`.
+ *
+ * One thread, and the listener invoked on it inline. That is sound because the library never
+ * waits: a slow listener is back-pressure on the queue rather than a deadlock, and running
+ * them on one thread gives delivery in the order the library made the calls, which a pool
+ * would not.
+ */
+const callbacksRuntime = (exports: Exports, lang: JavaLang): string => {
+  const cases = exports.exports
+    .filter((e) => e.upcall)
+    .map((e) => {
+      const args = e.func.params.map((p) => collectArg(lang, p));
+      const indent = (lines: string[], by: string) =>
+        lines.map((l) => `${by}${l}`).join("\n");
+
+      // Declared outside the try so the listener call can sit outside it too — a listener
+      // that throws must reach `pump$`'s reporting arm, not be rewrapped as an FFI failure
+      // by the `catch (Throwable)` that guards the downcall.
+      const hoisted = e.func.params.map(
+        (p) => `${lang.type(p.type)} ${p.name};`,
+      );
+
+      const call = `${e.symbol}$MH.invokeExact(inv${
+        args.length > 0 ? `, ${args.flatMap((a) => a.pass).join(", ")}` : ""
+      });`;
+
+      const body =
+        args.length > 0
+          ? [
+              indent(
+                args.flatMap((a) => a.alloc),
+                "          ",
+              ),
+              `          ${call}`,
+              indent(
+                args.flatMap((a) => a.read),
+                "          ",
+              ),
+            ].join("\n")
+          : `          ${call}`;
+
+      return `      case ${e.upcall?.ordinal} -> {
+${indent(hoisted, "        ")}${hoisted.length > 0 ? "\n" : ""}
+        try (Arena arena = Arena.ofConfined()) {
+${body}
+        } catch (Throwable t) {
+          throw rethrow(t);
+        }
+
+        if (target != null) {
+          ((${e.iface}) target).${e.func.name}(${e.func.params.map((p) => p.name).join(", ")});
+        }
+      }`;
+    })
+    .join("\n\n");
+
+  return `
+  //=== CALLBACKS ===
+
+  private static final MethodHandle Callback_Register$MH =
+      downcall("Callback_Register", FunctionDescriptor.of(C_LONG_LONG));
+
+  private static final MethodHandle Callback_Unregister$MH =
+      downcall("Callback_Unregister", FunctionDescriptor.of(C_SHORT, C_LONG_LONG, C_INT));
+
+  /**
+   * How long {@link #unregister$} waits for a listener's already-posted invocations to be
+   * collected before giving up on them. Generous, because reaching it at all means the drain
+   * thread is wedged rather than merely busy.
+   */
+  private static final int DRAIN_MS = 2000;
+
+  private static final MethodHandle Callback_Next$MH =
+      downcall("Callback_Next", FunctionDescriptor.of(C_LONG_LONG, C_INT, C_POINTER, C_POINTER));
+
+  /**
+   * The live listeners, by the id {@code Callback_Register} allocated. The library holds the
+   * id; this map holds the object, and neither side can see the other's half.
+   */
+  private static final java.util.concurrent.ConcurrentHashMap<Long, Object> LISTENERS =
+      new java.util.concurrent.ConcurrentHashMap<>();
+
+  private static Thread UPCALLS;
+
+  /**
+   * Registers a listener and starts the drain thread if this is the first one — so a binding
+   * whose consumer never registers anything starts no thread at all, the same way a
+   * synchronous one starts no await pool.
+   */
+  static synchronized long register$(Object implementation) {
+    long id;
+
+    try {
+      id = (long) Callback_Register$MH.invokeExact();
+    } catch (Throwable t) {
+      throw rethrow(t);
+    }
+
+    LISTENERS.put(id, implementation);
+
+    if (UPCALLS == null) {
+      UPCALLS = new Thread(Ffi::pump$, "genffi-upcall");
+      UPCALLS.setDaemon(true);
+      UPCALLS.start();
+    }
+
+    return id;
+  }
+
+  /**
+   * Stops delivery to a listener and waits for what the library has already posted to be
+   * collected.
+   *
+   * <p>The wait is the whole of what makes closing safe. Emitting through a listener and
+   * closing the registration on the next line is the *first* thing a caller writes, and the
+   * queue is asynchronous — so without it the tail of the call's own callbacks would be
+   * discarded, and discarded silently, because a dropped invocation is indistinguishable
+   * from one that was never made.
+   *
+   * <p>Removing from {@code LISTENERS} only afterwards is the other half: {@link #dispatch$}
+   * reads its target before collecting the arguments, so once the library reports the
+   * listener drained, every invocation for it has already found its object.
+   *
+   * <p>Closing from inside one of your own callbacks skips the wait, and must: the drain
+   * thread is the thread that would have to do the draining, so waiting on it here would be
+   * waiting for ourselves.
+   */
+  static void unregister$(long id) {
+    int timeout = Thread.currentThread() == UPCALLS ? 0 : DRAIN_MS;
+
+    try {
+      short drained = (short) Callback_Unregister$MH.invokeExact(id, timeout);
+
+      if (drained == 0 && timeout > 0) {
+        System.err.println(
+            "genffi: listener " + id + " still had callbacks pending after " + timeout
+                + "ms; they will not be delivered");
+      }
+    } catch (Throwable t) {
+      throw rethrow(t);
+    }
+
+    LISTENERS.remove(id);
+  }
+
+  /**
+   * Blocks in {@code Callback_Next} until the library posts something, then dispatches it.
+   *
+   * <p>The 250ms timeout is not a polling interval — the wait on the Go side is a channel
+   * receive, so an invocation is picked up as soon as it is posted. It exists only so this
+   * loop comes back around periodically instead of parking in native code forever.
+   */
+  private static void pump$() {
+    while (true) {
+      long inv;
+      long listener;
+      int method;
+
+      try (Arena arena = Arena.ofConfined()) {
+        MemorySegment listener$ = arena.allocate(C_LONG_LONG);
+        MemorySegment method$ = arena.allocate(C_INT);
+
+        inv = (long) Callback_Next$MH.invokeExact(250, listener$, method$);
+
+        if (inv == 0) {
+          continue;
+        }
+
+        listener = listener$.get(C_LONG_LONG, 0);
+        method = method$.get(C_INT, 0);
+      } catch (Throwable t) {
+        // The queue itself failed, which nothing here can recover from. Ending the thread
+        // beats spinning on it — every later invocation is dropped, and the count says so.
+        System.err.println("genffi: callback drain stopped");
+        t.printStackTrace();
+        return;
+      }
+
+      try {
+        dispatch$(inv, listener, method);
+      } catch (Throwable t) {
+        // A listener that throws must not take the drain thread with it: there is no caller
+        // to propagate to, and the next invocation is already queued behind this one.
+        System.err.println("genffi: listener threw for callback method " + method);
+        t.printStackTrace();
+      }
+    }
+  }
+
+  /**
+   * Collects one invocation's arguments and calls the listener.
+   *
+   * <p>The arguments are collected <b>whether or not the listener is still registered</b>:
+   * the accessor is what releases the library's slot, so skipping it for a closed
+   * registration would leak one invocation per event in flight at close time.
+   */
+  private static void dispatch$(long inv, long listener, int method) {
+    Object target = LISTENERS.get(listener);
+
+    switch (method) {
+${cases}
+
+      default -> throw new IllegalStateException("unknown callback method ordinal " + method);
+    }
+  }
+`;
+};
+
 export const generateFfi = (
   api: ApiType,
   exports: Exports,
@@ -513,6 +807,7 @@ export const generateFfi = (
   // Emitted only when something crosses as JSON, so a binding that names no model type
   // neither imports Jackson nor requires it on the class path.
   const models = (api.models ?? []).length > 0;
+  const callbacks = api.interfaces.some((i) => i.callback);
   const ordered = containmentOrder(api.structs);
   const elements = elementTypes(api, exports, lang);
 
@@ -561,7 +856,7 @@ ${IMPORTS}${models ? `\nimport ${jacksonPkg}.databind.ObjectMapper;` : ""}
 @SuppressWarnings("restricted")
 final class Ffi {
 ${preamble(lib, async)}
-${helpers}${models ? json : ""}
+${helpers}${models ? json : ""}${callbacks ? callbacksRuntime(exports, lang) : ""}
   //=== FIXED FREE FUNCTIONS ===
 
   private static final MethodHandle FreeString$MH =

@@ -300,3 +300,185 @@ describe("async methods", () => {
     ).not.toContain("ExecutorService ASYNC");
   });
 });
+
+describe("@listener interfaces", () => {
+  const files = generateJavaApi(
+    "callback",
+    generateApi("src/go/__tests__/callback.fixtures.ts"),
+    pkg,
+    "demo",
+  ).files;
+
+  const file = (name: string) =>
+    files.find((f) => f.path.endsWith(`/${name}.java`))?.content ?? "";
+
+  it("should emit an interface the consumer implements, not a wrapper class", () => {
+    expect(file("Events")).toContain("public interface Events {");
+    expect(file("Events")).toContain(
+      "void onBlob(String name, byte[] payload);",
+    );
+    // Nothing native in the shape a consumer implements — the library is the caller here.
+    expect(file("Events")).not.toContain("invokeExact");
+  });
+
+  // The token is nested inside the interface so that a `Registration` for one listener is
+  // not assignable where another's is expected: a mixed-up argument is then a compile error
+  // rather than a listener that silently never fires.
+  it("should nest the AutoCloseable registration token", () => {
+    expect(file("Events")).toContain(
+      "final class Registration implements AutoCloseable {",
+    );
+    expect(file("Events")).toContain(
+      "static Registration register(Events implementation) {",
+    );
+    expect(file("Events")).toContain("Ffi.unregister$(id);");
+  });
+
+  it("should take the registration where the api declares the listener", () => {
+    expect(file("Runner")).toContain(
+      "public static void run(String label, Events.Registration events) {",
+    );
+    expect(file("Runner")).toContain("events.id()");
+  });
+
+  // One thread, and the listener called on it inline. Sound because the library never
+  // waits: a slow listener is back-pressure on the queue, never a deadlock — and one thread
+  // is what makes delivery order the order the library called in.
+  it("should drain on a single daemon thread", () => {
+    expect(file("Ffi")).toContain('new Thread(Ffi::pump$, "genffi-upcall")');
+    expect(file("Ffi")).toContain("UPCALLS.setDaemon(true);");
+    expect(file("Ffi")).toContain("Callback_Next$MH.invokeExact(250,");
+  });
+
+  it("should start no thread until something registers", () => {
+    expect(file("Ffi")).toContain("if (UPCALLS == null) {");
+  });
+
+  it("should emit no callback runtime for a binding with no listener", () => {
+    const plain = generateJavaApi(
+      "plain",
+      generateApi("examples/fold-model.ts"),
+      pkg,
+      "demo",
+    ).files.find((f) => f.path.endsWith("/Ffi.java"))?.content;
+
+    expect(plain).not.toContain("genffi-upcall");
+    expect(plain).not.toContain("Callback_Register");
+  });
+
+  // `@scoped` is the author asserting the one thing genffi cannot infer: that the method
+  // does not retain the listener. Given it, the binding can take the interface itself, so a
+  // lambda can be written at the call site instead of a registration held by hand.
+  describe("a @scoped method", () => {
+    it("should get a second overload taking the interface itself", () => {
+      expect(file("Runner")).toContain(
+        "public static void run(String label, Events.Registration events) {",
+      );
+      expect(file("Runner")).toContain(
+        "public static void run(String label, Events events) {",
+      );
+    });
+
+    // Delegation, not duplication: there is no marshaling in the overload at all, so the
+    // two can never disagree about how a listener id crosses.
+    it("should delegate rather than repeat the call", () => {
+      // Bounded to the one method: everything after it in the file has an `invokeExact`,
+      // and the point of this assertion is that the overload itself has none.
+      const overload = file("Runner")
+        .split("public static void run(String label, Events events) {")[1]
+        .split("\n  }")[0];
+
+      expect(overload).toContain(
+        "try (Events.Registration events$reg = Events.register(events)) {",
+      );
+      expect(overload).toContain("run(label, events$reg);");
+      expect(overload).not.toContain("invokeExact");
+    });
+
+    // The case where the two halves of the tag pull apart: the *call* is over when the
+    // method returns and the *operation* is not, so closing at the end of `_Start` would
+    // unregister the listener while the work reporting through it was still running — and
+    // the invocations would then be dropped in silence.
+    it("should release an async registration when the future completes", () => {
+      const overload = file("Runner").split(
+        "runSlowly(String label, Events events) {",
+      )[1];
+
+      expect(overload).toContain(
+        "Events.Registration events$reg = Events.register(events);",
+      );
+      expect(overload).toContain(
+        "return runSlowly(label, events$reg).whenComplete((result$, error$) -> { events$reg.close(); });",
+      );
+      expect(overload).not.toContain("try (Events.Registration");
+    });
+
+    it("should give an untagged method no overload", () => {
+      expect(file("Runner")).toContain(
+        "public static long replay(Events.Registration events) {",
+      );
+      expect(file("Runner")).not.toContain(
+        "public static long replay(Events events) {",
+      );
+    });
+  });
+
+  describe("the dispatch", () => {
+    const dispatch = file("Ffi").split("private static void dispatch$(")[1];
+
+    // Allocate, invoke, *then* read. The accessor is what writes the cells, so reading them
+    // first would hand the listener whatever the arena happened to be zeroed to — and it
+    // would compile and run.
+    it("should invoke the accessor before reading any cell", () => {
+      const blob = dispatch.split("case 1 -> {")[1].split("case ")[0];
+
+      expect(blob.indexOf("arena.allocate")).toBeLessThan(
+        blob.indexOf("Events_OnBlob_Args$MH.invokeExact"),
+      );
+      expect(blob.indexOf("Events_OnBlob_Args$MH.invokeExact")).toBeLessThan(
+        blob.indexOf("name$.get("),
+      );
+    });
+
+    // A callback argument crosses exactly as a return value does, so the drain thread owns
+    // it and frees it with the freer that type would have got on the way out. Leaking here
+    // leaks once per event.
+    it("should release every argument that owns memory", () => {
+      expect(dispatch).toContain("freeString(name$p);");
+      expect(dispatch).toContain("freeBytes(payload$p);");
+      expect(dispatch).toContain("freeFrame(frame$);");
+      expect(dispatch).toContain("free$string(labels$p, labels$n);");
+    });
+
+    it("should read a length-carrying argument by its length", () => {
+      expect(dispatch).toContain(
+        "long payload$n = payload$len.get(C_SIZE_T, 0);",
+      );
+      expect(dispatch).toContain("payload = bytes(payload$p, payload$n);");
+    });
+
+    it("should read a struct out of the cell it was written into", () => {
+      expect(dispatch).toContain(
+        "MemorySegment frame$ = arena.allocate(Frame$LAYOUT);",
+      );
+      expect(dispatch).toContain("frame = Frame$read(frame$);");
+    });
+
+    // The accessor is what releases the library's slot, so skipping it for a closed
+    // registration would leak one invocation per event in flight at close time.
+    it("should collect the arguments whether or not the listener is still there", () => {
+      const blob = dispatch.split("case 1 -> {")[1].split("case ")[0];
+
+      expect(blob.indexOf("Events_OnBlob_Args$MH.invokeExact")).toBeLessThan(
+        blob.indexOf("if (target != null)"),
+      );
+    });
+
+    it("should still call the accessor for a method with no arguments", () => {
+      const done = dispatch.split("case 4 -> {")[1].split("default ->")[0];
+
+      expect(done).toContain("Events_OnDone_Args$MH.invokeExact(inv);");
+      expect(done).toContain("((Events) target).onDone();");
+    });
+  });
+});

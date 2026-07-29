@@ -32,7 +32,16 @@ export type ExportParam =
   /** `cerr **C.char` — `@throws`, a caller-owned string when non-NULL. */
   | { kind: "cerr" }
   /** The `int64` id of a pending operation, taken by an async method's `_Await`. */
-  | { kind: "future" };
+  | { kind: "future" }
+  /** The `int64` id of a pending upcall, taken by a callback's `_Args` accessor. */
+  | { kind: "inv" }
+  /**
+   * An **outbound** argument of a callback method: `T*`, plus a `size_t*` when
+   * `needsLength`. The direction is the whole difference from `kind: "value"` — the
+   * library writes it, the caller reads it and owns whatever it points at, exactly as
+   * for a return value.
+   */
+  | { kind: "out"; v: VarType };
 
 export type ExportReturn =
   | { kind: "void" }
@@ -69,6 +78,14 @@ export type CExport = {
   closes?: string;
   /** Set on both halves of an async method's pair, absent on a synchronous export. */
   phase?: Phase;
+  /**
+   * Set on a callback's `<Iface>_<Method>_Args` accessor, which runs the boundary the
+   * other way round: the library posted the invocation and the caller is collecting its
+   * arguments. `ordinal` is the global method ordinal `Callback_Next` reports, assigned
+   * by declaration index across every `@callback` interface — part of the ABI, so append
+   * only.
+   */
+  upcall?: { ordinal: number };
 };
 
 /** How a `@fold` type is reached from the root handle. */
@@ -98,11 +115,33 @@ export const exportsOf = (api: ApiType): Exports => {
   const chains: Record<string, FoldChain> = {};
   const exports: CExport[] = [];
 
+  // The upcalls first, and in **declaration** order rather than `foldOrder` — the ordinal
+  // is what `Callback_Next` reports and what the caller switches on, so it has to be a
+  // property of the source, not of whatever order a walk happens to take. A `@callback`
+  // interface produces no folds and is skipped by the downcall walk below.
+  let ordinal = 0;
+  for (const i of api.interfaces.filter((i) => i.callback)) {
+    for (const f of i.functions) {
+      exports.push({
+        symbol: `${firstLetterUpperCase(i.name)}_${firstLetterUpperCase(f.name)}_Args`,
+        iface: i.name,
+        func: f,
+        params: [
+          { kind: "inv" },
+          ...f.params.map((v) => ({ kind: "out" as const, v })),
+        ],
+        returns: { kind: "void" },
+        upcall: { ordinal },
+      });
+      ordinal += 1;
+    }
+  }
+
   // `foldOrder`, exactly as `bridgeToLang` is walked — every producer before the fold it
   // produces, so the chain read below has already been recorded. Walking `api.interfaces`
   // directly would describe an empty chain for a fold declared above its producer while
   // Go emitted a full one, and the descriptor is what the Java binding believes.
-  for (const i of foldOrder(api.interfaces)) {
+  for (const i of foldOrder(api.interfaces.filter((i) => !i.callback))) {
     for (const f of i.functions) {
       const own: ExportParam[] = i.handle
         ? [{ kind: "handle", of: i.name }]

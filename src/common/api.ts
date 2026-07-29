@@ -184,6 +184,20 @@ export type FunctionType = {
    * an `_Await` that produces the value — see `exportsOf`.
    */
   async: boolean;
+  /**
+   * `@scoped` — the author's assertion that this method does **not** retain the
+   * [`@listener`](../../docs/callbacks.md) it is handed beyond the call.
+   *
+   * It exists because that is the one thing genffi cannot infer and the caller has to know:
+   * `run(target, events)` almost certainly does not retain, `open(cfg, events) => Session`
+   * almost certainly does, and the signatures are the same shape. Given the assertion, the
+   * Java binding can emit an overload taking the listener interface itself — so a lambda
+   * can be written inline — and manage the registration around the call.
+   *
+   * Affects the Java target only. Nothing in the C ABI or in Go changes: the assertion is
+   * about lifetime, not about representation.
+   */
+  scoped: boolean;
   loc?: Loc;
 };
 
@@ -192,6 +206,26 @@ export type InterfaceType = {
   singleton: boolean;
   handle: boolean;
   fold: boolean;
+  /**
+   * The `@listener` tag — the one lifecycle tag pointing the other way. Such an interface
+   * is implemented by the **caller** and called by the library, so it gets no handle table,
+   * no singleton variable and no downcall export. It crosses as an `int64` listener id, and
+   * the wrapper generates a proxy satisfying the Go interface by posting to the callback
+   * queue.
+   *
+   * The field is named for the mechanism and the tag for the thing tagged: a *listener* is
+   * what you register, a *callback* is one invocation of it, and the C ABI's `Callback_*`
+   * exports are the queue those invocations go through.
+   *
+   * **The tag cannot be spelled `@callback`.** TypeScript parses that as a `JSDocCallbackTag`
+   * — a type *declaration* in JS — and drops it from `symbol.getJsDocTags()` entirely, so
+   * the tag reads back as absent and the interface silently generates an untagged one's
+   * broken output. It is the one tag name in this file that is unavailable rather than
+   * merely unused.
+   *
+   * See `docs/callbacks.md`.
+   */
+  callback: boolean;
   functions: FunctionType[];
   /**
    * Members whose printed signature `parseFunction` could not read at all, and which
@@ -392,6 +426,7 @@ const analyze = (program: ts.Program): ApiType => {
           singleton: docTags.some((tag) => tag.name === "singleton"),
           handle: docTags.some((tag) => tag.name === "handle"),
           fold: docTags.some((tag) => tag.name === "fold"),
+          callback: docTags.some((tag) => tag.name === "listener"),
           functions,
           ...(dropped.length > 0 ? { dropped } : {}),
           loc: locOf(node),
@@ -631,6 +666,7 @@ const parseFunction = (
 
   const throws = docTags.some((tag) => tag.name === "throws");
   const returnOptional = docTags.some((tag) => tag.name === "optional");
+  const scoped = docTags.some((tag) => tag.name === "scoped");
 
   return {
     name,
@@ -639,5 +675,6 @@ const parseFunction = (
     returnOptional,
     throws,
     async,
+    scoped,
   };
 };

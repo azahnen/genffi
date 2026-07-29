@@ -22,7 +22,7 @@ import {
   firstLetterUpperCase,
 } from "../common/schema.ts";
 import { cgo, go, MODEL_PKG, modelFunc } from "./lang.ts";
-import { generateFile } from "./shared.ts";
+import { funcHeaderPkg, generateFile } from "./shared.ts";
 
 /** `github.com/example/blobstore` → `blobstore`, the conventional library name. */
 export const libraryName = (module: string): string =>
@@ -133,6 +133,7 @@ export const generateCgoWrapper = (
   const specialTypes = {
     handle: api.interfaces.filter((i) => i.handle).map((i) => i.name),
     fold: api.interfaces.filter((i) => i.fold).map((i) => i.name),
+    callback: api.interfaces.filter((i) => i.callback).map((i) => i.name),
     folded: {},
   };
 
@@ -285,9 +286,24 @@ ${
     ? `//=== FUTURES ===
 ${futuresUtil}`
     : ""
-}
+}${
+      // The leading newline is *inside* the branch, so a definitions file with no `@callback`
+      // is byte-identical to what it produced before callbacks existed — which is the whole
+      // of what `examples.test.ts` checks against the committed `gen-fold` tree.
+      api.interfaces.some((i) => i.callback)
+        ? `
+//=== CALLBACKS ===
+${callbacksUtil}
+${api.interfaces
+  .filter((i) => i.callback)
+  .map(intfaceToProxy(callbackOrdinals(api)))
+  .join("\n")}`
+        : ""
+    }
 
-${foldOrder(api.interfaces).map(intfaceToGo(special)).join("\n")}
+${foldOrder(api.interfaces.filter((i) => !i.callback))
+  .map(intfaceToGo(special))
+  .join("\n")}
 
 //=== ENUMS ===
 
@@ -319,6 +335,7 @@ ${util}
       ...(body.includes("fmt.") ? [`import "fmt"`] : []),
       ...(body.includes("unsafe.") ? [`import "unsafe"`] : []),
       ...(body.includes("sync.") ? [`import "sync"`] : []),
+      ...(body.includes("time.") ? [`import "time"`] : []),
       ...(body.includes("api.") ? [`import api "${module}/${pkgApi}"`] : []),
       ...(body.includes("clib.") ? [`import clib "${module}/${pkgClib}"`] : []),
       ...(pkgModel && body.includes(`${MODEL_PKG}.`)
@@ -529,6 +546,351 @@ func FreeArray(array *C.char) {
 	C.free(unsafe.Pointer(array))
 }
 `;
+
+/**
+ * The registry every upcall goes through. Emitted once, when the api declares at least one
+ * `@callback` interface — the mirror of `futuresUtil`, and deliberately the same shape:
+ * a slot, an id small enough to cross as an `int64`, and generic exports that name no
+ * declared type.
+ *
+ * There are no function pointers in the C ABI, and that is the point rather than a
+ * simplification. cgo cannot call one without a static shim, every caller language would
+ * have to build its own stubs, and Node cannot be entered from a foreign thread at all —
+ * so the library **queues** an invocation and the caller drains it on a thread of its own.
+ * One mechanism, consumable from Java, Node and hand-written C alike (TODO #67).
+ *
+ * Posting never blocks. A callback method returns `void` and cannot fail, so there is
+ * nothing for the implementation to wait for; the queue absorbs the difference in speed
+ * between the two sides, and `Callback_Count` is what makes a backlog visible.
+ */
+const callbacksUtil = `
+// A posted upcall: which listener it is for, which method, and the arguments the
+// implementation passed — still as Go values. They are converted to C only when the
+// caller collects them, in the generated <Iface>_<Method>_Args accessor, so an
+// invocation nobody drains costs no C memory.
+type callbackInvocation struct {
+	listener int64
+	method   int32
+	args     []any
+}
+
+var (
+	callbacks_mu      sync.Mutex
+	callbacks         = map[int64]bool{}
+	callbacks_next    int64
+	callbacks_queue   []*callbackInvocation
+	callbacks_pending = map[int64]*callbackInvocation{}
+	// Posted and not yet collected, per listener. The whole reason it is per listener and
+	// not the one global count is Callback_Unregister, which has to wait for *this*
+	// listener's backlog without being held up by anybody else's.
+	callbacks_inflight = map[int64]int{}
+	callbacks_inv      int64
+	callbacks_done     bool
+	// Buffered to one, and sent without blocking: it is a *signal* that the queue is
+	// non-empty, not a carrier of the work. A full buffer already says what a second send
+	// would, so dropping it is correct rather than lossy.
+	callbacks_wake = make(chan struct{}, 1)
+	callbacks_stop = make(chan struct{})
+)
+
+// Callback_Register allocates a listener id. The caller associates it with whatever object
+// it will dispatch to and passes the id wherever the api declares a @callback parameter.
+//export Callback_Register
+func Callback_Register() int64 {
+	callbacks_mu.Lock()
+	defer callbacks_mu.Unlock()
+	callbacks_next++
+	callbacks[callbacks_next] = true
+	return callbacks_next
+}
+
+// Callback_Unregister releases a listener id: no further invocation is accepted for it, and
+// the call then **waits for the ones already posted to be collected**. Returns 1 when the
+// listener drained, 0 when timeout_ms elapsed first.
+//
+// The wait is what makes the id safe to forget. Without it, unregistering immediately after
+// a call that emitted would race the caller's own drain thread and discard the tail — and
+// silently, because a dropped invocation looks exactly like one that was never made. That
+// is the shape a caller hits *first*: emit through a listener, return, close.
+//
+// Pass timeout_ms = 0 to skip the wait, which is what a caller closing a registration from
+// inside one of its own callbacks must do — the thread that would have to do the draining is
+// the one asking, so waiting on it would be waiting for itself.
+//
+// Polled rather than signalled: the wait is normally over on the first check or the one
+// after, and a condition variable here would need a second wake path beside callbacks_wake
+// for no measurable gain.
+//export Callback_Unregister
+func Callback_Unregister(listener int64, timeout_ms C.int) C.short {
+	callbacks_mu.Lock()
+	delete(callbacks, listener)
+	callbacks_mu.Unlock()
+
+	deadline := time.Now().Add(time.Duration(timeout_ms) * time.Millisecond)
+
+	for {
+		callbacks_mu.Lock()
+		inflight := callbacks_inflight[listener]
+		callbacks_mu.Unlock()
+
+		if inflight == 0 {
+			return C.short(1)
+		}
+		if !time.Now().Before(deadline) {
+			return C.short(0)
+		}
+
+		time.Sleep(200 * time.Microsecond)
+	}
+}
+
+// postCallback queues an invocation and returns immediately.
+//
+// An invocation for a listener that is no longer registered is **dropped**, which is a
+// deliberate departure from the handle tables' policy of panicking on a closed slot. A
+// registration closing while the implementation is mid-emit is an ordinary race rather
+// than a boundary violation, there is nobody left to deliver to, and taking the process
+// for it would be wrong. Callback_Count is what makes the drop observable.
+func postCallback(listener int64, method int32, args []any) {
+	callbacks_mu.Lock()
+	if callbacks_done || !callbacks[listener] {
+		callbacks_mu.Unlock()
+		return
+	}
+	callbacks_queue = append(callbacks_queue, &callbackInvocation{listener: listener, method: method, args: args})
+	callbacks_inflight[listener]++
+	callbacks_mu.Unlock()
+
+	select {
+	case callbacks_wake <- struct{}{}:
+	default:
+	}
+}
+
+// takeCallback collects a posted invocation's arguments and releases its slot. An id is
+// good for exactly one collection, and an unknown one panics — the same policy takeFuture
+// applies, and for the same reason: the caller-side wrapper is what guarantees one
+// accessor call per id.
+func takeCallback(inv int64) *callbackInvocation {
+	callbacks_mu.Lock()
+	defer callbacks_mu.Unlock()
+
+	slot := callbacks_pending[inv]
+	if slot == nil {
+		panic(fmt.Sprintf("no pending callback with id %d: its arguments were already collected", inv))
+	}
+	delete(callbacks_pending, inv)
+
+	// Decremented here rather than after the listener runs, and that is exactly far enough:
+	// the caller reads the target *before* collecting the arguments, so once this reaches
+	// zero every invocation for the listener has already been bound to its object and
+	// Callback_Unregister may return.
+	if callbacks_inflight[slot.listener] > 1 {
+		callbacks_inflight[slot.listener]--
+	} else {
+		delete(callbacks_inflight, slot.listener)
+	}
+
+	return slot
+}
+
+// Callback_Next blocks until an invocation is pending and hands back its id, writing the
+// listener and the global method ordinal to the out-parameters. Returns 0 when the timeout
+// elapses or the queue has been shut down.
+//
+// The timeout exists so a caller's drain loop can notice its own stop flag; it is not a
+// polling interval, because the wait is a channel receive rather than a sleep. Having been
+// handed an id, the caller MUST call the matching <Iface>_<Method>_Args accessor exactly
+// once — that is what releases the slot.
+//export Callback_Next
+func Callback_Next(timeout_ms C.int, listener *C.longlong, method *C.int) int64 {
+	timer := time.NewTimer(time.Duration(timeout_ms) * time.Millisecond)
+	defer timer.Stop()
+
+	for {
+		callbacks_mu.Lock()
+		if len(callbacks_queue) > 0 {
+			slot := callbacks_queue[0]
+			callbacks_queue[0] = nil
+			callbacks_queue = callbacks_queue[1:]
+			callbacks_inv++
+			inv := callbacks_inv
+			callbacks_pending[inv] = slot
+			callbacks_mu.Unlock()
+
+			*listener = C.longlong(slot.listener)
+			*method = C.int(slot.method)
+			return inv
+		}
+		callbacks_mu.Unlock()
+
+		select {
+		case <-callbacks_wake:
+		case <-callbacks_stop:
+			return 0
+		case <-timer.C:
+			return 0
+		}
+	}
+}
+
+// Callback_Shutdown stops delivery for good: every blocked Callback_Next returns 0, the
+// queue is discarded and nothing further is posted. For an orderly teardown, not a pause —
+// there is no way back.
+//export Callback_Shutdown
+func Callback_Shutdown() {
+	callbacks_mu.Lock()
+	defer callbacks_mu.Unlock()
+
+	if callbacks_done {
+		return
+	}
+	callbacks_done = true
+	callbacks_queue = nil
+	// Cleared with the queue, or a Callback_Unregister after shutdown would wait out its
+	// whole timeout for invocations that have just been discarded.
+	callbacks_inflight = map[int64]int{}
+	close(callbacks_stop)
+}
+
+// Callback_Count is how many invocations have been posted and not yet collected, queued and
+// handed-out alike. For tests and diagnostics: a count that does not come back to zero is a
+// listener nobody is draining.
+//export Callback_Count
+func Callback_Count() int64 {
+	callbacks_mu.Lock()
+	defer callbacks_mu.Unlock()
+	return int64(len(callbacks_queue) + len(callbacks_pending))
+}
+`;
+
+/** The wrapper-side proxy standing in for a caller's listener. */
+const proxyType = (iface: string) => `cb${firstLetterUpperCase(iface)}`;
+
+/**
+ * The proxy satisfying `api.<Iface>` for a `@callback` interface, plus the accessor each of
+ * its methods needs.
+ *
+ * The implementation calls the interface as it would any other Go interface; every method
+ * on the proxy does the same thing, which is to post the arguments and return. The proxy
+ * holds nothing but the listener id, so `paramOut` constructs one inline at each call site
+ * rather than caching one per id.
+ *
+ * `var _ api.<Iface> = …` is the same compile-time pin the scaffolded stubs carry: a
+ * callback method the api declares and the proxy does not implement is then a Go compile
+ * error naming the method, instead of a signature mismatch discovered at the call site.
+ */
+const intfaceToProxy =
+  (ordinals: Map<string, number>) =>
+  (i: InterfaceType): string => {
+    const proxy = proxyType(i.name);
+
+    const methods = i.functions
+      .map(
+        // The receiver is `recv` because `reservedNames` already claims that name for the
+        // async closure's receiver — so the proxy introduces no identifier a declared
+        // parameter is not already stopped from shadowing (API009).
+        (f) => `func (recv *${proxy}) ${funcHeaderPkg(f, "api")}{
+	postCallback(recv.id, ${ordinals.get(`${i.name}.${f.name}`)}, []any{${f.params.map((p) => p.name).join(", ")}})
+}`,
+      )
+      .join("\n\n");
+
+    return `
+//=== ${i.name} (callback) ===
+
+var _ api.${i.name} = (*${proxy})(nil)
+
+type ${proxy} struct{ id int64 }
+
+${methods}
+
+${i.functions.map(callbackArgs(i)).join("\n\n")}`;
+  };
+
+/**
+ * The accessor that hands a posted invocation's arguments to the caller.
+ *
+ * Every argument crosses **exactly as a return value would** — under the mapping its own
+ * type already has, allocated by the same converter, and owned by the caller who frees it
+ * with the same freer (`docs/memory-ownership.md` needs no new rule for upcalls, only a
+ * new place they arrive). So a `string` is a `C.CString` the caller releases with
+ * `FreeString`, a struct is a `C<Type>` released with `Free<Type>`, and a `GenModel` type
+ * is its JSON encoding, released with `FreeBytes`.
+ *
+ * Each argument is bound to a `<name>_arg` local first, even a scalar. Two of the shapes
+ * need it — a length has to measure the same value the pointer was taken from, and a model
+ * type's length measures its *encoding* — and binding only those would make the emitted
+ * code's shape depend on the type, for no gain.
+ *
+ * An accessor is emitted for a method with no parameters too: collecting the arguments is
+ * also what releases the slot, so there is always exactly one call to make.
+ */
+const callbackArgs =
+  (i: InterfaceType) =>
+  (f: FunctionType): string => {
+    const name = `${firstLetterUpperCase(i.name)}_${firstLetterUpperCase(f.name)}_Args`;
+
+    const params = f.params.flatMap((p) => [
+      `${p.name} *${typeToCgo(p.type)}`,
+      ...(needsLength(p.type) ? [`${p.name}_length *C.size_t`] : []),
+    ]);
+
+    const body = f.params.flatMap((p, index) => {
+      const local = `${p.name}_arg`;
+
+      // A model type is measured by its *encoding*, so the local holds the bytes rather
+      // than the record and `Marshal` runs before the length is taken — the same ordering
+      // `returnBytes` establishes for a model-typed return.
+      const bind = isModelType(p.type)
+        ? `${local} := ${modelFunc("Marshal", p.type)}(args[${index}].(${typeToGo(p.type)}))`
+        : `${local} := args[${index}].(${typeToGo(p.type)})`;
+
+      return [
+        bind,
+        `*${p.name} = ${valueToCgoParam(isModelType(p.type) ? "Uint8Array" : p.type, local)}`,
+        ...(needsLength(p.type)
+          ? [`*${p.name}_length = C.size_t(len(${local}))`]
+          : []),
+      ];
+    });
+
+    // Through `funcDef`, like every other export, so the accessor's rendered shape cannot
+    // drift from the descriptor `exportsOf` writes for it — `exports.test.ts` compares the
+    // two verbatim, whitespace included.
+    return cgoToGoBridge.funcDef(
+      name,
+      ["inv int64", ...params].join(", "),
+      "",
+      [
+        f.params.length > 0
+          ? "args := takeCallback(inv).args"
+          : "takeCallback(inv)",
+        ...body,
+      ].join("\n\t\t"),
+    );
+  };
+
+/**
+ * Every callback method's global ordinal, keyed `<Iface>.<method>`.
+ *
+ * Assigned by declaration index across `@callback` interfaces in source order, and the same
+ * number `exportsOf` computes — it is what `Callback_Next` reports and what the caller
+ * switches on, so it is part of the ABI. Reordering, inserting or removing a callback method
+ * changes the meaning of every ordinal in flight, exactly as reordering an enum member does.
+ * Append only.
+ */
+export const callbackOrdinals = (api: ApiType): Map<string, number> => {
+  const ordinals = new Map<string, number>();
+
+  for (const i of api.interfaces.filter((i) => i.callback)) {
+    for (const f of i.functions) {
+      ordinals.set(`${i.name}.${f.name}`, ordinals.size);
+    }
+  }
+
+  return ordinals;
+};
 
 export const intfaceToGo =
   (special: Special) =>
@@ -804,16 +1166,26 @@ const cgoToGoBridge: BridgeMapping = {
   future: "future int64",
   futureReturn: "int64",
   closer: "void",
-  paramIn: (p: VarType) =>
-    needsLength(p.type)
-      ? `${p.name} ${typeToCgo(p.type)}, ${p.name}_length C.size_t`
-      : `${p.name} ${typeToCgo(p.type)}`,
+  paramIn: (p: VarType, callback: string[]) =>
+    callback.includes(p.type)
+      ? `${p.name} int64`
+      : needsLength(p.type)
+        ? `${p.name} ${typeToCgo(p.type)}, ${p.name}_length C.size_t`
+        : `${p.name} ${typeToCgo(p.type)}`,
   // A `GenModel` parameter was decoded by `paramPre` below, into a local named after it.
   // Nothing is converted here, and `valueMapperGo` declares no `toModel` on purpose: the
   // conversion is two-valued, so anything reaching it would be a caller that skipped the
   // prologue, and throwing beats emitting Go that does not compile.
-  paramOut: (p: VarType) =>
-    isModelType(p.type) ? modelLocal(p.name) : valueToGo(p.type, p.name),
+  //
+  // A `@callback` parameter is the listener id, and the value the implementation receives
+  // is the generated proxy over it — constructed inline, because it holds nothing but the
+  // id and every call through it goes to the shared queue.
+  paramOut: (p: VarType, callback: string[]) =>
+    callback.includes(p.type)
+      ? `&${proxyType(p.type)}{id: ${p.name}}`
+      : isModelType(p.type)
+        ? modelLocal(p.name)
+        : valueToGo(p.type, p.name),
   paramPre(p: VarType, f: FunctionType, zero: string) {
     if (!isModelType(p.type)) {
       return [];

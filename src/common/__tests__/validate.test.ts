@@ -434,6 +434,144 @@ describe("validateApi", () => {
     });
   });
 
+  /**
+   * `@listener`, the one lifecycle tag that points the other way. A listener is a
+   * *registration* rather than a value — the caller allocates its id and closes it, and the
+   * id crosses inwards only — so every rule here is a position or a signature where that
+   * stops being true and the emitters would write plausible code for it anyway.
+   */
+  describe("a @listener interface", () => {
+    const source = fixture("bad-callback");
+    const found = validateApi(generateApi(source), goCfg(source));
+    const messagesFor = (code: string) =>
+      found.filter((d) => d.code === code).map((d) => d.message);
+
+    it("should report each way a callback tries to answer back (CB001)", () => {
+      const messages = messagesFor("CB001");
+
+      expect(messages).toHaveLength(3);
+      expect(messages.join("\n")).toContain("`Answers.ask` returns `string`");
+      expect(messages.join("\n")).toContain("`Answers.fallible` is `@throws`");
+      // Both halves named, because `@optional` on a value-returning method is two reasons
+      // rather than one and a message naming only the first reads like the fix is smaller
+      // than it is.
+      expect(messages.join("\n")).toContain(
+        "`Answers.maybe` returns `bigint` and is `@optional`",
+      );
+    });
+
+    // Kept apart from CB001 because the author is asking for something they already have,
+    // which is a different mistake from asking for something that cannot exist.
+    it("should report an async callback separately (CB002)", () => {
+      const messages = messagesFor("CB002");
+
+      expect(messages).toHaveLength(1);
+      expect(messages[0]).toContain("`Deferred.later`");
+      expect(messages[0]).toContain("already non-blocking");
+    });
+
+    it("should report every position but an inbound parameter (CB003)", () => {
+      const messages = messagesFor("CB003").join("\n");
+
+      // A return: the library would be handing back a listener it never owned.
+      expect(messages).toContain("the return type of `Runner.produce`");
+      // An array: one length covers the whole array, and listeners close one at a time.
+      expect(messages).toContain("parameter `all` of `Runner.many`");
+      // A struct field: every field of a `GenApi` struct crosses by value.
+      expect(messages).toContain("property `Bundle.sink`");
+      // A listener carrying a listener: the id is allocated by the caller, inwards only.
+      expect(messages).toContain("parameter `inner` of `Nested.onEach`");
+    });
+
+    it("should accept the one position that is meaningful", () => {
+      expect(messagesFor("CB003").join("\n")).not.toContain("`Runner.take`");
+    });
+
+    it("should report a listener nothing can install (CB004)", () => {
+      const messages = messagesFor("CB004");
+
+      expect(messages).toHaveLength(1);
+      expect(messages[0]).toContain("`Orphan`");
+    });
+
+    // `inv` and `args` are the generated accessor's own parameter and local. They are
+    // reserved *only* inside a listener, because nothing else ever meets them — `args` is a
+    // perfectly ordinary parameter name on an ordinary method.
+    it("should reserve the accessor's locals inside a listener (API009)", () => {
+      const messages = messagesFor("API009").join("\n");
+
+      expect(messages).toContain("parameter `inv` of `Nested.onEach`");
+      expect(messages).toContain("parameter `args` of `Nested.onEach`");
+    });
+
+    it("should not reserve them on an ordinary interface", () => {
+      const clean = generateApi("src/go/__tests__/callback.fixtures.ts");
+      clean.interfaces
+        .find((i) => i.name === "Runner")
+        ?.functions.push({
+          name: "ordinary",
+          params: [
+            { name: "args", type: "string" },
+            { name: "inv", type: "string" },
+          ],
+          returnType: "void",
+          returnOptional: false,
+          throws: false,
+          async: false,
+          scoped: false,
+        });
+
+      expect(validateApi(clean, goCfg("x")).map((d) => d.code)).not.toContain(
+        "API009",
+      );
+    });
+
+    // `@scoped` is the author asserting the one thing genffi cannot infer — that a method
+    // does not retain the listener it is handed. Both shapes below are the tag asserting
+    // nothing, which is worth reporting because a tag that quietly does nothing reads as a
+    // guarantee the generated code does not give.
+    it("should report a @scoped method with no listener to scope (CB005)", () => {
+      expect(messagesFor("CB005").join("\n")).toContain(
+        "`Runner.adrift` is `@scoped`, but it takes no `@listener` parameter",
+      );
+    });
+
+    it("should report @scoped on a fold producer (CB005)", () => {
+      const message = messagesFor("CB005").find((m) =>
+        m.includes("`Runner.view`"),
+      );
+
+      expect(message).toContain("makes no native call");
+      expect(message).toContain("retained");
+    });
+
+    it("should accept @scoped on a method that takes a listener", () => {
+      const clean = "src/go/__tests__/callback.fixtures.ts";
+
+      expect(
+        validateApi(generateApi(clean), goCfg(clean)).map((d) => d.code),
+      ).not.toContain("CB005");
+    });
+
+    it("should be one of four mutually exclusive tags", () => {
+      const api = generateApi(fixture("bad-callback"));
+      const answers = api.interfaces.find((i) => i.name === "Answers");
+      answers!.handle = true;
+
+      const codes = validateApi(api, goCfg(source)).map((d) => d.code);
+
+      expect(codes).toContain("API006");
+    });
+  });
+
+  // A clean listener definitions file has to come back silent, or the rules above are
+  // rejecting the feature rather than its misuse.
+  it("should accept a well-formed @listener", () => {
+    const source = "src/go/__tests__/callback.fixtures.ts";
+
+    expect(validateApi(generateApi(source), goCfg(source))).toEqual([]);
+  });
+
   it("should report the flat C symbol namespace colliding", () => {
     // `read` and `Read` both capitalize to `Collider_Read`
     const api = generateApi(fixture("bad-api"));
@@ -442,6 +580,7 @@ describe("validateApi", () => {
       singleton: true,
       handle: false,
       fold: false,
+      callback: false,
       functions: [
         {
           name: "read",
@@ -450,6 +589,7 @@ describe("validateApi", () => {
           returnOptional: false,
           throws: false,
           async: false,
+          scoped: false,
         },
         {
           name: "Read",
@@ -458,6 +598,7 @@ describe("validateApi", () => {
           returnOptional: false,
           throws: false,
           async: false,
+          scoped: false,
         },
       ],
     });

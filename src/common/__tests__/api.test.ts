@@ -116,6 +116,7 @@ describe("generateApi doc tags", () => {
       singleton: false,
       handle: false,
       fold: false,
+      callback: false,
     });
   });
 

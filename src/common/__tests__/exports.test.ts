@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { generateApi } from "../api.ts";
+import { type ApiType, generateApi } from "../api.ts";
 import {
   type CExport,
   type ExportParam,
@@ -41,14 +41,16 @@ const sources = [
   "src/common/__tests__/async.fixtures.ts",
 ];
 
-const goParam = (p: ExportParam): string => {
+const goParam = (p: ExportParam, callbacks: Set<string>): string => {
   switch (p.kind) {
     case "handle":
       return "handle int64";
     case "value":
-      return needsLength(p.v.type)
-        ? `${p.v.name} ${typeToCgo(p.v.type)}, ${p.v.name}_length C.size_t`
-        : `${p.v.name} ${typeToCgo(p.v.type)}`;
+      return callbacks.has(p.v.type)
+        ? `${p.v.name} int64`
+        : needsLength(p.v.type)
+          ? `${p.v.name} ${typeToCgo(p.v.type)}, ${p.v.name}_length C.size_t`
+          : `${p.v.name} ${typeToCgo(p.v.type)}`;
     case "clen":
       return "clen *C.size_t";
     case "cok":
@@ -57,6 +59,14 @@ const goParam = (p: ExportParam): string => {
       return "cerr **C.char";
     case "future":
       return "future int64";
+    case "inv":
+      return "inv int64";
+    // An outbound callback argument: the same declaration a return value would get, one
+    // indirection deeper because the library writes it rather than returning it.
+    case "out":
+      return needsLength(p.v.type)
+        ? `${p.v.name} *${typeToCgo(p.v.type)}, ${p.v.name}_length *C.size_t`
+        : `${p.v.name} *${typeToCgo(p.v.type)}`;
   }
 };
 
@@ -68,8 +78,11 @@ const goReturn = (r: ExportReturn): string =>
       : typeToCgo(r.type);
 
 /** Exactly the shape `cgoToGoBridge.funcDef` writes, down to the double space on void. */
-const goSignature = (e: CExport): string =>
-  `func ${e.symbol}(${e.params.map(goParam).join(", ")}) ${goReturn(e.returns)} {`;
+const goSignature = (e: CExport, callbacks: Set<string>): string =>
+  `func ${e.symbol}(${e.params.map((p) => goParam(p, callbacks)).join(", ")}) ${goReturn(e.returns)} {`;
+
+const callbacksOf = (api: ApiType): Set<string> =>
+  new Set(api.interfaces.filter((i) => i.callback).map((i) => i.name));
 
 const clibOf = (source: string) => {
   const api = generateApi(source);
@@ -99,7 +112,9 @@ describe("exportsOf", () => {
     const { exports } = exportsOf(api);
 
     for (const e of exports) {
-      expect(clib, `${source}: ${e.symbol}`).toContain(goSignature(e));
+      expect(clib, `${source}: ${e.symbol}`).toContain(
+        goSignature(e, callbacksOf(api)),
+      );
     }
   });
 
@@ -117,6 +132,14 @@ describe("exportsOf", () => {
       "Future_Poll",
       "Future_Free",
       "Future_Count",
+      // The callback registry's own surface, for the same reason: generic, emitted once,
+      // and not derived from any one method. The per-method `_Args` accessors *are*
+      // described, and are the half this test holds to account.
+      "Callback_Register",
+      "Callback_Unregister",
+      "Callback_Next",
+      "Callback_Shutdown",
+      "Callback_Count",
       ...api.structs.map((s) => `Free${s.name}`),
     ]);
 

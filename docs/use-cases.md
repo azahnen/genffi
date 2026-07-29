@@ -1,18 +1,19 @@
 # Use cases
 
-Two **patterns** — mutually exclusive ways to shape the FFI surface — and seven **axes**
+Two **patterns** — mutually exclusive ways to shape the FFI surface — and eight **axes**
 that compose freely on top of either.
 
-All four examples are runnable, and each owns one story: no example demonstrates a
+All five examples are runnable, and each owns one story: no example demonstrates a
 pattern or an axis that another one already covers. This page maps the catalogue onto
 them; [`examples/README.md`](../examples/README.md) is the index from the other
 direction, with the driver and output directory for each.
 
 ```bash
-npm run example          # typed service      → examples/gen/       (gitignored)
-npm run example:command  # command bus        → examples/gen-command/ (gitignored)
-npm run example:fold     # handles + folds    → examples/gen-fold/  (committed)
-npm run example:data     # model only         → examples/gen-data/  (gitignored)
+npm run example           # typed service      → examples/gen/          (gitignored)
+npm run example:command   # command bus        → examples/gen-command/  (gitignored)
+npm run example:fold      # handles + folds    → examples/gen-fold/     (committed)
+npm run example:data      # model only         → examples/gen-data/     (gitignored)
+npm run example:callback  # listeners          → examples/gen-callback/ (gitignored)
 ```
 
 `examples/gen-fold/` is committed, so the links below point at real generated code.
@@ -174,6 +175,40 @@ with a fold _producer_ (ASY003) or with a closer (ASY004).
 
 ---
 
+### A8 — Callbacks
+
+A `@listener` interface, taken as a parameter. It is the only axis that reverses the
+direction: you implement it and the core calls it, for progress, events and log lines.
+
+```ts
+/** @listener */
+export interface SyncEvents {
+  onProgress: (done: int, total: int) => void;
+}
+
+/** @singleton */
+export interface Syncs {
+  run: (target: string, events: SyncEvents) => void;
+}
+```
+
+No function pointers cross — the library queues each invocation and the binding drains it
+on one daemon thread, which is what lets Java, Node and hand-written C share a mechanism.
+Every method returns `void` and is fire-and-forget; the arguments cross under the mapping
+their own type already has, so the caller frees them exactly as it frees a return value.
+
+Composes with handles, folds and the command bus alike. It does **not** compose with
+anything that answers back (CB001, CB002) or with any position but an inbound parameter
+(CB003).
+
+**Shown by:** `SyncEvents` in
+[`examples/callback-model.ts`](../examples/callback-model.ts).
+**Depends on:** [callbacks](callbacks.md), and see
+[known limitations](known-limitations.md#callbacks) for the back-pressure and two-way
+caveats.
+
+---
+
 ## Choosing
 
 | If you…                                                        | …then                                                                                                                                  |
@@ -186,3 +221,4 @@ with a fold _producer_ (ASY003) or with a closer (ASY004).
 | are tempted by `extends`                                       | check whether the parent produces a fold first.                                                                                        |
 | have an operation slow enough that a blocked caller is a cost  | `Promise<T>` — one thread per call in flight, so a handful, not hundreds.                                                              |
 | need no FFI at all, only the types                             | **A6**. Drop every API target and genffi is a DTO generator.                                                                           |
+| need the core to tell you something rather than answer you     | **A8**. A `@listener` — but note it cannot answer _back_, so keep the reply on an ordinary method.                                     |

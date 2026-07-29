@@ -57,6 +57,7 @@ export const generateGoStubs = (
   const specialTypes = {
     handle: api.interfaces.filter((i) => i.handle).map((i) => i.name),
     fold: api.interfaces.filter((i) => i.fold).map((i) => i.name),
+    callback: api.interfaces.filter((i) => i.callback).map((i) => i.name),
     folded: {},
   };
 
@@ -90,7 +91,14 @@ export const generateStubs =
     pkgModel?: string,
   ): Generator =>
   (_name: string, pkg: string): string => {
-    const body = api.interfaces.map(intfaceToGo(special, scaffold)).join("\n");
+    // A `@callback` interface is implemented by the *wrapper*, not by the consumer — the
+    // generated proxy in `main/clib.go` is what satisfies it — so there is no skeleton to
+    // fill in here. A stub for one would be a type that compiles, pins the interface, and
+    // panics the first time the implementation calls the listener it was handed.
+    const body = api.interfaces
+      .filter((i) => !i.callback)
+      .map(intfaceToGo(special, scaffold))
+      .join("\n");
 
     // Only emitted when a signature actually names a type from the package. A surface
     // built entirely from basic types references nothing from the api package, and Go
