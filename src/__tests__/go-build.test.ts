@@ -109,6 +109,16 @@ const cases: Case[] = [
     source: "src/common/__tests__/inherit.fixtures.ts",
     model: true,
   },
+  // `@optional` on a model property, which now renders a pointer for a `$ref`, a slice and
+  // a map as well as for a scalar. `*[]string` and `*map[string]any` are legal Go but rare
+  // enough to be worth a compile, and the constructor and the JSON helpers have to agree
+  // with the field: taking `tags *[]string` and assigning it to a `[]string` field is the
+  // mistake a string-matching test reads as correct.
+  {
+    name: "optional",
+    source: "src/common/__tests__/optional.fixtures.ts",
+    model: true,
+  },
   // `@listener`, which brings the callback queue, a proxy per interface and an `_Args`
   // accessor per method — all emitted whole, and all of it writing through out-parameters
   // rather than returning. The proxy is pinned with `var _ api.Events = …`, so the compiler

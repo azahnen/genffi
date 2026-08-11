@@ -102,6 +102,10 @@ const cases: Case[] = [
   // satisfy it with the fixed accessor instead. A record that gets either wrong does not
   // compile, and reads perfectly well as a string.
   { name: "inherit", source: "src/common/__tests__/inherit.fixtures.ts" },
+  // `@optional` in every position, which is now `Optional<Nested>`, `Optional<List<T>>`
+  // and `Optional<Map<String, Object>>` as well as `Optional<String>` — nested generics a
+  // record header, a constructor and an accessor all have to spell identically.
+  { name: "optional", source: "src/common/__tests__/optional.fixtures.ts" },
 ];
 
 /** Writes the target's Java plus the annotation stubs, and names every source file. */

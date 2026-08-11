@@ -193,14 +193,34 @@ export const getType = (
   if (typeof schema === "boolean") {
     return getLanguageType(DataType.ANY);
   }
+
+  // `@optional` wraps *whichever* type the property turned out to have — a scalar, a
+  // `$ref`, a container, `any` alike — so it is applied on the way out of every branch
+  // rather than repeated inside the ones that happened to remember it. The array and
+  // map branches used to return before the check and rendered `[]T` / `map[string]any`
+  // for an `@optional` field, which is the documented `*T` silently missing.
+  //
+  // `schema` is aliased because the narrowing above does not survive into a closure.
+  const def = schema;
+  const optional = (type: string) =>
+    Object.hasOwn(def, "optional")
+      ? getLanguageType(DataType.OPTIONAL, type)
+      : type;
+
   if (schema.type) {
     if (schema.type === "object" && !hasProperties(schema)) {
-      return getLanguageType(DataType.OBJECT);
+      return optional(getLanguageType(DataType.OBJECT));
     }
     if (schema.type === "array" && schema.items) {
-      return getLanguageType(
-        DataType.ARRAY,
-        getType(schema.items as DefinitionOrBoolean, getLanguageType, suffixNs),
+      return optional(
+        getLanguageType(
+          DataType.ARRAY,
+          getType(
+            schema.items as DefinitionOrBoolean,
+            getLanguageType,
+            suffixNs,
+          ),
+        ),
       );
     }
     const type =
@@ -213,12 +233,12 @@ export const getType = (
           : schema.type === "boolean"
             ? DataType.BOOLEAN
             : DataType.STRING;
-    if (Object.hasOwn(schema, "optional")) {
-      return getLanguageType(DataType.OPTIONAL, getLanguageType(type));
-    }
-    return getLanguageType(type);
+
+    return optional(getLanguageType(type));
   }
   if (schema.$ref) {
+    // Not wrapped: a `Consts` reference is a fixed accessor rather than a field, so
+    // there is no place for the wrapper to go.
     if (schema.$ref.includes(constsPath)) {
       return getLanguageType(DataType.STRING);
     }
@@ -232,21 +252,14 @@ export const getType = (
       "";
     type = `${prefix}${type}${suffix}`;
 
-    if (Object.hasOwn(schema, "optional")) {
-      return getLanguageType(DataType.OPTIONAL, type);
-    }
-    return type;
+    return optional(type);
   }
 
   // Last, because every keyword above is one that would have made this false. `any` and
   // `unknown` arrive as the empty schema, and an `@optional any` as `{"optional": true}` —
   // which names no type either, so the wrapper has to be applied here as well.
   if (isAny(schema)) {
-    const any = getLanguageType(DataType.ANY);
-
-    return Object.hasOwn(schema, "optional")
-      ? getLanguageType(DataType.OPTIONAL, any)
-      : any;
+    return optional(getLanguageType(DataType.ANY));
   }
 
   return "";

@@ -60,6 +60,7 @@ const generate = (source: string) => {
   }
 
   const bases = collectInheritance(program);
+  const propertyKeywords = collectPropertyKeywords(program);
 
   const symbols = generator
     .getMainFileSymbols(program)
@@ -77,13 +78,17 @@ const generate = (source: string) => {
     ),
   );
 
+  const fixed = fix(schema, namespaces, bases);
+
+  restorePropertyKeywords(fixed, propertyKeywords, bases);
+
   // JSON has no comments, so the banner every other target carries goes in the one
   // annotation the format does have. `$comment` is standard draft-07 and validators
   // ignore it — ajv included, which is what the generated `validate.ts` runs on.
   // Emitted first so it is the first thing in the file, as it is everywhere else.
   const fixedSchema = {
     $comment: GENERATED,
-    ...fix(schema, namespaces, bases),
+    ...fixed,
   };
 
   return {
@@ -107,6 +112,223 @@ const generate = (source: string) => {
  * namespace or a `<Ns>.<Type>` in the same file, and anything else fails to resolve to a
  * definition and is reported as MDL006 rather than guessed at.
  */
+/** A model type declaration, in either of the two spellings the contract allows. */
+type ModelDeclaration = ts.InterfaceDeclaration | ts.TypeAliasDeclaration;
+
+/**
+ * Every `GenModel.<Ns>.<Type>` declaration in the program, with the namespace it sits in.
+ *
+ * The depth rule (MDL002) is what makes one walk enough: nesting deeper than
+ * `GenModel.<Ns>.<Type>` is not something to recurse into. Shared by the two passes that
+ * read the AST rather than the schema, so the rule lives in one place.
+ */
+const forEachModelDeclaration = (
+  program: ts.Program,
+  visit: (ns: string, node: ModelDeclaration) => void,
+): void => {
+  const visitNode = (node: ts.Node, path: string[]) => {
+    if (ts.isModuleDeclaration(node)) {
+      if (node.body && ts.isModuleBlock(node.body)) {
+        const nested = [...path, node.name.text];
+        node.body.statements.forEach((statement) => {
+          visitNode(statement, nested);
+        });
+      }
+
+      return;
+    }
+
+    if (path.length !== 2 || path[0] !== "GenModel") {
+      return;
+    }
+
+    if (ts.isInterfaceDeclaration(node) || ts.isTypeAliasDeclaration(node)) {
+      visit(path[1], node);
+    }
+  };
+
+  for (const file of program.getSourceFiles()) {
+    if (file.isDeclarationFile) {
+      continue;
+    }
+    file.statements.forEach((statement) => {
+      visitNode(statement, []);
+    });
+  }
+};
+
+/** The properties one model type declares itself, in either spelling. */
+const declaredMembers = (node: ModelDeclaration): ts.TypeElement[] => {
+  if (ts.isInterfaceDeclaration(node)) {
+    return [...node.members];
+  }
+  if (ts.isTypeLiteralNode(node.type)) {
+    return [...node.type.members];
+  }
+  // `A & { b: string }` — the named half is a base, the literal half is what it declares.
+  if (ts.isIntersectionTypeNode(node.type)) {
+    return node.type.types
+      .filter((type) => ts.isTypeLiteralNode(type))
+      .flatMap((type) => [...(type as ts.TypeLiteralNode).members]);
+  }
+
+  return [];
+};
+
+/** Every genffi keyword an author can write on a property. */
+const propertyKeywordNames = [
+  ...validationKeywordsBoolean,
+  ...validationKeywordsString,
+];
+
+/** `GenModel.<Ns>.<Type>` → property name → the keywords its JSDoc declares. */
+type PropertyKeywords = Map<string, Map<string, { [key: string]: unknown }>>;
+
+/**
+ * The genffi keywords each property declares, read off the AST.
+ *
+ * They are already in the schema for most properties — `optional`, `hide` and friends are
+ * passed to `typescript-json-schema` as `validationKeywords`, which is what makes it copy
+ * them out of the JSDoc. But a property whose type is a `$ref` — another `GenModel` type
+ * or an `Enums` member — loses them: TJS rebuilds such a property as
+ * `{$ref, ...annotations}` and its `annotationKeywords` whitelist is fixed at
+ * `description`, `default`, `examples`, `title` and `$ref`. A *user* validation keyword is
+ * not in it, so `@optional progress: JobProgress` arrived as a bare `$ref` and rendered
+ * `JobProgress` rather than the documented `*JobProgress` / `Optional<JobProgress>`, with
+ * the annotation nowhere in the schema to explain why.
+ *
+ * Read with the checker rather than `ts.getJSDocTags`, so a property carrying more than
+ * one comment block resolves to the same single block TJS would have read.
+ */
+const collectPropertyKeywords = (program: ts.Program): PropertyKeywords => {
+  const checker = program.getTypeChecker();
+  const keywords: PropertyKeywords = new Map();
+
+  // What TJS writes for the same tag: the text as JSON where that parses, the raw text
+  // where it does not, and `""` — which `normalizeBooleanKeywords` reads as `true` — for
+  // a tag with no text at all.
+  const keywordValue = (text: string): unknown => {
+    if (text === "") {
+      return true;
+    }
+    try {
+      return JSON.parse(text);
+    } catch {
+      return text;
+    }
+  };
+
+  const declaredKeywords = (member: ts.TypeElement) => {
+    const symbol = member.name && checker.getSymbolAtLocation(member.name);
+    const declared: { [key: string]: unknown } = {};
+
+    for (const tag of symbol?.getJsDocTags(checker) ?? []) {
+      if (!propertyKeywordNames.includes(tag.name)) {
+        continue;
+      }
+      const text = (tag.text ?? [])
+        .map((part) => part.text)
+        .join("")
+        .trim();
+
+      declared[tag.name] = keywordValue(text);
+    }
+
+    return declared;
+  };
+
+  forEachModelDeclaration(program, (ns, node) => {
+    const properties = new Map<string, { [key: string]: unknown }>();
+
+    for (const member of declaredMembers(node)) {
+      if (!member.name || !ts.isPropertySignature(member)) {
+        continue;
+      }
+      const declared = declaredKeywords(member);
+
+      if (Object.keys(declared).length > 0) {
+        properties.set(member.name.getText(), declared);
+      }
+    }
+
+    if (properties.size > 0) {
+      keywords.set(`GenModel.${ns}.${node.name.text}`, properties);
+    }
+  });
+
+  return keywords;
+};
+
+/**
+ * Put the keywords `typescript-json-schema` dropped back on the properties that declared
+ * them — see `collectPropertyKeywords`. Only where the keyword is missing: the schema is
+ * the authority wherever TJS did carry one through, and `@default` on an inherited
+ * property is already merged there.
+ *
+ * Run on the *fixed* schema, so the definitions are the `<Ns>/<Type>` ones every target
+ * reads and an anonymous body has been spliced back into the type that names it.
+ */
+const restorePropertyKeywords = (
+  schema: any,
+  keywords: PropertyKeywords,
+  bases: Map<string, string[]>,
+): void => {
+  // A subtype's inherited properties are flattened into it by TJS but declared on the
+  // base, so the keywords have to be inherited along with them. Own declarations win —
+  // a narrowed property is annotated where it is narrowed.
+  const resolve = (
+    name: string,
+    seen: Set<string>,
+  ): Map<string, { [key: string]: unknown }> => {
+    const merged = new Map<string, { [key: string]: unknown }>();
+
+    if (seen.has(name)) {
+      return merged;
+    }
+    seen.add(name);
+
+    for (const base of bases.get(name) ?? []) {
+      resolve(base, seen).forEach((declared, property) => {
+        merged.set(property, { ...merged.get(property), ...declared });
+      });
+    }
+    keywords.get(name)?.forEach((declared, property) => {
+      merged.set(property, { ...merged.get(property), ...declared });
+    });
+
+    return merged;
+  };
+
+  for (const [ns, types] of Object.entries<any>(schema.definitions ?? {})) {
+    if (!types || typeof types !== "object" || isSchema(types)) {
+      continue;
+    }
+
+    for (const [type, definition] of Object.entries<any>(types)) {
+      const properties = definition?.properties;
+
+      if (!properties || typeof properties !== "object") {
+        continue;
+      }
+
+      resolve(`GenModel.${ns}.${type}`, new Set()).forEach(
+        (declared, property) => {
+          const target = properties[property];
+
+          if (!target || typeof target !== "object") {
+            return;
+          }
+          for (const [keyword, value] of Object.entries(declared)) {
+            if (!Object.hasOwn(target, keyword)) {
+              target[keyword] = value;
+            }
+          }
+        },
+      );
+    }
+  }
+};
+
 const collectInheritance = (program: ts.Program): Map<string, string[]> => {
   const bases = new Map<string, string[]>();
 
@@ -135,7 +357,7 @@ const collectInheritance = (program: ts.Program): Map<string, string[]> => {
         ? `GenModel.${name}`
         : `GenModel.${ns}.${name}`;
 
-  const declared = (node: ts.Node): string[] => {
+  const declared = (node: ModelDeclaration): string[] => {
     if (ts.isInterfaceDeclaration(node)) {
       return (node.heritageClauses ?? [])
         .filter((clause) => clause.token === ts.SyntaxKind.ExtendsKeyword)
@@ -146,10 +368,7 @@ const collectInheritance = (program: ts.Program): Map<string, string[]> => {
     // An intersection is the `type` spelling of the same thing. Only its *named* members
     // are a base — `A & { b: string }` inherits from `A` and declares `b` itself, which
     // is the shape `deinlineObjects` sees as one flat object either way.
-    if (
-      ts.isTypeAliasDeclaration(node) &&
-      ts.isIntersectionTypeNode(node.type)
-    ) {
+    if (ts.isIntersectionTypeNode(node.type)) {
       return node.type.types
         .filter((type) => ts.isTypeReferenceNode(type))
         .map((type) => entityName((type as ts.TypeReferenceNode).typeName))
@@ -159,41 +378,13 @@ const collectInheritance = (program: ts.Program): Map<string, string[]> => {
     return [];
   };
 
-  const visitNode = (node: ts.Node, path: string[]) => {
-    if (ts.isModuleDeclaration(node)) {
-      if (node.body && ts.isModuleBlock(node.body)) {
-        const nested = [...path, node.name.text];
-        node.body.statements.forEach((statement) => {
-          visitNode(statement, nested);
-        });
-      }
-
-      return;
-    }
-
-    if (path.length !== 2 || path[0] !== "GenModel") {
-      return;
-    }
-
-    if (!ts.isInterfaceDeclaration(node) && !ts.isTypeAliasDeclaration(node)) {
-      return;
-    }
-
-    const names = declared(node).map((name) => qualify(name, path[1]));
+  forEachModelDeclaration(program, (ns, node) => {
+    const names = declared(node).map((name) => qualify(name, ns));
 
     if (names.length > 0) {
-      bases.set(`GenModel.${path[1]}.${node.name.text}`, names);
+      bases.set(`GenModel.${ns}.${node.name.text}`, names);
     }
-  };
-
-  for (const file of program.getSourceFiles()) {
-    if (file.isDeclarationFile) {
-      continue;
-    }
-    file.statements.forEach((statement) => {
-      visitNode(statement, []);
-    });
-  }
+  });
 
   return bases;
 };
