@@ -93,6 +93,12 @@ const cases: Case[] = [
     source: "src/go/__tests__/model-type.fixtures.ts",
     model: true,
   },
+  // `any` / `unknown` in a model type, which the emitters render as Go's `any` in five
+  // positions — a field, a pointer, a slice element, a map value and a constructor
+  // parameter. `interface{}` would have compiled just as well, so the compiler is not what
+  // says the spelling is right; what it says is that a field with *no* type, which is what
+  // the empty schema used to produce, is gone.
+  { name: "any", source: "src/common/__tests__/any.fixtures.ts", model: true },
   // `@listener`, which brings the callback queue, a proxy per interface and an `_Args`
   // accessor per method — all emitted whole, and all of it writing through out-parameters
   // rather than returning. The proxy is pinned with `var _ api.Events = …`, so the compiler

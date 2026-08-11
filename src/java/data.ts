@@ -32,6 +32,12 @@ const getLanguageTypeJava = (type: DataType, innerType?: string): string => {
       return `java.util.List<${innerType || "Object"}>`;
     case DataType.OPTIONAL:
       return `java.util.Optional<${innerType || "Object"}>`;
+    // The top of the reference hierarchy, so it is what a Jackson `ObjectMapper` hands
+    // back for an unconstrained value anyway: a `String`, `Double`, `Boolean`, `List` or
+    // `Map` depending on the payload. Not `var` and not a type variable — a record
+    // component needs a declared type.
+    case DataType.ANY:
+      return "Object";
     default:
       return "String";
   }

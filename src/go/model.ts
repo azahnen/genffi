@@ -94,6 +94,15 @@ export const generateGoModel = (
   return result;
 };
 
+/**
+ * The unconstrained type, and the element type of every container that lost track of its
+ * own. `any` rather than the `interface{}` that stood here: they are the same type — `any`
+ * is an alias for it since Go 1.18, well under the `go` directive `go.mod` is scaffolded
+ * with — and it is the spelling `gofmt`, `go vet` and the standard library have all used
+ * since. A hand-written struct in the same package would not say `interface{}`.
+ */
+const ANY = "any";
+
 const getLanguageType = (type: DataType, innerType?: string): string => {
   switch (type) {
     case DataType.STRING:
@@ -107,11 +116,13 @@ const getLanguageType = (type: DataType, innerType?: string): string => {
     case DataType.BOOLEAN:
       return "bool";
     case DataType.OBJECT:
-      return innerType || "map[string]interface{}";
+      return innerType || `map[string]${ANY}`;
     case DataType.ARRAY:
-      return `[]${innerType || "interface{}"}`;
+      return `[]${innerType || ANY}`;
     case DataType.OPTIONAL:
-      return `*${innerType || "interface{}"}`;
+      return `*${innerType || ANY}`;
+    case DataType.ANY:
+      return ANY;
   }
 };
 

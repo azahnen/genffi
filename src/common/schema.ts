@@ -21,7 +21,50 @@ export enum DataType {
   OBJECT = "object",
   ARRAY = "array",
   OPTIONAL = "optional",
+  /**
+   * A value with no constraints at all — `any` in Go, `Object` in Java. Both TypeScript
+   * `any` and `unknown` land here: `typescript-json-schema` has no keyword for either and
+   * emits the empty schema `{}`, which is also what JSON Schema's `true` means.
+   */
+  ANY = "any",
 }
+
+/**
+ * Keywords that say something about the *shape* of a value, as opposed to genffi's own
+ * annotations (`optional`, `hide`, …) and the documentation ones (`description`, `title`).
+ * A schema carrying none of them describes every value and is therefore `ANY`.
+ *
+ * A schema is `ANY` only when it carries **none** of them, which is the deliberate way
+ * round. Deciding it the other way — anything `getType` could not read is `any` — would
+ * render a union (`anyOf`), or any keyword added later, as a plausible `any` rather than
+ * leaving the field visibly unrendered, which is what `""` does.
+ */
+const shapeKeywords = [
+  "type",
+  "$ref",
+  "properties",
+  "additionalProperties",
+  "items",
+  "enum",
+  "const",
+  "anyOf",
+  "allOf",
+  "oneOf",
+  "not",
+];
+
+/** Whether a schema constrains nothing, i.e. describes `any`. */
+const isAny = (schema: Definition): boolean =>
+  !shapeKeywords.some((keyword) => Object.hasOwn(schema, keyword));
+
+/**
+ * Fields worth emitting. An index signature (`{[key: string]: T}`) has no `properties` at
+ * all, and TypeScript's `object` and `{}` have an *empty* one — TJS writes `properties: {}`
+ * for both. Either way there is no field to render, so it is the free-form map rather than
+ * a record with no components.
+ */
+const hasProperties = (schema: Definition): boolean =>
+  schema.properties !== undefined && Object.keys(schema.properties).length > 0;
 
 export const defs = (entry: DefinitionOrBoolean): Defs => {
   return typeof entry !== "boolean" ? Object.entries(entry as Definition) : [];
@@ -33,11 +76,14 @@ export const getType = (
   suffixNs: string[] = [],
   identifiersPrefix: string = "",
 ): string => {
+  // A *schema* that is `true`, which accepts every value — not a schema describing a
+  // boolean. It reads `{"items": true}` rather than `{"items": {"type": "boolean"}}`, and
+  // rendering `bool` for it was a guess at the one type the keyword rules out least.
   if (typeof schema === "boolean") {
-    return getLanguageType(DataType.BOOLEAN);
+    return getLanguageType(DataType.ANY);
   }
   if (schema.type) {
-    if (schema.type === "object" && !schema.properties) {
+    if (schema.type === "object" && !hasProperties(schema)) {
       return getLanguageType(DataType.OBJECT);
     }
     if (schema.type === "array" && schema.items) {
@@ -79,6 +125,17 @@ export const getType = (
       return getLanguageType(DataType.OPTIONAL, type);
     }
     return type;
+  }
+
+  // Last, because every keyword above is one that would have made this false. `any` and
+  // `unknown` arrive as the empty schema, and an `@optional any` as `{"optional": true}` —
+  // which names no type either, so the wrapper has to be applied here as well.
+  if (isAny(schema)) {
+    const any = getLanguageType(DataType.ANY);
+
+    return Object.hasOwn(schema, "optional")
+      ? getLanguageType(DataType.OPTIONAL, any)
+      : any;
   }
 
   return "";

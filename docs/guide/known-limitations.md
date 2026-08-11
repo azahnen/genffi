@@ -82,6 +82,21 @@ contract.
 
 _internal #46_
 
+### `Record<string, T>` in a model type generates a class nobody declares
+
+**Symptom.** A field comes out typed `Record` — a Go struct and a Java class of that name,
+neither of which is emitted — and `schema.json` grows a top-level `Record` definition
+alongside the namespaces.
+
+**Cause.** `Record` is a named type alias, so `typescript-json-schema` refs it by name
+instead of inlining it. The definition lands outside every `GenModel` namespace, where the
+depth rule leaves it out of the Go and Java model, and `Record` is a Java type name besides.
+
+**Workaround.** Write the index signature, `{ [key: string]: T }`, which inlines and comes
+out as `map[string]any` / `Map<String, Object>` — see
+[the type mapping](model-contract.md#the-type-mapping). Where the value type matters, declare
+a `GenModel` type with the fields you expect and reference that.
+
 ---
 
 ## TypeScript validator target

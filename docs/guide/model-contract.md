@@ -76,6 +76,64 @@ Plus the `typescript-json-schema` natives, of which the useful one is:
 | ------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `@TJS-type integer` | A 32-bit integer — `int` in Go, `Integer` in Java. **This is how the model pipeline expresses a plain int**, and it has no equivalent in `GenApi`. |
 
+**Every tag for one property goes in one comment block.** That is a rule of the language
+rather than of genffi — TypeScript keeps only the block immediately above the declaration —
+and it is quiet when broken, because the surviving block still generates something
+plausible:
+
+```ts
+/**
+ * How many workers to start.
+ * @TJS-type integer
+ * @default 4
+ */
+workers?: number;         // {"type": "integer", "default": 4} — both tags
+
+/** @TJS-type integer */
+/** @default 4 */
+workers?: number;         // {"type": "number", "default": 4} — a Double, silently
+```
+
+Repeating the `/** … */` is fine for a description plus **one** tag, which is what several
+fixtures in this repository do; it is only a second tag that gets dropped.
+
+### The type mapping
+
+What each TypeScript spelling becomes. There is no `GenApi`-style rejection list here — a
+model type crosses as JSON, so the constraint is what JSON Schema can say rather than what
+C can carry:
+
+| TypeScript                       | JSON Schema                         | Go               | Java                           |
+| -------------------------------- | ----------------------------------- | ---------------- | ------------------------------ |
+| `string`                         | `"string"`                          | `string`         | `String`                       |
+| `number`                         | `"number"`                          | `float64`        | `Double`                       |
+| `number` + `@TJS-type integer`   | `"integer"`                         | `int`            | `Integer`                      |
+| `bigint`                         | `"integer"`, `format: "int64"`      | `int64`          | `Long`                         |
+| `boolean`                        | `"boolean"`                         | `bool`           | `Boolean`                      |
+| `T[]`                            | `"array"`                           | `[]T`            | `java.util.List<T>`            |
+| `{ [key: string]: T }`, `object` | `"object"` with no named properties | `map[string]any` | `java.util.Map<String,Object>` |
+| **`any`, `unknown`**             | `{}` — the empty schema             | `any`            | `Object`                       |
+| another `GenModel` type          | `$ref`                              | its struct       | its record                     |
+| `Enums.X`                        | `$ref` into `Enums`                 | its string type  | `Identifiers.X`                |
+| `Consts.X`                       | `$ref` into `Consts`                | a const accessor | an `Identifiers` accessor      |
+
+`@optional` wraps whichever of those it is applied to: `*T` in Go, `Optional<T>` in Java —
+so an `@optional any` is `*any` and `java.util.Optional<Object>`.
+
+Two things the table implies and are worth saying out loud:
+
+- **`any` and `unknown` are the same type here.** `typescript-json-schema` has no keyword
+  for either and emits the empty schema for both, so genffi cannot tell them apart and does
+  not pretend to. The emitted schema accepts any value, which is what the generated Ajv
+  validator will enforce — that is, nothing.
+- **A map's value type is dropped.** `{ [key: string]: string }` is
+  `map[string]any` / `Map<String, Object>`, not `map[string]string`. The value type _is_
+  in the schema (`additionalProperties`); no target reads it yet.
+
+Both of these are model-only. `any` in a `GenApi` signature is reported as **API002**: an
+unconstrained value has no C representation, and the JSON leg is the only thing that can
+carry one.
+
 ### Defaults
 
 `@default` **MUST** be a string, number, boolean or `null`. Objects and arrays are

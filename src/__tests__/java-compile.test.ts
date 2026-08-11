@@ -92,6 +92,10 @@ const cases: Case[] = [
     source: "src/java/__tests__/records.fixtures.ts",
     suffixNs: ["Config"],
   },
+  // `any` / `unknown`, which reach `Object` — including inside `Optional`, `List` and
+  // `Map`, where a record component of no type at all used to leave a header that read
+  // `Object payload, meta,`. Only a compiler rejects that.
+  { name: "any", source: "src/common/__tests__/any.fixtures.ts" },
 ];
 
 /** Writes the target's Java plus the annotation stubs, and names every source file. */

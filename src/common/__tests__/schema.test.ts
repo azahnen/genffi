@@ -47,6 +47,53 @@ describe("getType numeric dispatch", () => {
   });
 });
 
+// The dispatch itself, in the positions where a schema names no type at all. What each
+// target spells the result is `any.test.ts`; this is only which case is taken.
+describe("getType any dispatch", () => {
+  const cases: [string, object | boolean, string][] = [
+    // `any` and `unknown` both, TJS having no keyword for either
+    ["the empty schema", {}, DataType.ANY],
+    // documenting a property must not stop it being unconstrained
+    [
+      "a schema with nothing but a description",
+      { description: "x" },
+      DataType.ANY,
+    ],
+    [
+      "an @optional with no type",
+      { optional: true },
+      `${DataType.OPTIONAL}<${DataType.ANY}>`,
+    ],
+    ["a schema that is `true`", true, DataType.ANY],
+    [
+      "an array of any",
+      { type: "array", items: {} },
+      `${DataType.ARRAY}<${DataType.ANY}>`,
+    ],
+    // an index signature, which carries the value type genffi drops, and TypeScript's
+    // `object` / `{}`, which carry an empty `properties` — both are the free-form map
+    [
+      "an index signature",
+      { type: "object", additionalProperties: { type: "string" } },
+      DataType.OBJECT,
+    ],
+    [
+      "an object with no fields",
+      { type: "object", properties: {} },
+      DataType.OBJECT,
+    ],
+    // *not* any: a shape genffi cannot read stays visibly unrendered rather than
+    // becoming a plausible `any`
+    ["a union", { anyOf: [{ $ref: "#/definitions/A" }] }, ""],
+  ];
+
+  cases.forEach(([name, schema, expected]) => {
+    it(`should map ${name}`, () => {
+      expect(getType(schema, echo)).toBe(expected);
+    });
+  });
+});
+
 // `const`, `default` and `enum` are typed `JSONSchema7Type`, so objects and arrays type-check
 // their way into the emitted source, where they used to render as `[object Object]`
 describe("getValue value narrowing", () => {
