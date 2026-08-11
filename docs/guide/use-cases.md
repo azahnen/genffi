@@ -50,7 +50,7 @@ stable: adding a command changes `GenModel` and nothing else.
 **Choose it when** you want a minimal, stable ABI and would rather version the protocol
 as JSON than the boundary as C signatures. **Depends on:**
 [api-contract § Model types](api-contract.md#model-types) and
-[model-contract §4](model-contract.md#4-dispatchers).
+[model-contract §4](model-contract.md#5-dispatchers).
 
 ### P2 — Typed service
 
@@ -139,7 +139,7 @@ what the real downstream consumer ships.
 validators, with no FFI boundary at all. genffi as a plain DTO generator, and the mirror
 image of A5.
 
-The [dispatchers](model-contract.md#4-dispatchers) come with it: `validate<Ns>` in
+The [dispatchers](model-contract.md#5-dispatchers) come with it: `validate<Ns>` in
 TypeScript, `Marshal<T>` / `Unmarshal<T>` in Go — including the discriminator switch for a
 polymorphic base — and Jackson's `@JsonSubTypes` in Java. None of them needs a boundary to
 be worth having.

@@ -99,6 +99,16 @@ const cases: Case[] = [
   // says the spelling is right; what it says is that a field with *no* type, which is what
   // the empty schema used to produce, is gone.
   { name: "any", source: "src/common/__tests__/any.fixtures.ts", model: true },
+  // Inheritance, which is the one model shape whose Go rendering is *structural*: an
+  // embedded struct promotes its fields rather than declaring them, so a subtype that
+  // dropped an inherited property from its own field list and failed to embed the base
+  // still looks like a struct to any snapshot. It does not to `go build` — nor does a
+  // constructor assigning `Src:` at the wrong level of the composite literal.
+  {
+    name: "inherit",
+    source: "src/common/__tests__/inherit.fixtures.ts",
+    model: true,
+  },
   // `@listener`, which brings the callback queue, a proxy per interface and an `_Args`
   // accessor per method — all emitted whole, and all of it writing through out-parameters
   // rather than returning. The proxy is pinned with `var _ api.Events = …`, so the compiler

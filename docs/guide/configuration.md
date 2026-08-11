@@ -374,7 +374,7 @@ written there.
 Every namespace whose `@interface` base carries a `@discriminator` gets a
 `validate<Ns>(data)` dispatcher; a namespace of plain data types gets per-type validators
 and no dispatcher, which is the ordinary case and is not reported. See
-[the model contract](model-contract.md#4-dispatchers).
+[the model contract](model-contract.md#5-dispatchers).
 
 **`ts` requires `schema` (CFG009).** The emitted validators read the schema at runtime,
 so the schema target has to write it. The import specifier is computed from the two

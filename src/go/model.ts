@@ -2,6 +2,8 @@ import type { Definition, DefinitionOrBoolean } from "typescript-json-schema";
 import type { Generator } from "../common/index.js";
 import type { Result } from "../common/io.js";
 import {
+  baseRefs,
+  baseTypes,
   constsNs,
   DataType,
   type Defs,
@@ -14,6 +16,8 @@ import {
   getValue,
   isConst,
   isEnum,
+  lookupRef,
+  sameSchema,
 } from "../common/schema.js";
 import { generateFile } from "./shared.js";
 
@@ -28,6 +32,7 @@ export const generateGoModel = (
   let consts: Defs = [];
   let enums: Defs = [];
   const result: Result = { name, files: [] };
+  const bases = baseTypes(definitions);
 
   for (const [ns, entries] of Object.entries(definitions)) {
     if (ns === constsNs) {
@@ -56,13 +61,25 @@ export const generateGoModel = (
 
     for (const [key, def] of Object.entries(entries)) {
       if (dataNs.includes(ns) && def && !def.interface) {
+        // A type something extends is abstract: it is embedded rather than constructed,
+        // and it is not one of the namespace's marker implementations — giving it
+        // `Is<Marker>()` would put a type nothing ever instantiates into the dispatch.
+        const abstract = bases.has(`${ns}/${key}`);
+        const base = baseRefs(def)
+          .map((ref) => {
+            const schema = lookupRef(definitions, ref);
+
+            return schema && { name: ref.name, schema };
+          })
+          .find((found) => found !== undefined);
+
         result.files.push(
           generateFile(
             key,
             ns,
             pkg,
             filePrefixes,
-            generateDataStruct(def, nsInterface),
+            generateDataStruct(def, abstract ? undefined : nsInterface, base),
           ),
         );
       }
@@ -126,19 +143,55 @@ const getLanguageType = (type: DataType, innerType?: string): string => {
   }
 };
 
+/** A base type, resolved to the definition its subtype embeds. */
+type Base = { name: string; schema: Definition };
+
+/**
+ * The properties a subtype gets from its base rather than declaring itself.
+ *
+ * By name **and** schema, not by name alone. A subtype may narrow an inherited property —
+ * `kind: string` to `kind: "OpenStore"` is the whole of how the discriminated shapes work
+ * — and Go cannot override an embedded field, only shadow it with one of its own at the
+ * shallower depth. Which is exactly what `encoding/json` prefers too, so the narrowed
+ * field keeps its place in the struct and on the wire.
+ */
+const inherited = (
+  properties: { [key: string]: DefinitionOrBoolean },
+  base?: Base,
+): Set<string> =>
+  new Set(
+    Object.entries(base?.schema.properties ?? {})
+      .filter(([key, entry]) => sameSchema(entry, properties[key]))
+      .map(([key]) => key),
+  );
+
 const generateDataStruct =
-  (schema: Definition, intface?: string): Generator =>
+  (schema: Definition, intface?: string, base?: Base): Generator =>
   (nam: string, pkg: string): string => {
     const properties = schema.properties || {};
     const props = defs(properties);
     const toType = (entry: Definition) => getType(entry, getLanguageType);
     const name = firstLetterUpperCase(nam);
+    const fromBase = inherited(properties, base);
+    const embedded = base && firstLetterUpperCase(base.name);
 
     let code = `
 package ${pkg}
 
 type ${name} struct {`;
+
+    // Embedded, and deliberately without a `json` tag: an anonymous struct field is one
+    // `encoding/json` inlines, so the payload is the same object it was when every
+    // inherited property stood here in full.
+    if (embedded) {
+      code += `
+  ${embedded}`;
+    }
+
     for (const [key, entry] of props) {
+      if (fromBase.has(key)) {
+        continue;
+      }
       code += `
   ${firstLetterUpperCase(key)} ${toType(entry)} \`json:"${key}"\``;
     }
@@ -180,18 +233,41 @@ func New${name}(`;
       }
     }
 
+    // The parameter list stays flat — an inherited property is a parameter of the
+    // subtype's own constructor, as it was before there was a base to put it in — so only
+    // where the value is *assigned* changes: into the embedded literal rather than
+    // alongside it.
+    const assignments = props.map(([key, entry]) => {
+      const value = isConst(entry)
+        ? getValue(entry, "", false, key).replace(".", "")
+        : `${Object.hasOwn(entry, "default") ? "*" : ""}${key}`;
+
+      return [key, `${firstLetterUpperCase(key)}: ${value},`] as const;
+    });
+
     code += `
 
   return &${name}{`;
-    for (const [key, entry] of props) {
-      if (isConst(entry)) {
-        code += `
-    ${firstLetterUpperCase(key)}: ${getValue(entry, "", false, key).replace(".", "")},`;
+
+    if (embedded) {
+      code += `
+    ${embedded}: ${embedded}{`;
+      for (const [key, assignment] of assignments) {
+        if (fromBase.has(key)) {
+          code += `
+      ${assignment}`;
+        }
+      }
+      code += `
+    },`;
+    }
+
+    for (const [key, assignment] of assignments) {
+      if (fromBase.has(key)) {
         continue;
       }
-      const pointer = Object.hasOwn(entry, "default") ? "*" : "";
       code += `
-    ${firstLetterUpperCase(key)}: ${pointer}${key},`;
+    ${assignment}`;
     }
 
     code += `

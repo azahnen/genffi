@@ -143,6 +143,48 @@ describe("generateJsonSchema reserved namespaces", () => {
   });
 });
 
+describe("generateJsonSchema inheritance", () => {
+  const schema = generateJsonSchema(
+    "test",
+    "src/common/__tests__/inherit.fixtures.ts",
+  ).obj;
+  const config = schema.definitions.Config;
+
+  it("should record an `extends` clause", () => {
+    expect(config.LocalStore.extends).toEqual(["Config/Store"]);
+  });
+
+  it("should record an intersection the same way", () => {
+    expect(config.RemoteStore.extends).toEqual(["Config/Store"]);
+  });
+
+  it("should qualify a base declared in another namespace", () => {
+    expect(schema.definitions.Command.OpenStore.extends).toEqual([
+      "Meta/Envelope",
+    ]);
+  });
+
+  it("should record nothing for a type that extends nothing", () => {
+    expect(config.Store.extends).toBeUndefined();
+    expect(schema.definitions.Command.Base.extends).toBeUndefined();
+  });
+
+  // The keyword is an annotation, not a composition: TJS resolved the inherited members
+  // into the subtype and the definition still lists every one of them, so it validates
+  // standalone and `allOf` — which `additionalProperties: false` would reject its own
+  // inherited properties under — is not needed anywhere.
+  it("should leave the subtype self-describing", () => {
+    expect(Object.keys(config.LocalStore.properties).sort()).toEqual([
+      "label",
+      "path",
+      "port",
+      "src",
+    ]);
+    expect(config.LocalStore.allOf).toBeUndefined();
+    expect(config.LocalStore.required.sort()).toEqual(["path", "src"]);
+  });
+});
+
 describe("single-sided definitions files", () => {
   it("should produce an empty schema for an API-only file", () => {
     const result = generateJsonSchema("test", fixture("api-only"));

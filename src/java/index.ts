@@ -3,6 +3,8 @@ import { generated } from "../common/generated.js";
 import type { Generator } from "../common/index.js";
 import type { File, Result } from "../common/io.js";
 import {
+  baseRefs,
+  baseTypes,
   constsNs,
   type Defs,
   defs,
@@ -52,6 +54,7 @@ export const generateJava = (
   let consts: Defs = [];
   let enums: Defs = [];
   const result: Result = { name, files: [] };
+  const bases = baseTypes(definitions);
 
   for (const [ns, entries] of Object.entries(definitions)) {
     if (ns === constsNs) {
@@ -83,6 +86,28 @@ export const generateJava = (
 
     for (const [key, def] of Object.entries(entries)) {
       if (dataNs.includes(ns) && def && !def.interface) {
+        // A type something extends is **abstract**, and abstract in Java means an
+        // interface: a record cannot extend anything, so a supertype that stayed a record
+        // could not be one. Its subtypes still declare every inherited component
+        // themselves — that is the record shape, not a choice genffi makes — and what the
+        // interface adds is the type relation, which is the half Java can express.
+        if (bases.has(`${ns}/${key}`)) {
+          result.files.push(
+            ownClass(
+              getName(key, ns, suffixNs),
+              pkg,
+              generateInterface(
+                def as Definition,
+                suffixNs,
+                {},
+                undefined,
+                jacksonPkg,
+              ),
+            ),
+          );
+          continue;
+        }
+
         if (nsDiscriminator && def.properties?.[nsDiscriminator]) {
           // getValue returns a quoted string literal (e.g. `"OpenStore"`); the
           // @JsonSubTypes.Type template re-quotes it, so strip the outer quotes here.
@@ -98,11 +123,28 @@ export const generateJava = (
           hooks.onClass(ns, getName(key, ns, suffixNs), def);
         }
 
+        // Both, when both apply: `extends` and the namespace's `@interface` marker are
+        // different relations — one carries fields, the other carries dispatch — and a
+        // record can implement any number of interfaces.
+        // `slice(0, 1)`: one base is the contract (MDL009), and the Go emitter embeds the
+        // first too — a type that implemented two interfaces here and embedded one there
+        // would be two different types with one name.
+        const implemented = [
+          ...baseRefs(def)
+            .slice(0, 1)
+            .map((ref) => getName(ref.name, ref.ns, suffixNs)),
+          nsInterface,
+        ].filter(Boolean) as string[];
+
         result.files.push(
           ownClass(
             getName(key, ns, suffixNs),
             pkg,
-            generateDataRecord(def, suffixNs, nsInterface),
+            generateDataRecord(
+              def,
+              suffixNs,
+              implemented.length > 0 ? implemented.join(", ") : undefined,
+            ),
           ),
         );
       }

@@ -12,6 +12,7 @@ ajv.addKeyword({keyword: "optional"});
 ajv.addKeyword({keyword: "interface"});
 ajv.addKeyword({keyword: "javaContextInit"});
 ajv.addKeyword({keyword: "discriminator"});
+ajv.addKeyword({keyword: "extends"});
 
 ajv.addSchema(schema);
 

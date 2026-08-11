@@ -335,6 +335,20 @@ describe("validateApi", () => {
       expect(found[0].message).toContain("@discriminator");
     });
 
+    // A base is a Java interface with no `@JsonSubTypes` to name a concrete type, so
+    // Jackson has nothing to instantiate — a run-time failure rather than a compile one,
+    // which is the kind worth refusing up front.
+    it("should report API016 for a model type another type extends", () => {
+      const found = on("Handler.abstract");
+
+      expect(found.map((d) => d.code)).toEqual(["API016"]);
+      expect(found[0].message).toContain("abstract");
+    });
+
+    it("should accept the subtype of that base", () => {
+      expect(on("Handler.concrete")).toEqual([]);
+    });
+
     it("should report API014 for an array of a model type", () => {
       expect(on("Handler.many").map((d) => d.code)).toEqual(["API014"]);
     });
@@ -860,6 +874,124 @@ describe("validateModel", () => {
         { source: "x.ts", ts: { path: "out" } },
       ),
     ).toEqual([]);
+  });
+});
+
+/**
+ * The `extends` keyword, which the schema pass writes from the AST. Every rule here is
+ * about something that would otherwise surface as a compile error in generated code —
+ * except MDL009, which would compile while ignoring half of what was written.
+ */
+describe("validateModel inheritance", () => {
+  const modelCfg: Cfg = { source: "x.ts", java: { path: "out", pkg: "x" } };
+
+  const run = (definitions: Record<string, any>) =>
+    validateModel(
+      { obj: { definitions }, namespaces: Object.keys(definitions) },
+      modelCfg,
+    );
+
+  it("should accept a base declared in another namespace", () => {
+    expect(
+      run({
+        Meta: { Envelope: { properties: { kind: { type: "string" } } } },
+        Command: {
+          Open: {
+            extends: ["Meta/Envelope"],
+            properties: { kind: { type: "string" } },
+          },
+        },
+      }),
+    ).toEqual([]);
+  });
+
+  it("should report a base the model does not declare", () => {
+    const diagnostics = run({
+      Config: { Child: { extends: ["Config/Missing"], properties: {} } },
+    });
+
+    expect(diagnostics.map((d) => d.code)).toEqual(["MDL006"]);
+    expect(diagnostics[0].message).toContain("`Config.Missing`");
+  });
+
+  it("should report a base in a reserved namespace", () => {
+    const diagnostics = run({
+      Consts: { Version: { const: "1" } },
+      Config: { Child: { extends: ["Consts/Version"], properties: {} } },
+    });
+
+    expect(diagnostics.map((d) => d.code)).toEqual(["MDL006"]);
+    expect(diagnostics[0].message).toContain("reserved namespace");
+  });
+
+  // The `@interface` marker is a Go interface, and an interface has no fields to inherit.
+  it("should report a base annotated @interface", () => {
+    const diagnostics = run({
+      Command: {
+        Base: { interface: true, properties: { kind: {} } },
+        Open: { extends: ["Command/Base"], properties: { kind: {} } },
+      },
+    });
+
+    expect(diagnostics.map((d) => d.code)).toEqual(["MDL007"]);
+    expect(diagnostics[0].message).toContain("`GenModel.Command.Open`");
+  });
+
+  it("should report a cycle once", () => {
+    const diagnostics = run({
+      Config: {
+        A: { extends: ["Config/B"], properties: {} },
+        B: { extends: ["Config/A"], properties: {} },
+      },
+    });
+
+    expect(diagnostics.map((d) => d.code)).toEqual(["MDL008", "MDL008"]);
+    expect(diagnostics[0].message).toContain("inherits from itself");
+  });
+
+  it("should report every base after the first", () => {
+    const diagnostics = run({
+      Config: {
+        A: { properties: {} },
+        B: { properties: {} },
+        C: { extends: ["Config/A", "Config/B"], properties: {} },
+      },
+    });
+
+    expect(diagnostics.map((d) => d.code)).toEqual(["MDL009"]);
+    expect(diagnostics[0].message).toContain("`Config.A` and `Config.B`");
+  });
+
+  // Narrowing is the shape the discriminated types are built on, and it is fine: a
+  // `const` renders as the same type and becomes a fixed accessor in Java.
+  it("should accept a property narrowed to a const of the same type", () => {
+    expect(
+      run({
+        Config: {
+          A: { properties: { kind: { type: "string" } } },
+          B: {
+            extends: ["Config/A"],
+            properties: { kind: { type: "string", const: "B" } },
+          },
+        },
+      }),
+    ).toEqual([]);
+  });
+
+  it("should report a property redeclared with another type", () => {
+    const diagnostics = run({
+      Config: {
+        A: { properties: { size: { type: "string" } } },
+        B: {
+          extends: ["Config/A"],
+          properties: { size: { type: "integer" } },
+        },
+      },
+    });
+
+    expect(diagnostics.map((d) => d.code)).toEqual(["MDL010"]);
+    expect(diagnostics[0].message).toContain("`integer`");
+    expect(diagnostics[0].message).toContain("`string`");
   });
 });
 

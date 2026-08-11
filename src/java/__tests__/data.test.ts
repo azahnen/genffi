@@ -319,3 +319,73 @@ describe("the generated package", () => {
     ).toMatchSnapshot();
   });
 });
+
+/**
+ * `extends` / `A & {…}`, which this target renders as an interface the subtype
+ * implements. A record cannot extend anything, so the supertype cannot stay one — and
+ * the inherited components stay declared on the subtype, which is the record shape
+ * rather than a choice genffi makes. The fixture is shared with the Go target and with
+ * `src/__tests__/java-compile.test.ts`, which is what says it all compiles.
+ */
+describe("generateJava inheritance", () => {
+  const inherited = generateJsonSchema(
+    "test",
+    "src/common/__tests__/inherit.fixtures.ts",
+  );
+  const result = generateJava(
+    "java",
+    inherited.obj,
+    pkg,
+    inherited.namespaces.filter((ns) => ns !== constsNs && ns !== enumsNs),
+    [],
+  );
+  const fileOf = (name: string) =>
+    result.files.find((file) => file.path === `com/example/model/${name}.java`)
+      ?.content as string;
+
+  it("should emit a base as an interface rather than a record", () => {
+    expect(fileOf("Store")).toContain("public interface Store {");
+    expect(fileOf("Store")).not.toContain("record");
+  });
+
+  it("should declare an accessor for each of the base's properties", () => {
+    expect(fileOf("Store")).toContain("String src();");
+    expect(fileOf("Store")).toContain("Double port();");
+    expect(fileOf("Store")).toContain("java.util.Optional<String> label();");
+  });
+
+  // No `@JsonTypeInfo` / `@JsonSubTypes`: an inheritance base carries fields, not
+  // dispatch, and Jackson deserializes each subtype under its own name.
+  it("should not annotate the base for polymorphic dispatch", () => {
+    expect(fileOf("Store")).not.toContain("JsonSubTypes");
+  });
+
+  it("should implement the base from a record that keeps every component", () => {
+    expect(fileOf("LocalStore")).toContain("implements Store");
+    expect(fileOf("LocalStore")).toContain("String src,");
+    expect(fileOf("LocalStore")).toContain("String path,");
+  });
+
+  it("should implement the base of an intersection the same way", () => {
+    expect(fileOf("RemoteStore")).toContain("implements Store");
+  });
+
+  // Two relations at once, and a record can implement any number of interfaces:
+  // `Envelope` carries the fields, the `@interface` base carries dispatch.
+  it("should implement both its base and the namespace marker", () => {
+    expect(fileOf("OpenStore")).toContain("implements Envelope, Base");
+  });
+
+  // A narrowed property is a `const`, which is a fixed accessor rather than a component
+  // — and that is what satisfies `String kind()` on both interfaces.
+  it("should satisfy an inherited property narrowed to a const", () => {
+    expect(fileOf("OpenStore")).toContain(
+      'public String kind() {\n  return "OpenStore";\n}',
+    );
+  });
+
+  it("should list an abstract base under the subtypes' interfaces only", () => {
+    expect(fileOf("Envelope")).toContain("public interface Envelope {");
+    expect(fileOf("Envelope")).not.toContain("implements");
+  });
+});

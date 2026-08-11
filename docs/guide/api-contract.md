@@ -196,14 +196,15 @@ other.
 
 #### What is not allowed
 
-| Code     | Rejected                                                                                                |
-| -------- | ------------------------------------------------------------------------------------------------------- |
-| `API013` | a reference that is not `GenModel.<Ns>.<Type>` — too deep or too shallow, so the model emitted nothing  |
-| `API013` | a type the model does not declare (only symbols in `cfg.source` are collected)                          |
-| `API013` | an `@interface` base with no `@discriminator` — a Go interface with no way to find the concrete type    |
-| `API014` | an **array** of a model type — one JSON payload crosses per value; wrap the array in a model type       |
-| `API015` | a model type as a **field** of a `GenApi` `export type`, whose fields all cross by value in a C struct  |
-| `CFG013` | `go.api` without `go.model`, or `java.api` without `java.pkg` — there is then no package to import from |
+| Code     | Rejected                                                                                                                                    |
+| -------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
+| `API013` | a reference that is not `GenModel.<Ns>.<Type>` — too deep or too shallow, so the model emitted nothing                                      |
+| `API013` | a type the model does not declare (only symbols in `cfg.source` are collected)                                                              |
+| `API013` | an `@interface` base with no `@discriminator` — a Go interface with no way to find the concrete type                                        |
+| `API014` | an **array** of a model type — one JSON payload crosses per value; wrap the array in a model type                                           |
+| `API015` | a model type as a **field** of a `GenApi` `export type`, whose fields all cross by value in a C struct                                      |
+| `API016` | a model type another model type **extends** — a base is abstract, and a Java interface has nothing to instantiate on decode; name a subtype |
+| `CFG013` | `go.api` without `go.model`, or `java.api` without `java.pkg` — there is then no package to import from                                     |
 
 `CFG013` is the one place the two extraction passes depend on each other: naming a model
 type from `GenApi` is what makes the model target a requirement rather than a choice.
@@ -399,7 +400,10 @@ boundary at all — not a compile error, just a missing capability.
 
 ### R4 — `extends` flattens, and interacts with R3
 
-`extends` between `GenApi` interfaces does not produce Go interface embedding. The
+`extends` between `GenApi` interfaces does not produce Go interface embedding — unlike
+`extends` between `GenModel` types, which does
+([model-contract §3](model-contract.md#3-inheritance)); a C export is a flat symbol and
+has nowhere to put a supertype. The
 subinterface re-emits every inherited member under its own name, so `BlobWriter_Path`
 and `BlobReader_Path` become two separate C exports for one implementation. Own members
 come first, inherited after.

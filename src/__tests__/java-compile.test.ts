@@ -96,6 +96,12 @@ const cases: Case[] = [
   // `Map`, where a record component of no type at all used to leave a header that read
   // `Object payload, meta,`. Only a compiler rejects that.
   { name: "any", source: "src/common/__tests__/any.fixtures.ts" },
+  // Inheritance, where the base is an *interface* and the record is what implements it —
+  // so every inherited property has to reappear as a component of exactly the type the
+  // accessor was declared with, and a subtype that narrowed one to a `const` has to
+  // satisfy it with the fixed accessor instead. A record that gets either wrong does not
+  // compile, and reads perfectly well as a string.
+  { name: "inherit", source: "src/common/__tests__/inherit.fixtures.ts" },
 ];
 
 /** Writes the target's Java plus the annotation stubs, and names every source file. */

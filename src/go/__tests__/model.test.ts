@@ -183,3 +183,101 @@ describe("the generated package", () => {
     ).toMatchSnapshot();
   });
 });
+
+/**
+ * `extends` / `A & {…}`, which the schema pass records as the `extends` keyword and this
+ * target renders as an embedded struct. The fixture is shared with the Java target and
+ * with both compile suites, because the question each one answers is different: here it
+ * is *what* is emitted, and in `src/__tests__/go-build.test.ts` that it builds.
+ */
+describe("generateGoModel inheritance", () => {
+  const inherited = generateJsonSchema(
+    "test",
+    "src/common/__tests__/inherit.fixtures.ts",
+  );
+  const result = generateGoModel(
+    "go",
+    inherited.obj,
+    "example/model",
+    inherited.namespaces.filter((ns) => ns !== constsNs && ns !== enumsNs),
+  );
+  const fileOf = (name: string) =>
+    result.files.find((file) => file.path === `example/model/${name}.go`)
+      ?.content as string;
+  const fields = (name: string, type: string) =>
+    fileOf(name)
+      .match(new RegExp(`type ${type} struct \\{([^}]*)\\}`))?.[1]
+      .trim()
+      .split("\n")
+      .map((line) => line.trim());
+
+  it("should embed the base and declare only its own fields", () => {
+    expect(fields("localstore", "LocalStore")).toEqual([
+      "Store",
+      'Path string `json:"path"`',
+    ]);
+  });
+
+  it("should embed the base of an intersection the same way", () => {
+    expect(fields("remotestore", "RemoteStore")).toEqual([
+      "Store",
+      'Host string `json:"host"`',
+      'Retries int `json:"retries"`',
+    ]);
+  });
+
+  // No `json` tag on the embedded field: an anonymous struct field is one `encoding/json`
+  // inlines, so the payload is the same object it was when the subtype carried every
+  // inherited property itself.
+  it("should leave the embedded field untagged", () => {
+    expect(fileOf("localstore")).not.toContain("Store `json:");
+  });
+
+  // The subtype cannot override an embedded field, only shadow it — which is what
+  // `encoding/json` prefers too, so the narrowed `kind` keeps its place on the wire.
+  it("should keep a redeclared property as the subtype's own field", () => {
+    expect(fields("openstore", "OpenStore")).toEqual([
+      "Envelope",
+      'Kind string `json:"kind"`',
+      'Src string `json:"src"`',
+    ]);
+  });
+
+  // Two relations at once: `Envelope` carries the fields, the `@interface` base carries
+  // dispatch, and a member of a discriminated namespace can be in both.
+  it("should implement the namespace marker while embedding its base", () => {
+    expect(fileOf("openstore")).toContain(
+      "func (self *OpenStore) IsBase() bool",
+    );
+  });
+
+  // A base is abstract. Giving it `IsBase()` would enter a type nothing instantiates
+  // into the dispatch the marker interface exists for.
+  it("should not implement the marker for an abstract base", () => {
+    expect(fileOf("envelope")).not.toContain("IsBase");
+  });
+
+  // The parameter list stays flat — an inherited property is a parameter of the subtype's
+  // own constructor — so only where the value is assigned changes.
+  it("should assign inherited values into the embedded literal", () => {
+    const code = fileOf("localstore");
+
+    expect(code).toContain(
+      "func NewLocalStore(\n  path string,\n  src string,",
+    );
+    expect(code).toContain("Store: Store{");
+    expect(code).toContain("      Src: src,");
+    expect(code).toContain("    Path: path,");
+  });
+
+  // `@default` and `@optional` are read off the property, not off the type that declares
+  // it: the `ptr` prelude belongs to the subtype's constructor and the value it produces
+  // belongs to the base's literal.
+  it("should apply an inherited default in the subtype's constructor", () => {
+    const code = fileOf("localstore");
+
+    expect(code).toContain("if port == nil { port = ptr[float64](8080) }");
+    expect(code).toContain("      Port: *port,");
+    expect(code).toContain("      Label: label,");
+  });
+});

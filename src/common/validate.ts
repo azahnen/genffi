@@ -13,7 +13,17 @@ import {
   twoWay,
 } from "./api.ts";
 import { foldOrder } from "./lang.ts";
-import { constsNs, enumsNs, firstLetterToLowerCase } from "./schema.ts";
+import {
+  baseRefs,
+  baseTypes,
+  constsNs,
+  enumsNs,
+  firstLetterToLowerCase,
+  getType,
+  lookupRef,
+  sameSchema,
+  type TypeRef,
+} from "./schema.ts";
 
 /**
  * One thing wrong with the input. Everything genffi reports is an error — there is no
@@ -312,6 +322,7 @@ export const validateApi = (
   const diagnostics: Diagnostic[] = [];
   const { interfaces, structs, enums, markers } = api;
   const modelDeclares = modelLookup(schema);
+  const modelBases = baseTypes(schema?.definitions ?? {});
 
   // Checked before anything else, and regardless of whether there are interfaces: an
   // unbranded marker is not an error anywhere downstream, it just quietly stops being a
@@ -524,6 +535,15 @@ export const validateApi = (
           diagnostics.push({
             code: "API013",
             message: `${where} names \`${type}\`, an \`@interface\` base with no \`@discriminator\` — it becomes a Go interface, and decoding one means reading a discriminator to find the concrete type. Annotate the base \`@discriminator <prop>\`, or name a concrete type instead.`,
+            ...at(loc),
+          });
+        } else if (modelBases.has(`${ref.ns}/${ref.name}`)) {
+          // A type something extends is abstract, and in Java that is an interface with
+          // no `@JsonSubTypes` to name a concrete type — Jackson has nothing to
+          // instantiate, and it fails at run time rather than at compile time.
+          diagnostics.push({
+            code: "API016",
+            message: `${where} names \`${type}\`, which another model type extends — a base is abstract, so it is a Java interface with nothing to instantiate on decode. Name the subtype, or a type nothing extends.`,
             ...at(loc),
           });
         }
@@ -1037,6 +1057,129 @@ const validateFolds = (
 // GenModel
 // ---------------------------------------------------------------------------
 
+/**
+ * A type as the *language-neutral* mapper renders it — `string`, `array<Config/Store>`,
+ * `optional<integer>`. Enough to tell whether two declarations of one property are the
+ * same declaration to every target, and no more: which language spells it `Double` or
+ * `float64` cannot be the difference that decides.
+ */
+const neutralType = (entry: unknown): string =>
+  getType(entry as any, (type, inner) => (inner ? `${type}<${inner}>` : type));
+
+/**
+ * `extends`, once the schema pass has recorded it. Five ways it can be wrong, all of them
+ * quiet: four would emit code that does not compile, and the fifth (a second base) would
+ * emit code that compiles while ignoring half of what was written.
+ */
+const validateInheritance = (
+  definitions: Record<string, any>,
+  namespaces: string[],
+): Diagnostic[] => {
+  const diagnostics: Diagnostic[] = [];
+  const bases = new Map<string, TypeRef[]>();
+
+  for (const ns of namespaces) {
+    if (ns === constsNs || ns === enumsNs) {
+      continue;
+    }
+
+    for (const [name, member] of Object.entries<any>(definitions[ns] ?? {})) {
+      const refs = baseRefs(member);
+
+      if (refs.length === 0) {
+        continue;
+      }
+
+      bases.set(`${ns}/${name}`, refs);
+      const self = `\`GenModel.${ns}.${name}\``;
+
+      if (refs.length > 1) {
+        diagnostics.push({
+          code: "MDL009",
+          message: `${self} extends ${refs.map((ref) => `\`${ref.ref.replace("/", ".")}\``).join(" and ")} — only the first is rendered, as an embedded struct in Go and an implemented interface in Java. Declare the rest of the properties on the type itself.`,
+        });
+      }
+
+      const [ref] = refs;
+      const dotted = `\`${ref.ref.replace("/", ".")}\``;
+      const base = lookupRef(definitions, ref);
+
+      if (!base || !namespaces.includes(ref.ns)) {
+        diagnostics.push({
+          code: "MDL006",
+          message: `${self} extends ${dotted}, which the model does not declare — a base is a \`GenModel.<Namespace>.<Type>\` in \`cfg.source\`, and a type imported from another file is invisible to the model pass (MDL002).`,
+        });
+        continue;
+      }
+
+      if (ref.ns === constsNs || ref.ns === enumsNs) {
+        diagnostics.push({
+          code: "MDL006",
+          message: `${self} extends ${dotted}, which is in a reserved namespace — \`${constsNs}\` and \`${enumsNs}\` become identifiers rather than types, so there is no record or struct to inherit from.`,
+        });
+        continue;
+      }
+
+      // `interface` is one of genffi's own schema annotations, so it is not on `Definition`.
+      if ((base as { interface?: unknown }).interface) {
+        diagnostics.push({
+          code: "MDL007",
+          message: `${self} extends ${dotted}, which is annotated \`@interface\` — that marks the namespace's polymorphic base, which is a Go interface and carries no fields to inherit. Extend a plain type, and let the \`@interface\` base go on describing what the members have in common.`,
+        });
+        continue;
+      }
+
+      for (const [key, entry] of Object.entries<any>(base.properties ?? {})) {
+        const own = member.properties?.[key];
+
+        if (
+          own === undefined ||
+          sameSchema(entry, own) ||
+          neutralType(entry) === neutralType(own)
+        ) {
+          continue;
+        }
+
+        diagnostics.push({
+          code: "MDL010",
+          message: `${self} redeclares \`${key}\` as \`${neutralType(own)}\`, but ${dotted} declares it as \`${neutralType(entry)}\` — the Java supertype is an interface, and a record cannot implement \`${neutralType(entry)} ${key}()\` with an accessor of another type. Narrow it to a \`const\` of the same type, or rename it.`,
+        });
+      }
+    }
+  }
+
+  // Nothing recurses over a base — each type embeds or implements its direct one — so a
+  // cycle is not an infinite loop here. It is an infinite *type*, which Go rejects as
+  // `invalid recursive type` and Java as a cyclic inheritance error, both of them in
+  // generated code the author cannot fix without being told what to look at.
+  for (const [child] of bases) {
+    const seen = new Set<string>([child]);
+    let current = child;
+
+    for (;;) {
+      const next = bases.get(current)?.[0]?.ref;
+
+      if (!next) {
+        break;
+      }
+      if (seen.has(next)) {
+        if (next === child) {
+          diagnostics.push({
+            code: "MDL008",
+            message: `\`GenModel.${child.replace("/", ".")}\` inherits from itself, through ${[...seen].map((step) => `\`${step.replace("/", ".")}\``).join(" -> ")} — nothing can be generated for a cycle.`,
+          });
+        }
+        break;
+      }
+
+      seen.add(next);
+      current = next;
+    }
+  }
+
+  return diagnostics;
+};
+
 export const validateModel = (
   schema: { obj: any; namespaces: string[] },
   cfg: Cfg,
@@ -1118,6 +1261,8 @@ export const validateModel = (
       }
     }
   }
+
+  diagnostics.push(...validateInheritance(definitions, schema.namespaces));
 
   // MDL004 and MDL005 stood here and are retired. Both reported that a namespace or base
   // *named something other than* `Command` / `Base` would silently get no `validate<Ns>`

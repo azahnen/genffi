@@ -151,7 +151,89 @@ pipelines.
 
 ---
 
-## 3. Polymorphism
+## 3. Inheritance
+
+`extends`, and the `&` that spells the same thing, are carried into every target:
+
+```ts
+namespace GenModel {
+  export namespace Config {
+    export interface Store {
+      src: string;
+      /** @default 8080 */
+      port?: number;
+    }
+
+    export interface LocalStore extends Store {
+      path: string;
+    }
+
+    /** The same relation, written as an intersection. */
+    export type RemoteStore = Store & { host: string };
+  }
+}
+```
+
+| Target     | The base                                     | The subtype                                                        |
+| ---------- | -------------------------------------------- | ------------------------------------------------------------------ |
+| Go         | `type Store struct { … }`                    | embeds it: `type LocalStore struct { Store; Path string … }`       |
+| Java       | `public interface Store { String src(); … }` | `public record LocalStore(…) implements Store`                     |
+| TypeScript | its own validator                            | its own validator                                                  |
+| Schema     | its own definition                           | a flat definition listing every inherited property, plus `extends` |
+
+A base may live in another namespace — `Meta.Envelope` is extended from anywhere — and a
+chain works, each type naming its direct parent.
+
+### A base is abstract
+
+Being extended is what makes a type a base; there is no annotation. And a base is
+**abstract**, because Java leaves no other option: a record cannot extend anything, so the
+only way a subtype can _be_ its supertype and stay a record is for the supertype to be an
+interface. Which means:
+
+- it has no Java constructor, and it is not one of the namespace's `@interface` members
+- naming it in a `GenApi` signature is refused **(API016)** — Jackson would have nothing to
+  instantiate. Name a subtype instead.
+
+In Go the same type is an ordinary struct, since Go has no abstract to be.
+
+### What is inherited, and what is not
+
+**The Java subtype still declares every inherited component itself.** That is the record
+shape rather than a choice genffi makes: `record LocalStore(String src, Double port,
+String path)`. What the interface adds is the type relation — `Store s = local;` compiles —
+which is the half Java can express. Go is the other way round: the embedded struct really
+does carry the fields, and promotion is what makes `local.Src` work.
+
+The **JSON is identical either way**. Go embeds without a `json` tag, which is the form
+`encoding/json` inlines, and the schema definition lists every inherited property rather
+than composing with `allOf` — so a subtype validates on its own, `additionalProperties`
+keeps working, and no consumer of `schema.json` has to understand the relation.
+
+A subtype may **narrow** an inherited property, which is how it combines with
+[polymorphism](#4-polymorphism): `kind: "OpenStore"` against the base's `kind: string`
+becomes a fixed accessor in Java and a field of the subtype's own in Go, shadowing the
+embedded one — including on the wire, where `encoding/json` prefers the shallower field.
+Redeclaring it as a _different type_ is refused **(MDL010)**.
+
+### Rules
+
+| Rule                                                   | Code       |
+| ------------------------------------------------------ | ---------- |
+| The base must be a `GenModel` type in `cfg.source`     | **MDL006** |
+| The base must not be annotated `@interface`            | **MDL007** |
+| No cycles                                              | **MDL008** |
+| One base — a second is recorded but not rendered       | **MDL009** |
+| No redeclaring an inherited property with another type | **MDL010** |
+
+MDL007 is the one worth spelling out: `@interface` marks the _polymorphic_ base, which is
+a Go interface and carries no fields to inherit. The two mechanisms are different
+relations and compose freely — a type can extend one type for its fields while
+implementing the namespace's marker for dispatch — but the same type cannot be both.
+
+---
+
+## 4. Polymorphism
 
 To get a discriminated union across every target:
 
@@ -178,11 +260,16 @@ Every concrete type in the namespace **MUST** carry the discriminator property
 its `@interface` annotation, not by being called `Base`.
 
 This yields a Jackson `@JsonSubTypes` interface in Java, a marker interface in Go, and
-`$ref`-linked definitions in the schema — plus a [dispatcher](#4-dispatchers) in each.
+`$ref`-linked definitions in the schema — plus a [dispatcher](#5-dispatchers) in each.
+
+The base describes what the members have in common; it does not _give_ it to them. To
+share the declaration as well, extend a plain type for the fields and let the
+`@interface` base go on carrying the dispatch — the two compose, and a member that does
+both embeds one and implements the other. See [§3](#3-inheritance).
 
 ---
 
-## 4. Dispatchers
+## 5. Dispatchers
 
 A discriminated base gets a dispatcher in every target that has one, generated from the
 `@interface` and `@discriminator` annotations and from nothing else. There is **no naming

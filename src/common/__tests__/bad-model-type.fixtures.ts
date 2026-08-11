@@ -9,6 +9,8 @@
  *   API014  an array of a model type — one JSON payload crosses per value.
  *   API015  a model type as a field of a `GenApi` `export type`, whose fields all cross
  *           by value in a C struct.
+ *   API016  `Abstract` is extended by another model type, which makes it a Java interface
+ *           with nothing to instantiate on decode.
  *
  * `Good` is the shape that must stay clean, so a rule that fires on everything is visible
  * as a rule that fires on everything.
@@ -30,6 +32,10 @@ namespace GenApi {
     loose: (command: GenModel.Loose) => void;
     /** API013 — an interface base with nothing to dispatch on */
     opaque: (command: GenModel.Opaques.Opaque) => void;
+    /** API016 — a base, and therefore abstract */
+    abstract: (store: GenModel.Stores.Abstract) => void;
+    /** The subtype of the same base, which is the shape that must stay clean. */
+    concrete: (store: GenModel.Stores.Concrete) => void;
     /** API014 */
     many: (commands: GenModel.Command.Good[]) => void;
     take: (envelope: Envelope) => void;
@@ -62,6 +68,17 @@ namespace GenModel {
         kind: "Deep";
       };
     }
+  }
+
+  export namespace Stores {
+    /** Extended below, which is what makes it abstract — a Java interface. */
+    export type Abstract = {
+      src: string;
+    };
+
+    export type Concrete = Abstract & {
+      path: string;
+    };
   }
 
   export namespace Opaques {

@@ -1,6 +1,8 @@
+import * as ts from "typescript";
 import * as TJS from "typescript-json-schema";
 
 import { compilerOptions } from "../common/api.js";
+import { extendsKeyword } from "../common/schema.js";
 import { GENERATED } from "../common/generated.js";
 import type { Result } from "../common/io.js";
 
@@ -27,7 +29,7 @@ export const validationKeywordsBoolean = [
   "interface",
   "javaContextInit",
 ];
-export const validationKeywordsString = ["discriminator"];
+export const validationKeywordsString = ["discriminator", extendsKeyword];
 
 const generate = (source: string) => {
   // optionally pass argument to schema generator
@@ -57,6 +59,8 @@ const generate = (source: string) => {
     throw new Error("Failed to create schema generator");
   }
 
+  const bases = collectInheritance(program);
+
   const symbols = generator
     .getMainFileSymbols(program)
     .filter((s) => s.startsWith("GenModel."));
@@ -77,7 +81,10 @@ const generate = (source: string) => {
   // annotation the format does have. `$comment` is standard draft-07 and validators
   // ignore it — ajv included, which is what the generated `validate.ts` runs on.
   // Emitted first so it is the first thing in the file, as it is everywhere else.
-  const fixedSchema = { $comment: GENERATED, ...fix(schema, namespaces) };
+  const fixedSchema = {
+    $comment: GENERATED,
+    ...fix(schema, namespaces, bases),
+  };
 
   return {
     js: fixedSchema,
@@ -86,7 +93,116 @@ const generate = (source: string) => {
   };
 };
 
-const fix = (schema: TJS.Definition, namespaces: string[]) => {
+/**
+ * `interface B extends A` and `type B = A & {…}`, as the author wrote them.
+ *
+ * `typescript-json-schema` resolves inherited members into the subtype's own properties
+ * and emits no `allOf`, so by the time there is a schema the relation is gone — it has to
+ * be read off the AST, and the program TJS was built from is right here. The depth rule
+ * (MDL002) is what makes one walk enough: every model type is a `GenModel.<Ns>.<Type>`,
+ * so nesting deeper than that is not something to recurse into.
+ *
+ * Names are resolved textually rather than through the type checker, which is exactly as
+ * far as the rest of the model pipeline reaches: a base is either a sibling in the same
+ * namespace or a `<Ns>.<Type>` in the same file, and anything else fails to resolve to a
+ * definition and is reported as MDL006 rather than guessed at.
+ */
+const collectInheritance = (program: ts.Program): Map<string, string[]> => {
+  const bases = new Map<string, string[]>();
+
+  const entityName = (node: ts.Node): string | undefined => {
+    if (ts.isIdentifier(node)) {
+      return node.text;
+    }
+    if (ts.isQualifiedName(node)) {
+      const left = entityName(node.left);
+
+      return left && `${left}.${node.right.text}`;
+    }
+    if (ts.isPropertyAccessExpression(node)) {
+      const left = entityName(node.expression);
+
+      return left && `${left}.${node.name.text}`;
+    }
+
+    return undefined;
+  };
+
+  const qualify = (name: string, ns: string) =>
+    name.startsWith("GenModel.")
+      ? name
+      : name.includes(".")
+        ? `GenModel.${name}`
+        : `GenModel.${ns}.${name}`;
+
+  const declared = (node: ts.Node): string[] => {
+    if (ts.isInterfaceDeclaration(node)) {
+      return (node.heritageClauses ?? [])
+        .filter((clause) => clause.token === ts.SyntaxKind.ExtendsKeyword)
+        .flatMap((clause) => clause.types)
+        .map((type) => entityName(type.expression))
+        .filter((name): name is string => name !== undefined);
+    }
+    // An intersection is the `type` spelling of the same thing. Only its *named* members
+    // are a base — `A & { b: string }` inherits from `A` and declares `b` itself, which
+    // is the shape `deinlineObjects` sees as one flat object either way.
+    if (
+      ts.isTypeAliasDeclaration(node) &&
+      ts.isIntersectionTypeNode(node.type)
+    ) {
+      return node.type.types
+        .filter((type) => ts.isTypeReferenceNode(type))
+        .map((type) => entityName((type as ts.TypeReferenceNode).typeName))
+        .filter((name): name is string => name !== undefined);
+    }
+
+    return [];
+  };
+
+  const visitNode = (node: ts.Node, path: string[]) => {
+    if (ts.isModuleDeclaration(node)) {
+      if (node.body && ts.isModuleBlock(node.body)) {
+        const nested = [...path, node.name.text];
+        node.body.statements.forEach((statement) => {
+          visitNode(statement, nested);
+        });
+      }
+
+      return;
+    }
+
+    if (path.length !== 2 || path[0] !== "GenModel") {
+      return;
+    }
+
+    if (!ts.isInterfaceDeclaration(node) && !ts.isTypeAliasDeclaration(node)) {
+      return;
+    }
+
+    const names = declared(node).map((name) => qualify(name, path[1]));
+
+    if (names.length > 0) {
+      bases.set(`GenModel.${path[1]}.${node.name.text}`, names);
+    }
+  };
+
+  for (const file of program.getSourceFiles()) {
+    if (file.isDeclarationFile) {
+      continue;
+    }
+    file.statements.forEach((statement) => {
+      visitNode(statement, []);
+    });
+  }
+
+  return bases;
+};
+
+const fix = (
+  schema: TJS.Definition,
+  namespaces: string[],
+  bases: Map<string, string[]>,
+) => {
   const definitions = schema.definitions || {};
   const newDefinitions: { [key: string]: any } = {};
   namespaces.forEach((ns) => {
@@ -95,6 +211,14 @@ const fix = (schema: TJS.Definition, namespaces: string[]) => {
 
   for (const [key, value] of Object.entries(definitions)) {
     const key2 = key.replace("GenModel.", "");
+    const base = bases.get(key);
+
+    // Stamped on the *fully qualified* names the AST walk produced, and left for the
+    // namespace rewrite below to turn into the `<Ns>/<Name>` form every `$ref` takes.
+    if (base && value && typeof value === "object") {
+      (value as { [key: string]: unknown })[extendsKeyword] = base;
+    }
+
     handleKey(key2, value, newDefinitions, namespaces);
   }
 

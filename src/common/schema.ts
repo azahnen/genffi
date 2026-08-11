@@ -11,6 +11,117 @@ export const enumsNs = "Enums";
 export const constsPath = "/Consts/";
 export const enumsPath = "/Enums/";
 
+/**
+ * The annotation carrying inheritance, written by the schema pass rather than by the
+ * author: `typescript-json-schema` resolves an `extends` clause into the subtype's own
+ * `properties` and keeps no record of where they came from, so the relation is read off
+ * the AST and stamped back on. Its value is a list of `<Ns>/<Name>` references — the same
+ * spelling a `$ref` uses, minus the `#/definitions/` prefix — and it is an annotation
+ * only: the definition still lists every inherited property, so it validates on its own
+ * and nothing but the emitters need to understand the keyword.
+ */
+export const extendsKeyword = "extends";
+
+/** A `<Ns>/<Name>` reference, as `extends` and `$ref` both spell it. */
+export type TypeRef = { ns: string; name: string; ref: string };
+
+// A reference naming no namespace keeps its name and resolves to nothing, which is what
+// makes it reportable (MDL006) rather than quietly dropped on the floor here.
+const toRef = (ref: string): TypeRef | undefined => {
+  const [ns, name, ...rest] = ref.split("/");
+
+  if (rest.length > 0 || !ns) {
+    return undefined;
+  }
+
+  return name ? { ns, name, ref } : { ns: "", name: ns, ref };
+};
+
+/**
+ * The types a definition inherits from. Tolerates the bare string form as well as the
+ * list, because the keyword is declared to `typescript-json-schema` and an author writing
+ * `@extends Base` by hand gets a string through the same door.
+ */
+export const baseRefs = (schema: DefinitionOrBoolean): TypeRef[] => {
+  if (typeof schema !== "object" || schema === null) {
+    return [];
+  }
+
+  const value = (schema as { [key: string]: unknown })[extendsKeyword];
+  const refs = typeof value === "string" ? [value] : value;
+
+  if (!Array.isArray(refs)) {
+    return [];
+  }
+
+  return refs
+    .filter((ref): ref is string => typeof ref === "string")
+    .map(toRef)
+    .filter((ref): ref is TypeRef => ref !== undefined);
+};
+
+/**
+ * Every type some other type extends. Such a type is **abstract**: it is a Java interface
+ * rather than a record — which is the only way a Java subtype can be one of its supertype
+ * *and* keep the record shape — so it has no constructor to call, and it is left out of
+ * the namespace's `@interface` marker for the same reason.
+ */
+export const baseTypes = (definitions: {
+  [ns: string]: unknown;
+}): Set<string> => {
+  const bases = new Set<string>();
+
+  for (const entries of Object.values(definitions)) {
+    if (!entries || typeof entries !== "object") {
+      continue;
+    }
+    for (const def of Object.values(entries as { [key: string]: unknown })) {
+      baseRefs(def as DefinitionOrBoolean).forEach(({ ref }) => {
+        bases.add(ref);
+      });
+    }
+  }
+
+  return bases;
+};
+
+/** The definition a `<Ns>/<Name>` reference names, if the schema declares one. */
+export const lookupRef = (
+  definitions: { [ns: string]: unknown },
+  { ns, name }: TypeRef,
+): Definition | undefined => {
+  const entries = definitions[ns];
+
+  if (!entries || typeof entries !== "object") {
+    return undefined;
+  }
+
+  const def = (entries as { [key: string]: unknown })[name];
+
+  return def && typeof def === "object" ? (def as Definition) : undefined;
+};
+
+/**
+ * A property's schema, with object keys sorted at every level so two of them can be
+ * compared as strings. Which is what decides whether a property of a subtype is the one
+ * it inherited or one it redeclared — a narrowed `kind: "OpenStore"` is not the base's
+ * `kind: string`, and the Go emitter has to keep the subtype's own field for it.
+ */
+export const sameSchema = (
+  a: DefinitionOrBoolean | undefined,
+  b: DefinitionOrBoolean | undefined,
+): boolean =>
+  a !== undefined && b !== undefined && canonical(a) === canonical(b);
+
+const canonical = (value: unknown): string =>
+  JSON.stringify(value, (_key, val) =>
+    val && typeof val === "object" && !Array.isArray(val)
+      ? Object.fromEntries(
+          Object.entries(val).sort(([a], [b]) => a.localeCompare(b)),
+        )
+      : val,
+  );
+
 export enum DataType {
   STRING = "string",
   NUMBER = "number",

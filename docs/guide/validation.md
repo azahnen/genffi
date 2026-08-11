@@ -118,6 +118,7 @@ relies on.
 | `API013`  | A `GenModel` reference the model does not declare at the required depth, or an `@interface` base with no `@discriminator` — nothing can decode one.                                 | [§3](api-contract.md#model-types)                                                 |
 | `API014`  | An array of a `GenModel` type. One JSON payload crosses per value; wrap the array in a model type of its own.                                                                       | [§3](api-contract.md#model-types)                                                 |
 | `API015`  | A `GenModel` type as a field of a `GenApi` `export type`, whose fields all cross by value in a C struct.                                                                            | [§3](api-contract.md#model-types)                                                 |
+| `API016`  | A `GenModel` type another model type extends. A base is abstract — a Java interface with nothing to instantiate on decode. Name a subtype.                                          | [model §3](model-contract.md#a-base-is-abstract)                                  |
 | `HDL001`  | A `@handle` interface no method returns, so no handle can be created.                                                                                                               | [§4](api-contract.md#handle)                                                      |
 | `FOLD001` | A `@fold` type produced by two methods. Only one chain is recorded; the other path does not exist at the C boundary. Most often caused by `extends` on a fold producer.             | [§5 R3/R4](api-contract.md#5-fold-rules)                                          |
 | `FOLD002` | A `@fold` interface no method returns.                                                                                                                                              | [§5](api-contract.md#5-fold-rules)                                                |
@@ -142,11 +143,16 @@ Model rules only run when a model-consuming target (`schema`, `ts`, `java.pkg`,
 comes from `GenApi` and consumes no model, so `java: { api: { pkg } }` reports none of
 these.
 
-| Code     | Meaning                                                                                                                                        | See                                                |
-| -------- | ---------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------- |
-| `MDL001` | No `GenModel` namespaces, but a model target is configured.                                                                                    | [contract §1](model-contract.md#1-recognition)     |
-| `MDL002` | A type declared directly under `GenModel` rather than one namespace deep. It reaches the schema but generates no Java record and no Go struct. | [§1](model-contract.md#the-depth-rule-must-mdl002) |
-| `MDL003` | A type in a namespace whose `@interface` base declares `@discriminator`, but which has no such property.                                       | [§3](model-contract.md#3-polymorphism)             |
+| Code     | Meaning                                                                                                                                          | See                                                |
+| -------- | ------------------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------- |
+| `MDL001` | No `GenModel` namespaces, but a model target is configured.                                                                                      | [contract §1](model-contract.md#1-recognition)     |
+| `MDL002` | A type declared directly under `GenModel` rather than one namespace deep. It reaches the schema but generates no Java record and no Go struct.   | [§1](model-contract.md#the-depth-rule-must-mdl002) |
+| `MDL003` | A type in a namespace whose `@interface` base declares `@discriminator`, but which has no such property.                                         | [§4](model-contract.md#4-polymorphism)             |
+| `MDL006` | An `extends` clause naming a type the model does not declare, or one in a reserved namespace.                                                    | [§3](model-contract.md#rules)                      |
+| `MDL007` | An `extends` clause naming an `@interface` base. That is the polymorphic marker — a Go interface, with no fields to inherit.                     | [§3](model-contract.md#rules)                      |
+| `MDL008` | An inheritance cycle. Go rejects the recursive type, Java the cyclic hierarchy.                                                                  | [§3](model-contract.md#rules)                      |
+| `MDL009` | More than one base. Only the first is rendered, in both targets.                                                                                 | [§3](model-contract.md#rules)                      |
+| `MDL010` | A subtype redeclaring an inherited property with another type. The Java record cannot then implement the accessor the base's interface declares. | [§3](model-contract.md#rules)                      |
 
 **MDL004** and **MDL005** are retired. Both policed a naming convention for the
 `validate<Ns>` dispatcher that no longer exists — a dispatcher is generated from the
