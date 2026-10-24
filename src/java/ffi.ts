@@ -139,7 +139,10 @@ const helpers = `
  * Jackson to build the right subtype.
  */
 const json = `
-  private static final ObjectMapper JSON = new ObjectMapper();
+  private static final ObjectMapper JSON = new ObjectMapper()
+    .setSerializationInclusion(JsonInclude.Include.NON_ABSENT)
+    .registerModule(new Jdk8Module())
+    .setDefaultMergeable(false);
 
   static byte[] json$write(Object value) {
     try {
@@ -1229,7 +1232,7 @@ export const generateFfi = (
 
   return `package ${pkg};
 
-${IMPORTS}${models ? `\nimport ${jacksonPkg}.databind.ObjectMapper;` : ""}
+${IMPORTS}${models ? `\nimport ${jacksonPkg}.annotation.JsonInclude;\nimport ${jacksonPkg}.databind.ObjectMapper;\nimport ${jacksonPkg}.datatype.jdk8.Jdk8Module;` : ""}
 
 /**
  * The native boundary. Generated — do not edit.

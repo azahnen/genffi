@@ -24,6 +24,8 @@ typedef struct Frame {
 import "C"
 import "errors"
 import "fmt"
+import "os"
+import "runtime/debug"
 import "unsafe"
 import "sync"
 import "time"
@@ -45,6 +47,7 @@ type cInit interface {
 
 //export InitLibrary
 func InitLibrary() {
+	defer recoverExport("InitLibrary")
 	var init cInit = clib.NewInit()
 
 	runner = init.Runner()
@@ -618,6 +621,7 @@ func (recv *cbEvents) Lookup(key string) (string, bool, error){
 
 //export Events_OnProgress_Args
 	func Events_OnProgress_Args(inv int64, done *C.longlong, ratio *C.double, step *C.int, last *C.short)  {
+		defer recoverExport("Events_OnProgress_Args")
 		args := takeCallback(inv).args
 		done_arg := args[0].(int64)
 		*done = C.longlong(done_arg)
@@ -631,6 +635,7 @@ func (recv *cbEvents) Lookup(key string) (string, bool, error){
 
 //export Events_OnBlob_Args
 	func Events_OnBlob_Args(inv int64, name **C.char, payload **C.char, payload_length *C.size_t)  {
+		defer recoverExport("Events_OnBlob_Args")
 		args := takeCallback(inv).args
 		name_arg := args[0].(string)
 		*name = C.CString(name_arg)
@@ -641,6 +646,7 @@ func (recv *cbEvents) Lookup(key string) (string, bool, error){
 
 //export Events_OnFrame_Args
 	func Events_OnFrame_Args(inv int64, frame *C.Frame, level *C.Level)  {
+		defer recoverExport("Events_OnFrame_Args")
 		args := takeCallback(inv).args
 		frame_arg := args[0].(api.Frame)
 		*frame = CFrame(frame_arg)
@@ -650,6 +656,7 @@ func (recv *cbEvents) Lookup(key string) (string, bool, error){
 
 //export Events_OnLabels_Args
 	func Events_OnLabels_Args(inv int64, labels ***C.char, labels_length *C.size_t)  {
+		defer recoverExport("Events_OnLabels_Args")
 		args := takeCallback(inv).args
 		labels_arg := args[0].([]string)
 		*labels = CMapSlice(labels_arg, CElemString)
@@ -658,11 +665,13 @@ func (recv *cbEvents) Lookup(key string) (string, bool, error){
 
 //export Events_OnDone_Args
 	func Events_OnDone_Args(inv int64)  {
+		defer recoverExport("Events_OnDone_Args")
 		takeCallback(inv)
 	}
 
 //export Events_Confirm_Args
 	func Events_Confirm_Args(inv int64, subject **C.char)  {
+		defer recoverExport("Events_Confirm_Args")
 		args := takeCallback(inv).args
 		subject_arg := args[0].(string)
 		*subject = C.CString(subject_arg)
@@ -670,11 +679,13 @@ func (recv *cbEvents) Lookup(key string) (string, bool, error){
 
 //export Events_Confirm_Return
 	func Events_Confirm_Return(inv int64, err *C.char)  {
+		defer recoverExport("Events_Confirm_Return")
 		returnCallback(inv, callbackAnswer{err: goError(err)})
 	}
 
 //export Events_Quota_Args
 	func Events_Quota_Args(inv int64, bytes *C.longlong)  {
+		defer recoverExport("Events_Quota_Args")
 		args := takeCallback(inv).args
 		bytes_arg := args[0].(int64)
 		*bytes = C.longlong(bytes_arg)
@@ -682,11 +693,13 @@ func (recv *cbEvents) Lookup(key string) (string, bool, error){
 
 //export Events_Quota_Return
 	func Events_Quota_Return(inv int64, value C.int, err *C.char)  {
+		defer recoverExport("Events_Quota_Return")
 		returnCallback(inv, callbackAnswer{value: int32(value), err: goError(err)})
 	}
 
 //export Events_Sign_Args
 	func Events_Sign_Args(inv int64, payload **C.char, payload_length *C.size_t)  {
+		defer recoverExport("Events_Sign_Args")
 		args := takeCallback(inv).args
 		payload_arg := args[0].([]byte)
 		*payload = (*C.char)(C.CBytes(payload_arg))
@@ -695,11 +708,13 @@ func (recv *cbEvents) Lookup(key string) (string, bool, error){
 
 //export Events_Sign_Return
 	func Events_Sign_Return(inv int64, value *C.char, value_length C.size_t, err *C.char)  {
+		defer recoverExport("Events_Sign_Return")
 		returnCallback(inv, callbackAnswer{value: C.GoBytes(unsafe.Pointer(value), C.int(value_length)), err: goError(err)})
 	}
 
 //export Events_Lookup_Args
 	func Events_Lookup_Args(inv int64, key **C.char)  {
+		defer recoverExport("Events_Lookup_Args")
 		args := takeCallback(inv).args
 		key_arg := args[0].(string)
 		*key = C.CString(key_arg)
@@ -707,6 +722,7 @@ func (recv *cbEvents) Lookup(key string) (string, bool, error){
 
 //export Events_Lookup_Return
 	func Events_Lookup_Return(inv int64, value *C.char, ok C.short, err *C.char)  {
+		defer recoverExport("Events_Lookup_Return")
 		returnCallback(inv, callbackAnswer{value: C.GoString(value), ok: ok == 1, err: goError(err)})
 	}
 
@@ -715,27 +731,32 @@ func (recv *cbEvents) Lookup(key string) (string, bool, error){
 
 //export Runner_Run
 	func Runner_Run(label *C.char, events int64)  {
+		defer recoverExport("Runner_Run")
 		runner.Run(C.GoString(label), &cbEvents{id: events})
 	}
 
 //export Runner_Replay
 	func Runner_Replay(events int64) C.longlong {
+		defer recoverExport("Runner_Replay")
 		return C.longlong(runner.Replay(&cbEvents{id: events}))
 	}
 
 //export Runner_RunSlowly_Start
 	func Runner_RunSlowly_Start(label *C.char, events int64) int64 {
+		defer recoverExport("Runner_RunSlowly_Start")
 		fut, future := newFuture()
   go func(recv api.Runner, label string, events api.Events) {
+    defer readyFuture(fut)
+    defer func() { recover() }()
     result := recv.RunSlowly(label, events)
     fut.result = result
-    readyFuture(fut)
   }(runner, C.GoString(label), &cbEvents{id: events})
   return future
 	}
 
 //export Runner_RunSlowly_Await
 	func Runner_RunSlowly_Await(future int64) C.longlong {
+		defer recoverExport("Runner_RunSlowly_Await")
 		fut := takeFuture(future)
   result, _ := fut.result.(int64)
   return C.longlong(result)
@@ -815,6 +836,20 @@ func FreeFrame(fromC *C.Frame) {
 
 //=== UTIL ===
 
+
+// recoverExport and recoverExportErr are deferred by every export, and have to be the
+// deferred function itself: recover only stops a panic when called from that directly.
+func recoverExport(export string) {
+	if rec := recover(); rec != nil {
+		fmt.Fprintf(os.Stderr, "%s: recovered panic: %v\\n%s", export, rec, debug.Stack())
+	}
+}
+
+func recoverExportErr(export string, cerr **C.char) {
+	if rec := recover(); rec != nil {
+		*cerr = C.CString(fmt.Sprintf("%s: recovered panic: %v", export, rec))
+	}
+}
 
 func CBool(flag bool) C.short {
 	if flag {

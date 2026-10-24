@@ -66,6 +66,8 @@ export namespace GenApi {
      * interface being a `@handle`, and the wrapper emits the parameter twice.
      */
     close: (session: Session) => void;
+    /** Installs the listener, which is otherwise unreachable (CB003). */
+    observe: (observer: Observer) => void;
   }
 
   /** @handle */
@@ -80,6 +82,15 @@ export namespace GenApi {
   export interface Scope {
     /** Its signature is the chain's parameters, then its own. */
     resolve: (name: string) => string;
+  }
+
+  /**
+   * A model type as a callback argument, which the proxy encodes when it posts rather than
+   * when the caller collects: by then the implementation may be writing to the record.
+   * @listener
+   */
+  export interface Observer {
+    onSettings: (settings: GenModel.Config.Settings) => void;
   }
 }
 

@@ -95,6 +95,39 @@ describe("@handle lifecycle", () => {
   });
 });
 
+// A panic that reaches the caller ends the host process, so no export that runs
+// implementation code lets one through. The registries and Free* exports are genffi's own and
+// stay bare.
+describe("the recover guard", () => {
+  const exports = wrap("fold")
+    .split("//export ")
+    .slice(1)
+    .map((e) => e.split("\n"))
+    .map(([name, signature, first]) => ({
+      name,
+      signature,
+      first: first.trim(),
+    }))
+    .filter((e) => !/^(Free|Future_|Ffi_|Callback_)/.test(e.name));
+
+  it("should open every export that runs implementation code", () => {
+    expect(exports.length).toBeGreaterThan(10);
+    for (const e of exports) {
+      expect(e.first).toMatch(/^defer recoverExport(Err)?\(/);
+    }
+  });
+
+  it("should report through cerr when the export has one", () => {
+    for (const e of exports) {
+      expect(e.first).toBe(
+        e.signature.includes("cerr **C.char")
+          ? `defer recoverExportErr("${e.name}", cerr)`
+          : `defer recoverExport("${e.name}")`,
+      );
+    }
+  });
+});
+
 describe("@throws and @optional out-parameters", () => {
   const code = wrap("fold");
   const bodyOf = (fn: string) =>
@@ -133,7 +166,13 @@ describe("multi-level @fold", () => {
   const code = wrap("fold");
   // the chain replayed at the top of each exported function
   const chainOf = (fn: string) =>
-    code.match(new RegExp(`func ${fn}\\([^)]*\\)[^{]*{\\s*(.*)`))?.[1].trim();
+    code
+      .match(
+        new RegExp(
+          `func ${fn}\\([^)]*\\)[^{]*{\\s*(?:defer recoverExport[^\\n]*\\s*)?(.*)`,
+        ),
+      )?.[1]
+      .trim();
   const signatureOf = (fn: string) =>
     code.match(new RegExp(`func ${fn}\\(([^)]*)\\)`))?.[1];
 
@@ -277,13 +316,29 @@ describe("async methods", () => {
     expect(bodyOf("ReadOnlyBlob_Size_Await")).not.toContain("getStoreHandle");
   });
 
+  // Deferred, and deferred first, so it runs last: after the payload is written, and after
+  // a recovered panic has left the slot however it leaves it.
   it("should publish the future after writing the payload", () => {
-    const body = bodyOf("Store_Resolve_Start");
-    const write = body?.indexOf("fut.result = result") ?? -1;
-    const ready = body?.indexOf("readyFuture(fut)") ?? -1;
+    const goroutine = bodyOf("Store_Resolve_Start")?.split("go func(")[1];
+    const ready = goroutine?.indexOf("defer readyFuture(fut)") ?? -1;
+    const recovered = goroutine?.indexOf("recover()") ?? -1;
 
-    expect(write).toBeGreaterThan(-1);
-    expect(ready).toBeGreaterThan(write);
+    expect(ready).toBeGreaterThan(-1);
+    expect(recovered).toBeGreaterThan(ready);
+    expect(goroutine?.match(/readyFuture\(fut\)/g)).toHaveLength(1);
+  });
+
+  // A panic here would end the host process, so it completes the future instead.
+  it("should swallow a panic when the method does not throw", () => {
+    expect(bodyOf("Store_Resolve_Start")).toContain(
+      "defer func() { recover() }()",
+    );
+  });
+
+  it("should report a panic as the error when the method throws", () => {
+    expect(bodyOf("BlobReader_Get_Start")).toContain(
+      'if rec := recover(); rec != nil { fut.err = fmt.Errorf("panic: %v", rec) }',
+    );
   });
 
   it("should put every out-parameter on _Await, and none on _Start", () => {

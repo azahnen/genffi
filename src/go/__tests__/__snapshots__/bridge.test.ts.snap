@@ -17,6 +17,8 @@ typedef struct StoreCfg {
 */
 import "C"
 import "fmt"
+import "os"
+import "runtime/debug"
 import "unsafe"
 import "sync"
 import "time"
@@ -59,6 +61,7 @@ type cInit interface {
 
 //export InitLibrary
 func InitLibrary() {
+	defer recoverExport("InitLibrary")
 	var init cInit = clib.NewInit()
 
 	stores = init.Stores()
@@ -254,17 +257,20 @@ func Future_Count() int64 {
 
 //export Stores_Open_Start
 	func Stores_Open_Start(cfg C.StoreCfg) int64 {
+		defer recoverExport("Stores_Open_Start")
 		fut, future := newFuture()
   go func(recv api.Stores, cfg api.StoreCfg) {
+    defer readyFuture(fut)
+    defer func() { recover() }()
     result := recv.Open(cfg)
     fut.result = result
-    readyFuture(fut)
   }(stores, GoStoreCfg(&cfg))
   return future
 	}
 
 //export Stores_Open_Await
 	func Stores_Open_Await(future int64) int64 {
+		defer recoverExport("Stores_Open_Await")
 		fut := takeFuture(future)
   result, _ := fut.result.(api.Store)
   return addStoreHandle(result)
@@ -272,11 +278,13 @@ func Future_Count() int64 {
 
 //export Stores_Adopt
 	func Stores_Adopt(root *C.char) int64 {
+		defer recoverExport("Stores_Adopt")
 		return addStoreHandle(stores.Adopt(C.GoString(root)))
 	}
 
 //export Stores_Close
 	func Stores_Close(handle int64)  {
+		defer recoverExport("Stores_Close")
 		stores.Close(getStoreHandle(handle))
   clearStoreHandle(handle)
 	}
@@ -286,22 +294,26 @@ func Future_Count() int64 {
 
 //export Store_Root
 	func Store_Root(handle int64) *C.char {
+		defer recoverExport("Store_Root")
 		return C.CString(getStoreHandle(handle).Root())
 	}
 
 //export Store_Resolve_Start
 	func Store_Resolve_Start(handle int64, path *C.char) int64 {
+		defer recoverExport("Store_Resolve_Start")
 		fut, future := newFuture()
   go func(recv api.Store, path string) {
+    defer readyFuture(fut)
+    defer func() { recover() }()
     result := recv.Resolve(path)
     fut.result = result
-    readyFuture(fut)
   }(getStoreHandle(handle), C.GoString(path))
   return future
 	}
 
 //export Store_Resolve_Await
 	func Store_Resolve_Await(future int64) *C.char {
+		defer recoverExport("Store_Resolve_Await")
 		fut := takeFuture(future)
   result, _ := fut.result.(string)
   return C.CString(result)
@@ -309,32 +321,38 @@ func Future_Count() int64 {
 
 //export Store_Flush_Start
 	func Store_Flush_Start(handle int64) int64 {
+		defer recoverExport("Store_Flush_Start")
 		fut, future := newFuture()
   go func(recv api.Store) {
+    defer readyFuture(fut)
+    defer func() { recover() }()
     recv.Flush()
-    readyFuture(fut)
   }(getStoreHandle(handle))
   return future
 	}
 
 //export Store_Flush_Await
 	func Store_Flush_Await(future int64)  {
+		defer recoverExport("Store_Flush_Await")
 		takeFuture(future)
 	}
 
 //export Store_Count_Start
 	func Store_Count_Start(handle int64) int64 {
+		defer recoverExport("Store_Count_Start")
 		fut, future := newFuture()
   go func(recv api.Store) {
+    defer readyFuture(fut)
+    defer func() { recover() }()
     result := recv.Count()
     fut.result = result
-    readyFuture(fut)
   }(getStoreHandle(handle))
   return future
 	}
 
 //export Store_Count_Await
 	func Store_Count_Await(future int64) C.int {
+		defer recoverExport("Store_Count_Await")
 		fut := takeFuture(future)
   result, _ := fut.result.(int32)
   return C.int(result)
@@ -342,17 +360,20 @@ func Future_Count() int64 {
 
 //export Store_Config_Start
 	func Store_Config_Start(handle int64) int64 {
+		defer recoverExport("Store_Config_Start")
 		fut, future := newFuture()
   go func(recv api.Store) {
+    defer readyFuture(fut)
+    defer func() { recover() }()
     result := recv.Config()
     fut.result = result
-    readyFuture(fut)
   }(getStoreHandle(handle))
   return future
 	}
 
 //export Store_Config_Await
 	func Store_Config_Await(future int64) C.StoreCfg {
+		defer recoverExport("Store_Config_Await")
 		fut := takeFuture(future)
   result, _ := fut.result.(api.StoreCfg)
   return CStoreCfg(result)
@@ -365,24 +386,28 @@ func Future_Count() int64 {
 
 //export BlobReader_Path
 	func BlobReader_Path(handle int64, basePath *C.char) *C.char {
+		defer recoverExport("BlobReader_Path")
 		folded := getStoreHandle(handle).BlobReader(C.GoString(basePath))
 return C.CString(folded.Path())
 	}
 
 //export BlobReader_List_Start
 	func BlobReader_List_Start(handle int64, basePath *C.char) int64 {
+		defer recoverExport("BlobReader_List_Start")
 		folded := getStoreHandle(handle).BlobReader(C.GoString(basePath))
 fut, future := newFuture()
   go func(recv api.BlobReader) {
+    defer readyFuture(fut)
+    defer func() { recover() }()
     result := recv.List()
     fut.result = result
-    readyFuture(fut)
   }(folded)
   return future
 	}
 
 //export BlobReader_List_Await
 	func BlobReader_List_Await(future int64, clen *C.size_t) **C.char {
+		defer recoverExport("BlobReader_List_Await")
 		fut := takeFuture(future)
   result, _ := fut.result.([]string)
   *clen = C.size_t(len(result))
@@ -391,19 +416,22 @@ fut, future := newFuture()
 
 //export BlobReader_Get_Start
 	func BlobReader_Get_Start(handle int64, basePath *C.char, name *C.char) int64 {
+		defer recoverExport("BlobReader_Get_Start")
 		folded := getStoreHandle(handle).BlobReader(C.GoString(basePath))
 fut, future := newFuture()
   go func(recv api.BlobReader, name string) {
+    defer readyFuture(fut)
+    defer func() { if rec := recover(); rec != nil { fut.err = fmt.Errorf("panic: %v", rec) } }()
     result, err := recv.Get(name)
     fut.result = result
     fut.err = err
-    readyFuture(fut)
   }(folded, C.GoString(name))
   return future
 	}
 
 //export BlobReader_Get_Await
 	func BlobReader_Get_Await(future int64, clen *C.size_t, cerr **C.char) *C.char {
+		defer recoverExportErr("BlobReader_Get_Await", cerr)
 		fut := takeFuture(future)
   result, _ := fut.result.([]byte)
   if fut.err != nil { *cerr = C.CString(fut.err.Error()) }
@@ -413,19 +441,22 @@ fut, future := newFuture()
 
 //export BlobReader_Etag_Start
 	func BlobReader_Etag_Start(handle int64, basePath *C.char, name *C.char) int64 {
+		defer recoverExport("BlobReader_Etag_Start")
 		folded := getStoreHandle(handle).BlobReader(C.GoString(basePath))
 fut, future := newFuture()
   go func(recv api.BlobReader, name string) {
+    defer readyFuture(fut)
+    defer func() { recover() }()
     result, ok := recv.Etag(name)
     fut.result = result
     fut.ok = ok
-    readyFuture(fut)
   }(folded, C.GoString(name))
   return future
 	}
 
 //export BlobReader_Etag_Await
 	func BlobReader_Etag_Await(future int64, cok *C.short) *C.char {
+		defer recoverExport("BlobReader_Etag_Await")
 		fut := takeFuture(future)
   result, _ := fut.result.(string)
   if fut.ok { *cok = 1 } else { *cok = 0 }
@@ -439,18 +470,21 @@ fut, future := newFuture()
 
 //export ReadOnlyBlob_Size_Start
 	func ReadOnlyBlob_Size_Start(handle int64, basePath *C.char, name *C.char) int64 {
+		defer recoverExport("ReadOnlyBlob_Size_Start")
 		folded := getStoreHandle(handle).BlobReader(C.GoString(basePath)).Blob(C.GoString(name))
 fut, future := newFuture()
   go func(recv api.ReadOnlyBlob) {
+    defer readyFuture(fut)
+    defer func() { recover() }()
     result := recv.Size()
     fut.result = result
-    readyFuture(fut)
   }(folded)
   return future
 	}
 
 //export ReadOnlyBlob_Size_Await
 	func ReadOnlyBlob_Size_Await(future int64) C.longlong {
+		defer recoverExport("ReadOnlyBlob_Size_Await")
 		fut := takeFuture(future)
   result, _ := fut.result.(int64)
   return C.longlong(result)
@@ -458,20 +492,23 @@ fut, future := newFuture()
 
 //export ReadOnlyBlob_Checksum_Start
 	func ReadOnlyBlob_Checksum_Start(handle int64, basePath *C.char, name *C.char) int64 {
+		defer recoverExport("ReadOnlyBlob_Checksum_Start")
 		folded := getStoreHandle(handle).BlobReader(C.GoString(basePath)).Blob(C.GoString(name))
 fut, future := newFuture()
   go func(recv api.ReadOnlyBlob) {
+    defer readyFuture(fut)
+    defer func() { if rec := recover(); rec != nil { fut.err = fmt.Errorf("panic: %v", rec) } }()
     result, ok, err := recv.Checksum()
     fut.result = result
     fut.ok = ok
     fut.err = err
-    readyFuture(fut)
   }(folded)
   return future
 	}
 
 //export ReadOnlyBlob_Checksum_Await
 	func ReadOnlyBlob_Checksum_Await(future int64, cok *C.short, cerr **C.char) *C.char {
+		defer recoverExportErr("ReadOnlyBlob_Checksum_Await", cerr)
 		fut := takeFuture(future)
   result, _ := fut.result.(string)
   if fut.ok { *cok = 1 } else { *cok = 0 }
@@ -537,6 +574,20 @@ func FreeStoreCfg(fromC *C.StoreCfg) {
 
 //=== UTIL ===
 
+
+// recoverExport and recoverExportErr are deferred by every export, and have to be the
+// deferred function itself: recover only stops a panic when called from that directly.
+func recoverExport(export string) {
+	if rec := recover(); rec != nil {
+		fmt.Fprintf(os.Stderr, "%s: recovered panic: %v\\n%s", export, rec, debug.Stack())
+	}
+}
+
+func recoverExportErr(export string, cerr **C.char) {
+	if rec := recover(); rec != nil {
+		*cerr = C.CString(fmt.Sprintf("%s: recovered panic: %v", export, rec))
+	}
+}
 
 func CBool(flag bool) C.short {
 	if flag {
@@ -611,6 +662,9 @@ typedef struct StoreCfg {
 	
 */
 import "C"
+import "fmt"
+import "os"
+import "runtime/debug"
 import "unsafe"
 import "sync"
 import api "example.com/mod/api"
@@ -652,6 +706,7 @@ type cInit interface {
 
 //export InitLibrary
 func InitLibrary() {
+	defer recoverExport("InitLibrary")
 	var init cInit = clib.NewInit()
 
 	stores = init.Stores()
@@ -664,11 +719,13 @@ func InitLibrary() {
 
 //export Stores_Open
 	func Stores_Open(cfg C.StoreCfg) int64 {
+		defer recoverExport("Stores_Open")
 		return addStoreHandle(stores.Open(GoStoreCfg(&cfg)))
 	}
 
 //export Stores_Close
 	func Stores_Close(handle int64)  {
+		defer recoverExport("Stores_Close")
 		stores.Close(getStoreHandle(handle))
   clearStoreHandle(handle)
 	}
@@ -685,6 +742,7 @@ func InitLibrary() {
 
 //export BlobReader_Path
 	func BlobReader_Path(handle int64, basePath *C.char) *C.char {
+		defer recoverExport("BlobReader_Path")
 		folded := getStoreHandle(handle).BlobReader(C.GoString(basePath))
 return C.CString(folded.Path())
 	}
@@ -693,6 +751,7 @@ return C.CString(folded.Path())
 
 //export BlobReader_SyncBlobsToFs
 	func BlobReader_SyncBlobsToFs(handle int64, basePath *C.char, path *C.char, cerr **C.char) *C.char {
+		defer recoverExportErr("BlobReader_SyncBlobsToFs", cerr)
 		folded := getStoreHandle(handle).BlobReader(C.GoString(basePath))
 result, err := folded.SyncBlobsToFs(C.GoString(path))
   if err != nil { *cerr = C.CString(err.Error()) }
@@ -706,6 +765,7 @@ result, err := folded.SyncBlobsToFs(C.GoString(path))
 
 //export BlobWriter_Path
 	func BlobWriter_Path(handle int64, basePath *C.char) *C.char {
+		defer recoverExport("BlobWriter_Path")
 		folded := getStoreHandle(handle).BlobWriter(C.GoString(basePath))
 return C.CString(folded.Path())
 	}
@@ -714,6 +774,7 @@ return C.CString(folded.Path())
 
 //export BlobWriter_SyncBlobsToFs
 	func BlobWriter_SyncBlobsToFs(handle int64, basePath *C.char, path *C.char, cerr **C.char) *C.char {
+		defer recoverExportErr("BlobWriter_SyncBlobsToFs", cerr)
 		folded := getStoreHandle(handle).BlobWriter(C.GoString(basePath))
 result, err := folded.SyncBlobsToFs(C.GoString(path))
   if err != nil { *cerr = C.CString(err.Error()) }
@@ -725,12 +786,14 @@ result, err := folded.SyncBlobsToFs(C.GoString(path))
 
 //export ReadOnlyBlob_Exists
 	func ReadOnlyBlob_Exists(handle int64, basePath *C.char, path *C.char) C.short {
+		defer recoverExport("ReadOnlyBlob_Exists")
 		folded := getStoreHandle(handle).BlobReader(C.GoString(basePath)).ReadOnlyBlob(C.GoString(path))
 return CBool(folded.Exists())
 	}
 
 //export ReadOnlyBlob_Size
 	func ReadOnlyBlob_Size(handle int64, basePath *C.char, path *C.char, cok *C.short) C.longlong {
+		defer recoverExport("ReadOnlyBlob_Size")
 		folded := getStoreHandle(handle).BlobReader(C.GoString(basePath)).ReadOnlyBlob(C.GoString(path))
 result, ok := folded.Size()
   if ok { *cok = 1 } else { *cok = 0 }
@@ -739,6 +802,7 @@ result, ok := folded.Size()
 
 //export ReadOnlyBlob_Get
 	func ReadOnlyBlob_Get(handle int64, basePath *C.char, path *C.char, clen *C.size_t, cok *C.short) *C.char {
+		defer recoverExport("ReadOnlyBlob_Get")
 		folded := getStoreHandle(handle).BlobReader(C.GoString(basePath)).ReadOnlyBlob(C.GoString(path))
 result, ok := folded.Get()
   if ok { *cok = 1 } else { *cok = 0 }
@@ -751,6 +815,7 @@ result, ok := folded.Get()
 
 //export WritableBlob_Put
 	func WritableBlob_Put(handle int64, basePath *C.char, path *C.char, content *C.char, content_length C.size_t, cerr **C.char)  {
+		defer recoverExportErr("WritableBlob_Put", cerr)
 		folded := getStoreHandle(handle).BlobWriter(C.GoString(basePath)).WritableBlob(C.GoString(path))
 err := folded.Put(C.GoBytes(unsafe.Pointer(content), C.int(content_length)))
   if err != nil { *cerr = C.CString(err.Error()) }
@@ -758,12 +823,14 @@ err := folded.Put(C.GoBytes(unsafe.Pointer(content), C.int(content_length)))
 
 //export WritableBlob_Exists
 	func WritableBlob_Exists(handle int64, basePath *C.char, path *C.char) C.short {
+		defer recoverExport("WritableBlob_Exists")
 		folded := getStoreHandle(handle).BlobWriter(C.GoString(basePath)).WritableBlob(C.GoString(path))
 return CBool(folded.Exists())
 	}
 
 //export WritableBlob_Size
 	func WritableBlob_Size(handle int64, basePath *C.char, path *C.char, cok *C.short) C.longlong {
+		defer recoverExport("WritableBlob_Size")
 		folded := getStoreHandle(handle).BlobWriter(C.GoString(basePath)).WritableBlob(C.GoString(path))
 result, ok := folded.Size()
   if ok { *cok = 1 } else { *cok = 0 }
@@ -772,6 +839,7 @@ result, ok := folded.Size()
 
 //export WritableBlob_Get
 	func WritableBlob_Get(handle int64, basePath *C.char, path *C.char, clen *C.size_t, cok *C.short) *C.char {
+		defer recoverExport("WritableBlob_Get")
 		folded := getStoreHandle(handle).BlobWriter(C.GoString(basePath)).WritableBlob(C.GoString(path))
 result, ok := folded.Get()
   if ok { *cok = 1 } else { *cok = 0 }
@@ -837,6 +905,20 @@ func FreeStoreCfg(fromC *C.StoreCfg) {
 
 //=== UTIL ===
 
+
+// recoverExport and recoverExportErr are deferred by every export, and have to be the
+// deferred function itself: recover only stops a panic when called from that directly.
+func recoverExport(export string) {
+	if rec := recover(); rec != nil {
+		fmt.Fprintf(os.Stderr, "%s: recovered panic: %v\\n%s", export, rec, debug.Stack())
+	}
+}
+
+func recoverExportErr(export string, cerr **C.char) {
+	if rec := recover(); rec != nil {
+		*cerr = C.CString(fmt.Sprintf("%s: recovered panic: %v", export, rec))
+	}
+}
 
 func CBool(flag bool) C.short {
 	if flag {

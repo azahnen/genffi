@@ -22,6 +22,9 @@ typedef struct Catalog {
 	
 */
 import "C"
+import "fmt"
+import "os"
+import "runtime/debug"
 import "unsafe"
 import api "example.com/mod/api"
 import clib "example.com/mod/clib"
@@ -41,6 +44,7 @@ type cInit interface {
 
 //export InitLibrary
 func InitLibrary() {
+	defer recoverExport("InitLibrary")
 	var init cInit = clib.NewInit()
 
 	registry = init.Registry()
@@ -53,6 +57,7 @@ func InitLibrary() {
 
 //export Registry_Names
 	func Registry_Names(clen *C.size_t) **C.char {
+		defer recoverExport("Registry_Names")
 		result := registry.Names()
   *clen = C.size_t(len(result))
   return CMapSlice(result, CElemString)
@@ -60,6 +65,7 @@ func InitLibrary() {
 
 //export Registry_Scores
 	func Registry_Scores(clen *C.size_t) *C.double {
+		defer recoverExport("Registry_Scores")
 		result := registry.Scores()
   *clen = C.size_t(len(result))
   return CMapSlice(result, CElemFloat64)
@@ -67,6 +73,7 @@ func InitLibrary() {
 
 //export Registry_Sources
 	func Registry_Sources(clen *C.size_t) *C.Source {
+		defer recoverExport("Registry_Sources")
 		result := registry.Sources()
   *clen = C.size_t(len(result))
   return CMapSlice(result, CSource)
@@ -74,11 +81,13 @@ func InitLibrary() {
 
 //export Registry_Select
 	func Registry_Select(names **C.char, names_length C.size_t)  {
+		defer recoverExport("Registry_Select")
 		registry.Select(GoMapSlice(names, int(names_length), GoElemString))
 	}
 
 //export Registry_Catalog
 	func Registry_Catalog() C.Catalog {
+		defer recoverExport("Registry_Catalog")
 		return CCatalog(registry.Catalog())
 	}
 
@@ -170,6 +179,20 @@ func FreeCatalog(fromC *C.Catalog) {
 
 //=== UTIL ===
 
+
+// recoverExport and recoverExportErr are deferred by every export, and have to be the
+// deferred function itself: recover only stops a panic when called from that directly.
+func recoverExport(export string) {
+	if rec := recover(); rec != nil {
+		fmt.Fprintf(os.Stderr, "%s: recovered panic: %v\\n%s", export, rec, debug.Stack())
+	}
+}
+
+func recoverExportErr(export string, cerr **C.char) {
+	if rec := recover(); rec != nil {
+		*cerr = C.CString(fmt.Sprintf("%s: recovered panic: %v", export, rec))
+	}
+}
 
 func CBool(flag bool) C.short {
 	if flag {

@@ -46,6 +46,8 @@ typedef struct StoreStatus {
 */
 import "C"
 import "fmt"
+import "os"
+import "runtime/debug"
 import "unsafe"
 import "sync"
 import api "foo/api"
@@ -87,6 +89,7 @@ type cInit interface {
 
 //export InitLibrary
 func InitLibrary() {
+	defer recoverExport("InitLibrary")
 	var init cInit = clib.NewInit()
 
 	stores = init.Stores()
@@ -99,11 +102,13 @@ func InitLibrary() {
 
 //export Stores_Open
 	func Stores_Open(cfg C.StoreCfg) int64 {
+		defer recoverExport("Stores_Open")
 		return addStoreHandle(stores.Open(GoStoreCfg(&cfg)))
 	}
 
 //export Stores_Close
 	func Stores_Close(handle int64)  {
+		defer recoverExport("Stores_Close")
 		stores.Close(getStoreHandle(handle))
   clearStoreHandle(handle)
 	}
@@ -113,11 +118,13 @@ func InitLibrary() {
 
 //export Store_Config
 	func Store_Config(handle int64) C.StoreCfg {
+		defer recoverExport("Store_Config")
 		return CStoreCfg(getStoreHandle(handle).Config())
 	}
 
 //export Store_Status
 	func Store_Status(handle int64) C.StoreStatus {
+		defer recoverExport("Store_Status")
 		return CStoreStatus(getStoreHandle(handle).Status())
 	}
 
@@ -128,6 +135,7 @@ func InitLibrary() {
 
 //export BlobReader_Path
 	func BlobReader_Path(handle int64, basePath *C.char) *C.char {
+		defer recoverExport("BlobReader_Path")
 		folded := getStoreHandle(handle).BlobReader(C.GoString(basePath))
 return C.CString(folded.Path())
 	}
@@ -136,6 +144,7 @@ return C.CString(folded.Path())
 
 //export BlobReader_SyncBlobsToFs
 	func BlobReader_SyncBlobsToFs(handle int64, basePath *C.char, path *C.char, cerr **C.char) *C.char {
+		defer recoverExportErr("BlobReader_SyncBlobsToFs", cerr)
 		folded := getStoreHandle(handle).BlobReader(C.GoString(basePath))
 result, err := folded.SyncBlobsToFs(C.GoString(path))
   if err != nil { *cerr = C.CString(err.Error()) }
@@ -147,18 +156,21 @@ result, err := folded.SyncBlobsToFs(C.GoString(path))
 
 //export ReadOnlyBlob_Path
 	func ReadOnlyBlob_Path(handle int64, basePath *C.char, path *C.char) *C.char {
+		defer recoverExport("ReadOnlyBlob_Path")
 		folded := getStoreHandle(handle).BlobReader(C.GoString(basePath)).ReadOnlyBlob(C.GoString(path))
 return C.CString(folded.Path())
 	}
 
 //export ReadOnlyBlob_Exists
 	func ReadOnlyBlob_Exists(handle int64, basePath *C.char, path *C.char) C.short {
+		defer recoverExport("ReadOnlyBlob_Exists")
 		folded := getStoreHandle(handle).BlobReader(C.GoString(basePath)).ReadOnlyBlob(C.GoString(path))
 return CBool(folded.Exists())
 	}
 
 //export ReadOnlyBlob_Size
 	func ReadOnlyBlob_Size(handle int64, basePath *C.char, path *C.char, cok *C.short) C.longlong {
+		defer recoverExport("ReadOnlyBlob_Size")
 		folded := getStoreHandle(handle).BlobReader(C.GoString(basePath)).ReadOnlyBlob(C.GoString(path))
 result, ok := folded.Size()
   if ok { *cok = 1 } else { *cok = 0 }
@@ -305,6 +317,20 @@ func FreeStoreStatus(fromC *C.StoreStatus) {
 //=== UTIL ===
 
 
+// recoverExport and recoverExportErr are deferred by every export, and have to be the
+// deferred function itself: recover only stops a panic when called from that directly.
+func recoverExport(export string) {
+	if rec := recover(); rec != nil {
+		fmt.Fprintf(os.Stderr, "%s: recovered panic: %v\\n%s", export, rec, debug.Stack())
+	}
+}
+
+func recoverExportErr(export string, cerr **C.char) {
+	if rec := recover(); rec != nil {
+		*cerr = C.CString(fmt.Sprintf("%s: recovered panic: %v", export, rec))
+	}
+}
+
 func CBool(flag bool) C.short {
 	if flag {
 		return C.short(1)
@@ -430,6 +456,9 @@ package main
 
 */
 import "C"
+import "fmt"
+import "os"
+import "runtime/debug"
 import "unsafe"
 import api "foo/api"
 import clib "foo/test"
@@ -449,6 +478,7 @@ type cInit interface {
 
 //export InitLibrary
 func InitLibrary() {
+	defer recoverExport("InitLibrary")
 	var init cInit = clib.NewInit()
 
 	commandHandler = init.CommandHandler()
@@ -461,6 +491,7 @@ func InitLibrary() {
 
 //export CommandHandler_Execute
 	func CommandHandler_Execute(command *C.char, command_length C.size_t, clen *C.size_t) *C.char {
+		defer recoverExport("CommandHandler_Execute")
 		result := commandHandler.Execute(C.GoBytes(unsafe.Pointer(command), C.int(command_length)))
   *clen = C.size_t(len(result))
   return (*C.char)(C.CBytes(result))
@@ -507,6 +538,20 @@ func FreeArray(array *C.char) {
 
 //=== UTIL ===
 
+
+// recoverExport and recoverExportErr are deferred by every export, and have to be the
+// deferred function itself: recover only stops a panic when called from that directly.
+func recoverExport(export string) {
+	if rec := recover(); rec != nil {
+		fmt.Fprintf(os.Stderr, "%s: recovered panic: %v\\n%s", export, rec, debug.Stack())
+	}
+}
+
+func recoverExportErr(export string, cerr **C.char) {
+	if rec := recover(); rec != nil {
+		*cerr = C.CString(fmt.Sprintf("%s: recovered panic: %v", export, rec))
+	}
+}
 
 func CBool(flag bool) C.short {
 	if flag {

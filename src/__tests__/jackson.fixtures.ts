@@ -16,6 +16,7 @@ import type { File } from "../common/io.ts";
 export const jacksonStubs = (jacksonPkg: string): File[] => {
   const annotations = `${jacksonPkg.replaceAll(".", "/")}/annotation`;
   const databind = `${jacksonPkg.replaceAll(".", "/")}/databind`;
+  const jdk8 = `${jacksonPkg.replaceAll(".", "/")}/datatype/jdk8`;
 
   return [
     {
@@ -46,8 +47,32 @@ public @interface JsonSubTypes {
 `,
     },
     {
-      // Only the two methods `Ffi.json$write` / `json$read` call, and both declared to
-      // throw — the generated code catches `Exception`, and a stub that threw nothing
+      path: `${annotations}/JsonInclude.java`,
+      content: `package ${jacksonPkg}.annotation;
+
+public @interface JsonInclude {
+  enum Include { NON_ABSENT }
+}
+`,
+    },
+    {
+      path: `${databind}/Module.java`,
+      content: `package ${jacksonPkg}.databind;
+
+public abstract class Module {}
+`,
+    },
+    {
+      path: `${jdk8}/Jdk8Module.java`,
+      content: `package ${jacksonPkg}.datatype.jdk8;
+
+public class Jdk8Module extends ${jacksonPkg}.databind.Module {}
+`,
+    },
+    {
+      // The three setters `Ffi.JSON` chains at construction, returning the mapper as the
+      // real ones do. Then only the two methods `Ffi.json$write` / `json$read` call, both
+      // declared to throw — the generated code catches `Exception`, and a stub that threw nothing
       // would make `catch (Exception e)` unreachable and the binding fail to compile
       // under `-Xlint:all -Werror`. The real `writeValueAsBytes` throws
       // `JsonProcessingException` and `readValue` adds `IOException`; `Exception` covers
@@ -56,6 +81,19 @@ public @interface JsonSubTypes {
       content: `package ${jacksonPkg}.databind;
 
 public class ObjectMapper {
+  public ObjectMapper setSerializationInclusion(
+      ${jacksonPkg}.annotation.JsonInclude.Include include) {
+    return this;
+  }
+
+  public ObjectMapper registerModule(Module module) {
+    return this;
+  }
+
+  public ObjectMapper setDefaultMergeable(Boolean mergeable) {
+    return this;
+  }
+
   public byte[] writeValueAsBytes(Object value) throws Exception {
     throw new UnsupportedOperationException("stub");
   }

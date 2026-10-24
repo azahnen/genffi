@@ -482,6 +482,8 @@ func (echoHandler) Open(settings model.Settings) api.Session { return nil }
 
 func (echoHandler) Close(session api.Session) {}
 
+func (echoHandler) Observe(observer api.Observer) {}
+
 // callExecute drives Handler_Execute exactly as a foreign caller would: C-allocated
 // argument, a clen cell to read the extent out of, and the result released afterwards.
 func callExecute(payload []byte) []byte {
@@ -502,6 +504,9 @@ const jsonRoundTrip = `package main
 
 import (
 	"encoding/json"
+	"io"
+	"os"
+	"strings"
 	"testing"
 
 	model "github.com/example/blobstore/example/model"
@@ -531,15 +536,29 @@ func TestExecuteRoundTripsJSON(t *testing.T) {
 }
 
 // A payload whose bytes are not the declared type is a boundary violation, and Execute is
-// not @throws — so the wrapper panics rather than calling the method with a zero value.
-func TestExecutePanicsOnUndecodableBytes(t *testing.T) {
-	defer func() {
-		if recover() == nil {
-			t.Fatal("no panic for a payload that is not a Command")
-		}
-	}()
+// not @throws — so the wrapper panics rather than calling the method with a zero value. The
+// export's guard recovers it, since a panic reaching the caller would end the host process:
+// the result is the zero value, and the panic goes to stderr, the one place left for it.
+func TestExecuteRecoversOnUndecodableBytes(t *testing.T) {
+	read, write, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stderr := os.Stderr
+	os.Stderr = write
 
-	callExecute([]byte(\`{"kind":"NoSuchCommand"}\`))
+	out := callExecute([]byte(\`{"kind":"NoSuchCommand"}\`))
+
+	os.Stderr = stderr
+	write.Close()
+	logged, _ := io.ReadAll(read)
+
+	if len(out) != 0 {
+		t.Errorf("result = %q, want the zero value", out)
+	}
+	if !strings.Contains(string(logged), "Handler_Execute: recovered panic") {
+		t.Errorf("stderr = %q, want the recovered panic", logged)
+	}
 }
 `;
 

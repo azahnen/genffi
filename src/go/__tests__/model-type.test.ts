@@ -69,6 +69,7 @@ describe("GenModel types in the extracted api", () => {
       ["weigh", "bigint"],
       ["open", "Session"],
       ["close", "void"],
+      ["observe", "void"],
     ]);
     expect(handler.functions[0].params).toEqual([
       { name: "command", type: "GenModel.Command.Base", enum: false },
@@ -250,5 +251,20 @@ describe("the encode on the way out", () => {
     expect(bodyOf("Session_Submit_Await")).toContain(
       "result, _ := fut.result.(model.Base)",
     );
+  });
+});
+
+describe("a model type as a callback argument", () => {
+  // The caller collects a posted invocation later, from another thread, while the
+  // implementation may still be writing to the record's maps — encoding then would race it.
+  it("should be encoded when posted, on the emitting goroutine", () => {
+    expect(clib).toContain(
+      "postCallback(recv.id, 0, []any{model.MarshalSettings(settings)})",
+    );
+  });
+
+  it("should be handed to the caller as the bytes already encoded", () => {
+    expect(clib).toContain("settings_arg := args[0].([]byte)");
+    expect(clib).not.toContain("args[0].(model.Settings)");
   });
 });

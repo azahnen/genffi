@@ -28,10 +28,13 @@ const stubs = generateGoStubs(
   {},
 ).files[0].content;
 
+// Without the recover guard every export opens with, which has its own test.
 const bodyOf = (fn: string) =>
-  clib.match(
-    new RegExp(`func ${fn}\\([^)]*\\)[^{]*\\{([\\s\\S]*?)\\n\\t\\}`),
-  )?.[1];
+  clib
+    .match(
+      new RegExp(`func ${fn}\\([^)]*\\)[^{]*\\{([\\s\\S]*?)\\n\\t\\}`),
+    )?.[1]
+    .replace(/^\s*defer recoverExport[^\n]*/, "");
 
 describe("the @listener tag", () => {
   it("should be read off the interface", () => {

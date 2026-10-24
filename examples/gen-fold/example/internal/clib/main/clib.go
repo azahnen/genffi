@@ -20,6 +20,8 @@ typedef struct StoreCfg {
 */
 import "C"
 import "fmt"
+import "os"
+import "runtime/debug"
 import "unsafe"
 import "sync"
 import api "github.com/example/blobstore/example/api"
@@ -61,6 +63,7 @@ type cInit interface {
 
 //export InitLibrary
 func InitLibrary() {
+	defer recoverExport("InitLibrary")
 	var init cInit = clib.NewInit()
 
 	stores = init.Stores()
@@ -73,11 +76,13 @@ func InitLibrary() {
 
 //export Stores_Open
 	func Stores_Open(cfg C.StoreCfg) int64 {
+		defer recoverExport("Stores_Open")
 		return addStoreHandle(stores.Open(GoStoreCfg(&cfg)))
 	}
 
 //export Stores_Close
 	func Stores_Close(handle int64)  {
+		defer recoverExport("Stores_Close")
 		stores.Close(getStoreHandle(handle))
   clearStoreHandle(handle)
 	}
@@ -94,6 +99,7 @@ func InitLibrary() {
 
 //export BlobReader_Path
 	func BlobReader_Path(handle int64, basePath *C.char) *C.char {
+		defer recoverExport("BlobReader_Path")
 		folded := getStoreHandle(handle).BlobReader(C.GoString(basePath))
 return C.CString(folded.Path())
 	}
@@ -102,6 +108,7 @@ return C.CString(folded.Path())
 
 //export BlobReader_SyncBlobsToFs
 	func BlobReader_SyncBlobsToFs(handle int64, basePath *C.char, target *C.char, cerr **C.char) *C.char {
+		defer recoverExportErr("BlobReader_SyncBlobsToFs", cerr)
 		folded := getStoreHandle(handle).BlobReader(C.GoString(basePath))
 result, err := folded.SyncBlobsToFs(C.GoString(target))
   if err != nil { *cerr = C.CString(err.Error()) }
@@ -113,6 +120,7 @@ result, err := folded.SyncBlobsToFs(C.GoString(target))
 
 //export BlobWriter_Path
 	func BlobWriter_Path(handle int64, basePath *C.char) *C.char {
+		defer recoverExport("BlobWriter_Path")
 		folded := getStoreHandle(handle).BlobWriter(C.GoString(basePath))
 return C.CString(folded.Path())
 	}
@@ -124,12 +132,14 @@ return C.CString(folded.Path())
 
 //export ReadOnlyBlob_Exists
 	func ReadOnlyBlob_Exists(handle int64, basePath *C.char, path *C.char) C.short {
+		defer recoverExport("ReadOnlyBlob_Exists")
 		folded := getStoreHandle(handle).BlobReader(C.GoString(basePath)).ReadOnlyBlob(C.GoString(path))
 return CBool(folded.Exists())
 	}
 
 //export ReadOnlyBlob_Size
 	func ReadOnlyBlob_Size(handle int64, basePath *C.char, path *C.char, cok *C.short) C.longlong {
+		defer recoverExport("ReadOnlyBlob_Size")
 		folded := getStoreHandle(handle).BlobReader(C.GoString(basePath)).ReadOnlyBlob(C.GoString(path))
 result, ok := folded.Size()
   if ok { *cok = 1 } else { *cok = 0 }
@@ -138,6 +148,7 @@ result, ok := folded.Size()
 
 //export ReadOnlyBlob_ETag
 	func ReadOnlyBlob_ETag(handle int64, basePath *C.char, path *C.char, cok *C.short) *C.char {
+		defer recoverExport("ReadOnlyBlob_ETag")
 		folded := getStoreHandle(handle).BlobReader(C.GoString(basePath)).ReadOnlyBlob(C.GoString(path))
 result, ok := folded.ETag()
   if ok { *cok = 1 } else { *cok = 0 }
@@ -146,6 +157,7 @@ result, ok := folded.ETag()
 
 //export ReadOnlyBlob_Get
 	func ReadOnlyBlob_Get(handle int64, basePath *C.char, path *C.char, clen *C.size_t, cok *C.short) *C.char {
+		defer recoverExport("ReadOnlyBlob_Get")
 		folded := getStoreHandle(handle).BlobReader(C.GoString(basePath)).ReadOnlyBlob(C.GoString(path))
 result, ok := folded.Get()
   if ok { *cok = 1 } else { *cok = 0 }
@@ -158,6 +170,7 @@ result, ok := folded.Get()
 
 //export WritableBlob_Put
 	func WritableBlob_Put(handle int64, basePath *C.char, path *C.char, content *C.char, content_length C.size_t, cerr **C.char)  {
+		defer recoverExportErr("WritableBlob_Put", cerr)
 		folded := getStoreHandle(handle).BlobWriter(C.GoString(basePath)).WritableBlob(C.GoString(path))
 err := folded.Put(C.GoBytes(unsafe.Pointer(content), C.int(content_length)))
   if err != nil { *cerr = C.CString(err.Error()) }
@@ -165,12 +178,14 @@ err := folded.Put(C.GoBytes(unsafe.Pointer(content), C.int(content_length)))
 
 //export WritableBlob_Exists
 	func WritableBlob_Exists(handle int64, basePath *C.char, path *C.char) C.short {
+		defer recoverExport("WritableBlob_Exists")
 		folded := getStoreHandle(handle).BlobWriter(C.GoString(basePath)).WritableBlob(C.GoString(path))
 return CBool(folded.Exists())
 	}
 
 //export WritableBlob_Size
 	func WritableBlob_Size(handle int64, basePath *C.char, path *C.char, cok *C.short) C.longlong {
+		defer recoverExport("WritableBlob_Size")
 		folded := getStoreHandle(handle).BlobWriter(C.GoString(basePath)).WritableBlob(C.GoString(path))
 result, ok := folded.Size()
   if ok { *cok = 1 } else { *cok = 0 }
@@ -179,6 +194,7 @@ result, ok := folded.Size()
 
 //export WritableBlob_ETag
 	func WritableBlob_ETag(handle int64, basePath *C.char, path *C.char, cok *C.short) *C.char {
+		defer recoverExport("WritableBlob_ETag")
 		folded := getStoreHandle(handle).BlobWriter(C.GoString(basePath)).WritableBlob(C.GoString(path))
 result, ok := folded.ETag()
   if ok { *cok = 1 } else { *cok = 0 }
@@ -187,6 +203,7 @@ result, ok := folded.ETag()
 
 //export WritableBlob_Get
 	func WritableBlob_Get(handle int64, basePath *C.char, path *C.char, clen *C.size_t, cok *C.short) *C.char {
+		defer recoverExport("WritableBlob_Get")
 		folded := getStoreHandle(handle).BlobWriter(C.GoString(basePath)).WritableBlob(C.GoString(path))
 result, ok := folded.Get()
   if ok { *cok = 1 } else { *cok = 0 }
@@ -268,6 +285,20 @@ func FreeStoreCfg(fromC *C.StoreCfg) {
 
 //=== UTIL ===
 
+
+// recoverExport and recoverExportErr are deferred by every export, and have to be the
+// deferred function itself: recover only stops a panic when called from that directly.
+func recoverExport(export string) {
+	if rec := recover(); rec != nil {
+		fmt.Fprintf(os.Stderr, "%s: recovered panic: %v\n%s", export, rec, debug.Stack())
+	}
+}
+
+func recoverExportErr(export string, cerr **C.char) {
+	if rec := recover(); rec != nil {
+		*cerr = C.CString(fmt.Sprintf("%s: recovered panic: %v", export, rec))
+	}
+}
 
 func CBool(flag bool) C.short {
 	if flag {

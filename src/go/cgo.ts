@@ -274,6 +274,7 @@ type cInit interface {
 
 //export InitLibrary
 func InitLibrary() {
+	defer recoverExport("InitLibrary")
 	var init cInit = clib.${factory}()
 
 	${api.interfaces
@@ -337,6 +338,8 @@ ${util}
       `import "C"`,
       ...(body.includes("errors.") ? [`import "errors"`] : []),
       ...(body.includes("fmt.") ? [`import "fmt"`] : []),
+      ...(body.includes("os.") ? [`import "os"`] : []),
+      ...(body.includes("debug.") ? [`import "runtime/debug"`] : []),
       ...(body.includes("unsafe.") ? [`import "unsafe"`] : []),
       ...(body.includes("sync.") ? [`import "sync"`] : []),
       ...(body.includes("time.") ? [`import "time"`] : []),
@@ -559,6 +562,20 @@ func Future_Count() int64 {
 `;
 
 const util = `
+// recoverExport and recoverExportErr are deferred by every export, and have to be the
+// deferred function itself: recover only stops a panic when called from that directly.
+func recoverExport(export string) {
+	if rec := recover(); rec != nil {
+		fmt.Fprintf(os.Stderr, "%s: recovered panic: %v\\n%s", export, rec, debug.Stack())
+	}
+}
+
+func recoverExportErr(export string, cerr **C.char) {
+	if rec := recover(); rec != nil {
+		*cerr = C.CString(fmt.Sprintf("%s: recovered panic: %v", export, rec))
+	}
+}
+
 func CBool(flag bool) C.short {
 	if flag {
 		return C.short(1)
@@ -1030,9 +1047,25 @@ const proxyType = (iface: string) => `cb${firstLetterUpperCase(iface)}`;
  * was put in by generated code one function away, so a failed assertion is not something a
  * caller can provoke, and the zero value is what the failing branch wants anyway.
  */
+/**
+ * The arguments a proxy posts. A model type is posted as its JSON encoding, taken right here
+ * on the emitting goroutine: the caller collects the invocation later, from another thread,
+ * and a record posted by value still shares its maps and slices with the implementation,
+ * which may well go on writing to them. Encoding later would then race those writes, and a
+ * concurrent map write is a fatal error no `recover` can catch.
+ */
+const postedArgs = (f: FunctionType): string =>
+  f.params
+    .map((p) =>
+      isModelType(p.type)
+        ? `${modelFunc("Marshal", p.type)}(${p.name})`
+        : p.name,
+    )
+    .join(", ");
+
 const answerPost = (f: FunctionType, ordinal: number): string[] => {
   const returns = f.returnType !== "void";
-  const args = f.params.map((p) => p.name).join(", ");
+  const args = postedArgs(f);
 
   const missing = [
     ...(returns ? ["zero"] : []),
@@ -1088,7 +1121,7 @@ const intfaceToProxy =
         // adds are claimed by `answerReserved`, on that shape alone.
         const body = twoWay(f)
           ? answerPost(f, ordinal).join("\n\t")
-          : `postCallback(recv.id, ${ordinal}, []any{${f.params.map((p) => p.name).join(", ")}})`;
+          : `postCallback(recv.id, ${ordinal}, []any{${postedArgs(f)}})`;
 
         return `func (recv *${proxy}) ${funcHeaderPkg(f, "api")}{
 	${body}
@@ -1144,11 +1177,10 @@ const callbackArgs =
     const body = f.params.flatMap((p, index) => {
       const local = `${p.name}_arg`;
 
-      // A model type is measured by its *encoding*, so the local holds the bytes rather
-      // than the record and `Marshal` runs before the length is taken — the same ordering
-      // `returnBytes` establishes for a model-typed return.
+      // A model type arrives already encoded (`postedArgs`), and is measured by that
+      // encoding — the same bytes a model-typed return would carry.
       const bind = isModelType(p.type)
-        ? `${local} := ${modelFunc("Marshal", p.type)}(args[${index}].(${typeToGo(p.type)}))`
+        ? `${local} := args[${index}].([]byte)`
         : `${local} := args[${index}].(${typeToGo(p.type)})`;
 
       return [
@@ -1723,16 +1755,25 @@ const cgoToGoBridge: BridgeMapping = {
       f.params.map((p) => p.name),
     );
 
+    // A panic in this goroutine would end the host process, and nothing up the stack could
+    // catch it. So it is recovered, and the future still completes: `@throws` reports the
+    // panic as the error, any other shape resolves to its zero value. `readyFuture` is
+    // deferred first so that it runs last, once the slot holds whatever the recovery left.
+    const recovered = f.throws
+      ? `  defer func() { if rec := recover(); rec != nil { fut.err = fmt.Errorf("panic: %v", rec) } }()`
+      : `  defer func() { recover() }()`;
+
     return [
       `fut, future := newFuture()`,
       `go func(${params.join(", ")}) {`,
+      `  defer readyFuture(fut)`,
+      recovered,
       ...(vars.length === 0
         ? [`  ${call}`]
         : [
             `  ${vars.join(", ")} := ${call}`,
             ...vars.map((v) => `  fut.${v} = ${v}`),
           ]),
-      `  readyFuture(fut)`,
       `}(${[recv, ...paramsIn].join(", ")})`,
       `return future`,
     ];
@@ -1798,6 +1839,10 @@ const cgoToGoBridge: BridgeMapping = {
   },
   return: (type: string, handle: boolean, fold: boolean) =>
     handle ? `int64` : fold ? `api.${type}` : typeToCgo(type),
+  // Every export is guarded, because a panic that crosses into the caller ends the host
+  // process. A recovered export returns the zero value of its result, which Go does on its
+  // own for an unnamed one. `@throws` reports the panic through `cerr`; anything else has
+  // nowhere to put it but stderr.
   funcDef: (
     name: string,
     params: string,
@@ -1805,6 +1850,7 @@ const cgoToGoBridge: BridgeMapping = {
     body: string,
   ) => `//export ${name}
 	func ${name}(${params}) ${returns} {
+		${params.includes("cerr **C.char") ? `defer recoverExportErr(${JSON.stringify(name)}, cerr)` : `defer recoverExport(${JSON.stringify(name)})`}
 		${body}
 	}`,
 };
