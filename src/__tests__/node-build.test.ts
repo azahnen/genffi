@@ -495,6 +495,51 @@ it.runIf(required)("should find go and make", () => {
   ).toBeDefined();
 });
 
+/**
+ * Compiles every TypeScript file of a run to JavaScript under \`outDir\`, the way a consumer
+ * ships the binding. ES2022, because that is what a package supporting Node 22 targets: it
+ * lowers \`using\`, which Node only runs natively from 24.
+ */
+const compileTo = (dir: string, outDir: string): void => {
+  const sources = (readdirSync(dir, { recursive: true }) as string[]).filter(
+    (f) => f.endsWith(".ts") && !/^(node_modules|dist|es2022)\//.test(f),
+  );
+
+  for (const source of sources) {
+    const { outputText } = ts.transpileModule(
+      readFileSync(join(dir, source), "utf8"),
+      {
+        compilerOptions: {
+          module: ts.ModuleKind.ESNext,
+          target: ts.ScriptTarget.ES2022,
+          rewriteRelativeImportExtensions: true,
+          verbatimModuleSyntax: true,
+        },
+      },
+    );
+    write(dir, [
+      {
+        path: join(outDir, source.replace(/\.ts$/, ".js")),
+        content: outputText,
+      },
+    ]);
+  }
+};
+
+/**
+ * The test programs use \`using\`, which is syntax Node 22 rejects even though the binding
+ * itself supports 22. There the program runs compiled instead, so every check still runs.
+ */
+const runMain = (dir: string, env: NodeJS.ProcessEnv) => {
+  if (Number(process.versions.node.split(".")[0]) >= 24) {
+    return run(process.execPath, ["main.ts"], dir, env, 60_000);
+  }
+
+  compileTo(dir, "es2022");
+
+  return run(process.execPath, ["es2022/main.js"], dir, env, 60_000);
+};
+
 it.skipIf(!go || !make)(
   "should round-trip every supported shape through the built shared library",
   () => {
@@ -504,13 +549,7 @@ it.skipIf(!go || !make)(
       impl: ffmImpl(MODULE, PKG),
       main,
     });
-    const ran = run(
-      process.execPath,
-      ["main.ts"],
-      root,
-      { GENFFI_LIBRARY_FFMTEST: library },
-      60_000,
-    );
+    const ran = runMain(root, { GENFFI_LIBRARY_FFMTEST: library });
 
     expect(ran.ok, `node:\n${ran.output}`).toBe(true);
 
@@ -532,31 +571,7 @@ it.skipIf(!go || !make)(
 it.skipIf(!go || !make)(
   "should run the same way compiled to JavaScript",
   () => {
-    const sources = [
-      "main.ts",
-      "checks.ts",
-      ...readdirSync(join(root, "ts")).map((f) => `ts/${f}`),
-    ];
-
-    for (const source of sources) {
-      const { outputText } = ts.transpileModule(
-        readFileSync(join(root, source), "utf8"),
-        {
-          compilerOptions: {
-            module: ts.ModuleKind.ESNext,
-            target: ts.ScriptTarget.ESNext,
-            rewriteRelativeImportExtensions: true,
-            verbatimModuleSyntax: true,
-          },
-        },
-      );
-      write(root, [
-        {
-          path: join("dist", source.replace(/\.ts$/, ".js")),
-          content: outputText,
-        },
-      ]);
-    }
+    compileTo(root, "dist");
 
     const ran = run(
       process.execPath,
@@ -761,13 +776,7 @@ it.skipIf(!go || !make)(
       main: modelMain,
       model: true,
     });
-    const ran = run(
-      process.execPath,
-      ["main.ts"],
-      dir,
-      { GENFFI_LIBRARY_LAB: library },
-      60_000,
-    );
+    const ran = runMain(dir, { GENFFI_LIBRARY_LAB: library });
 
     expect(ran.ok, `node:\n${ran.output}`).toBe(true);
     expect(
