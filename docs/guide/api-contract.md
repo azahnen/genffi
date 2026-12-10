@@ -305,8 +305,9 @@ close: (store: Store) => void;
 ```go
 //export Stores_Close
 func Stores_Close(handle int64) {
-    stores.Close(store_handles[handle])
-    store_handles[handle] = nil
+    defer recoverExport("Stores_Close")
+    stores.Close(getStoreHandle(handle))
+    clearStoreHandle(handle)
 }
 ```
 
@@ -321,7 +322,8 @@ directly, and each one replays the entire navigation chain from the root handle:
 ```go
 //export ReadOnlyBlob_Exists
 func ReadOnlyBlob_Exists(handle int64, basePath *C.char, path *C.char) C.short {
-    folded := store_handles[handle].BlobReader(C.GoString(basePath)).ReadOnlyBlob(C.GoString(path))
+    defer recoverExport("ReadOnlyBlob_Exists")
+    folded := getStoreHandle(handle).BlobReader(C.GoString(basePath)).ReadOnlyBlob(C.GoString(path))
     return CBool(folded.Exists())
 }
 ```
@@ -387,17 +389,18 @@ name anywhere down the chain and the generated Go declares the same parameter tw
 `fold-model.ts` uses `basePath` at level one and `path` at level two for exactly this
 reason.
 
-One name is taken without appearing in the chain: with `java.api` configured, the
-generated fold class holds the root handle in a field named after its **type**, so a
+One name is taken without appearing in the chain: with `java.api` or `ts.api` configured, the
+generated Java or Node fold class holds the root handle in a field named after its **type**, so a
 `@handle Store` reserves `store` for every chain below it. Also reported as `FOLD004`, and
-only when the Java binding is configured — the Go signature calls that parameter `handle`,
+only when a binding is configured — the Go signature calls that parameter `handle`,
 which [§8](#8-reserved-names) reserves anyway.
 
 ### R3 — a fold MUST have exactly one producer **(FOLD001)**
 
 Only one navigation chain is recorded per folded type. When two methods return the same
 fold, the **first in declaration order** wins and the other path does not exist at the C
-boundary at all — not a compile error, just a missing capability.
+boundary at all — not a compile error, just a missing capability. A fold that no method
+returns has no producer at all and is reported as `FOLD002`.
 
 ### R4 — `extends` flattens, and interacts with R3
 
@@ -606,6 +609,10 @@ locals of its generated arguments accessor and are in scope nowhere else — res
 everywhere would report a collision that cannot happen:
 
 `inv`, `args`
+
+On a **two-way** listener method (one with `@throws`), whose proxy parks for an answer and
+unpacks it, `answer`, `delivered`, `zero` and `value` are reserved too (**API009**). A
+fire-and-forget method declares none of them, so they stay free there.
 
 A callback argument also claims `<name>_arg`, the local it is bound to, the same way a
 length-carrying parameter claims `<name>_length`. The proxy's receiver is `recv`, which the

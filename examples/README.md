@@ -9,14 +9,14 @@ another already shows, so if you are looking for a construct, exactly one file h
 
 | Read this                                  | To see                                                                                          | Run                        | Output                               |
 | ------------------------------------------ | ----------------------------------------------------------------------------------------------- | -------------------------- | ------------------------------------ |
-| [`model.ts`](./model.ts)                   | the **typed service** (P2): structs, enums, `int`, arrays, byte payloads, handles, async        | `npm run example`          | `gen/` — every target                |
-| [`command-model.ts`](./command-model.ts)   | the **command bus** (P1): one function taking and returning a `GenModel` union, carried as JSON | `npm run example:command`  | `gen-command/` — every target        |
+| [`model.ts`](./model.ts)                   | the **typed service** (P2): structs, enums, `int`, arrays, byte payloads, handles, async        | `npm run example`          | `gen/` — all but the Node binding    |
+| [`command-model.ts`](./command-model.ts)   | the **command bus** (P1): one function taking and returning a `GenModel` union, carried as JSON | `npm run example:command`  | `gen-command/` — models, no bindings |
 | [`fold-model.ts`](./fold-model.ts)         | `@handle` + `@fold` navigation, two levels deep, and where `extends` is and is not safe         | `npm run example:fold`     | `gen-fold/` — Go only, **committed** |
 | [`data-model.ts`](./data-model.ts)         | a model with **no API at all** — genffi as a plain DTO generator, plus the Java naming knobs    | `npm run example:data`     | `gen-data/` — everything but the FFI |
 | [`callback-model.ts`](./callback-model.ts) | `@listener` — the boundary the **other way**, with the core calling back into the caller        | `npm run example:callback` | `gen-callback/` — Go and Java        |
 
-New to genffi? Read `model.ts` first: it is the only one that drives every target, and its
-header says what it deliberately leaves to the others.
+New to genffi? Read `model.ts` first: it is the only one that drives the Java binding and the full Go
+stack, and its header says what it deliberately leaves to the others.
 
 ## How a run is configured
 

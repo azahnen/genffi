@@ -83,9 +83,11 @@ accepting new invocations for the listener and then blocks until the ones alread
 been collected. It is normally over in microseconds; it gives up after two seconds and says
 so on `System.err`, which can only happen if the drain thread is wedged rather than busy.
 
-Closing from **inside one of your own callbacks** skips that wait, and must: the drain thread
-is the one that would have to do the draining, so waiting on it there would be waiting for
-itself. Anything queued behind the callback you are in is then dropped.
+In Java, closing from **inside one of your own fire-and-forget callbacks** skips that wait,
+and must: those run on the drain thread, which is the one that would have to do the draining,
+so waiting on it there would be waiting for itself. Anything queued behind the callback you
+are in is then dropped. A two-way callback (`@throws`) runs on its own answer thread and
+waits as usual. In Node, `close()` is asynchronous and never skips anything.
 
 ### `@scoped` — when you do not need the token
 

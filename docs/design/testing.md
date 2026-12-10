@@ -5,7 +5,8 @@ genffi's output is code in four other languages, so "the tests pass" has to mean
 and where a new shape belongs so that it is actually exercised rather than only snapshotted.
 
 Tests live beside their sources in `__tests__/`, and `vitest.config.ts` includes exactly
-`src/**/__tests__/**/*.test.ts` — 31 files at the time of writing.
+`src/**/__tests__/**/*.test.ts` — 32 files at the time of writing.
+Run `npm run build` first: the examples import from `build/`, and CI builds before it tests.
 
 ```bash
 npm test                 # everything; toolchain suites skip if their compiler is absent
@@ -70,7 +71,7 @@ Three timing rules are pinned here and nowhere else:
 - a two-way listener may call back into the library, which is the assertion that would **hang**
   rather than fail if the `genffi-answer` pool were removed.
 
-A new shape that crosses the FFI belongs in `ffm.fixtures.ts` **and in its `Main`**, not only
+A new shape that crosses the FFI belongs in `ffm.fixtures.ts` **and in the `Main` program embedded in `ffm-build.test.ts`**, not only
 in a snapshot.
 
 ### `node-build.test.ts` — the boundary from Node
@@ -78,7 +79,9 @@ in a snapshot.
 The same fixture, the same Go implementation and the same library, built through the same
 `Makefile`, with the generated Node binding loaded into a child `node` whose `main.ts` round-trips
 every shape `ffm-build` does. koffi is linked into the run directory rather than installed,
-and the binding runs by type stripping, which only works outside `node_modules`.
+and the binding runs by type stripping, which only works outside `node_modules`. `main.ts` itself
+runs by type stripping on Node 24 and later; on Node 22 it is compiled to ES2022 first
+(`compileTo`, `runMain`).
 
 What only it can catch is what only a running event loop shows:
 
@@ -102,7 +105,7 @@ Two more runs share the setup:
   which echoes it as text, and on the way back, where it has to arrive as the exact `bigint`. It is also the only run of the Go side's model
   `_Return` with an error or an absent answer, which used to decode the empty payload and
   replace the listener's error with "unexpected end of JSON input";
-- the first run **compiled to JavaScript** with `rewriteRelativeImportExtensions`. The runtime
+- a run **compiled to JavaScript** (`dist/main.js`, via `compileTo`) with `rewriteRelativeImportExtensions`. The runtime
   names its worker file by its own extension, inside a string no compiler rewrites, so only
   this run reaches `worker.js`.
 
@@ -182,13 +185,14 @@ fails the build when it stops matching what `fold-model.ts` produces. Run
 ## Type-aware lint
 
 `npm run lint:check` runs oxlint's type-aware rules via `oxlint-tsgolint`, which need real type
-information and so catch things a syntax-only linter cannot — currently a dozen warnings about
+information and so catch things a syntax-only linter cannot — it can surface warnings about
 values that may stringify to `[object Object]` in generated output. Type-aware findings are
 **warnings** and do not fail the build.
 
 `npm run build` additionally flags dependencies that are declared and never imported. In CI it
-packs the tarball and validates it with [publint](https://publint.dev) and
-[attw](https://arethetypeswrong.github.io), then installs that tarball into an empty directory
+also validates the packed tarball with [publint](https://publint.dev) and
+[attw](https://arethetypeswrong.github.io), build options in `tsdown.config.ts` that run only
+there. The separate `build-and-release` step then installs that tarball into an empty directory
 and runs one real `generate()` from it — see
 [invariants § Toolchain and packaging](invariants.md#toolchain-and-packaging) for the two traps
 in that step.

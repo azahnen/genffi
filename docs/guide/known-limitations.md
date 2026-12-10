@@ -252,8 +252,9 @@ after the work that reports through it has finished.
 
 ### Closing from inside your own callback drops the rest
 
-**Symptom.** A listener that closes its own registration stops receiving, including
-invocations the library had already posted behind the one being handled.
+**Symptom.** In Java, a fire-and-forget listener that closes its own registration stops
+receiving, including invocations the library had already posted behind the one being handled.
+Two-way callbacks (`@throws`) and the Node binding are not affected.
 
 **Cause.** `close()` normally waits for the listener's backlog to drain, and that wait is
 skipped here because it cannot be honoured: the drain thread is the thread asking, so waiting

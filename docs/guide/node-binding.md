@@ -70,7 +70,7 @@ between, and the generated code is checked under `erasableSyntaxOnly` to keep it
 
 Type stripping refuses files under `node_modules`, so a binding you **publish** as a package
 has to be compiled. The generated imports spell `./ffi.ts`, so compile with
-`rewriteRelativeImportExtensions` (a route genffi's own tests do not take). The worker is
+`rewriteRelativeImportExtensions` (the route genffi's own tests take). The worker is
 located at run time as `./worker.ts` or `./worker.js`, whichever matches the file it is
 loaded from.
 
@@ -126,7 +126,8 @@ The `int64` index crosses; the object never does. The index is a private field, 
 it after `close()` throws `Error("Store is closed")` in JS.
 
 That guard matters for the reason it does in Java: a closed slot is `nil` on the Go side, and
-calling into it panics across the boundary, which takes the process with it. The
+calling into it panics. Every export recovers that panic, prints the stack to stderr and
+returns a zero value, which is why the guard throws first. The
 [closer](api-contract.md#the-closer) becomes `close()`, which is idempotent. An interface with
 no closer gets no `close()` and is not `Disposable`. There is no `FinalizationRegistry`
 behind it: closing is your explicit business, as in Java.

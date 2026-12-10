@@ -27,8 +27,8 @@ export default {
 
 That config writes `gen/schema`, `gen/ts`, `gen/java` and `gen/go` — every target's
 directory defaults to its own key, and every sub-package name above is its default too.
-The equivalent library call is the same object with `strict` and `verbose` spelled out,
-since those default differently there:
+The equivalent library call is the same object with `strict` spelled out,
+since that defaults differently there:
 
 ```ts
 import { generate } from "genffi";
@@ -48,7 +48,7 @@ const { diagnostics, files } = generate({
 | `source`  | `string`   | **Required by `generate()`**; optional in a config file, where it defaults to the config module itself. Path to the one `.ts` file declaring `GenApi` / `GenModel`. A single file — imports are not followed for the model pass. **(CFG001–003)** |
 | `outDir`  | `string?`  | Root every target's `path` is resolved against. Default `.`.                                                                                                                                                                                      |
 | `strict`  | `boolean?` | Abort on the first stage that finds a problem. Default `false` for `generate()`, **`true` for the CLI**. See [validation](validation.md).                                                                                                         |
-| `verbose` | `boolean?` | Print a per-file `UPDATED` / `NO CHANGES` / `EXISTS, LEFT ALONE` / `DRIFTED, LEFT ALONE` line under each target's label.                                                                                                                          |
+| `verbose` | `boolean?` | Print a per-file `CREATED` / `UPDATED` / `NO CHANGES` / `EXISTS, LEFT ALONE` / `DRIFTED, LEFT ALONE` (`WOULD CREATE` / `WOULD UPDATE` under a dry run) line under each target's label.                                                            |
 | `dryRun`  | `boolean?` | Run every generator and compare against disk, but write nothing. The returned `files` still report what _would_ change.                                                                                                                           |
 | `schema`  | `GenCfg?`  | JSON Schema.                                                                                                                                                                                                                                      |
 | `ts`      | `TsCfg?`   | Ajv validators — and, with `ts.api`, the Node binding.                                                                                                                                                                                            |

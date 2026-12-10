@@ -61,6 +61,10 @@ own memory and leaves the rest alone. A struct with no pointer fields still gets
 `Free*` function, and it does nothing; call it anyway, so your code keeps working if a
 string field is added later.
 
+For a struct with an array field, such as `StoreCfg` in [`examples/model.ts`](../../examples/model.ts)
+(`sources: StoreSource[]`), the freer has this shape. The `StoreCfg` in the committed fold
+example holds only `root`, so its freer is shorter.
+
 ```go
 //export FreeStoreCfg
 func FreeStoreCfg(fromC *C.StoreCfg) {
@@ -132,8 +136,9 @@ A `@handle` object crosses as an `int64` index into a table the library owns.
 - **Indices are never recycled** and the table never shrinks. An index stays valid for
   the life of the process, so you cannot be handed a stale index that now means
   something else.
-- Calling any method with a closed index dereferences `nil` and panics across the
-  boundary. Treat a closed handle as poisoned.
+- Calling any method with a closed index dereferences `nil`. The export recovers the
+  panic, prints the stack to stderr and returns a zero value; the Java and Node bindings
+  throw before the call is made. Treat a closed handle as poisoned.
 
 ---
 
@@ -192,7 +197,7 @@ if (err) {
     FreeString(synced);
 }
 
-// a struct return: the recursive freer
+// a struct return (`Store.config` in examples/model.ts): the recursive freer
 StoreCfg current = Store_Config(store);
 FreeStoreCfg(&current);
 

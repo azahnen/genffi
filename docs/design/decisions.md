@@ -114,7 +114,7 @@ a field of one (API015) — a JSON payload has no fixed extent to put inside a s
 
 Naming a model type in a `GenApi` signature is the one place the two extraction passes meet,
 and it crosses as `char*` plus a `size_t` with generated `Marshal`/`Unmarshal` on the Go side
-and Jackson on the Java side. Nothing about it is declared in the C header.
+Jackson on the Java side and `JSON` on the Node side. Nothing about it is declared in the C header.
 
 That is what makes the [command bus](../guide/use-cases.md#p1--command-bus) pattern possible:
 adding a case to a command union changes `GenModel` and nothing at the ABI. The alternative —

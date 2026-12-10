@@ -34,6 +34,7 @@ that way, what a change must not break, and how any of it is verified.
 | [Architecture](design/overview.md)            | How does a definitions file become code in four languages, and what lives where? |
 | [Design decisions](design/decisions.md)       | Why is it this way, and what did the alternative cost?                           |
 | [Invariants](design/invariants.md)            | What will my change quietly break, and what catches it if it does?               |
+| [The Node binding](design/node-binding.md)    | Why is the Node target built this way, and what did the implementation change?   |
 | [How genffi is verified](design/testing.md)   | Which suite proves what, and where does a new shape belong?                      |
 | [Rule enforcement map](design/enforcement.md) | I am changing this documented rule — what else has to move?                      |
 

@@ -55,9 +55,11 @@ The values are the declaration indices, the same ordinals C and Java use; append
 
 genffi emits no TypeScript model types (#47), and does not need to: the definitions file is valid
 TypeScript. The binding imports them with `import type { GenModel } from "<source>"`, a relative
-specifier derived from the two paths the way `validate.ts` derives its `schemaImport`. Type-only,
+specifier derived from the two paths with `specifier` and `schemaImportFrom` in `src/index.ts`. Type-only,
 so it is erased and the source is never loaded at run time. A model value crosses as
 `JSON.stringify` → `char*` + `size_t` → `JSON.parse`, the counterpart of Jackson on the Java side.
+A `bigint` goes out through `JSON.rawJSON`, and comes back through a shape pass that turns the
+schema's `int64` fields into `bigint`s again (`src/js/shapes.ts`).
 
 ### Never koffi's async calls: they hang process exit
 
@@ -259,9 +261,9 @@ What the spike settled about koffi 3.5:
 xtralink is the first consumer and covers the hard shapes: three listeners, one of them two-way
 (`JobProcessor.process`), async methods, and model types throughout.
 
-## Open questions
+## Resolved and deferred
 
-- **`bigint` inside model types.** Solved. `JSON.parse` would turn an `int64` field such as
+- **`bigint` inside model types.** Resolved. `JSON.parse` would turn an `int64` field such as
   `BaseJob.createdAt` into a `number`. Sending writes a `bigint` with `JSON.rawJSON`; receiving
   walks the value along a shape generated from the schema's `int64` fields (`src/js/shapes.ts`)
   and converts those fields with `BigInt`. A number above 2^53 is converted from its source text,

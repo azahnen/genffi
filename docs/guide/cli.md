@@ -16,14 +16,14 @@ genffi --dry-run --verbose  # show what a run would change
 
 ## Options
 
-| Flag              | Notes                                                                                                            |
-| ----------------- | ---------------------------------------------------------------------------------------------------------------- |
-| `[config]`, `-c`  | Config module. Default: the first of the candidates below found in the working directory.                        |
-| `-s`, `--source`  | The `.ts` file declaring `GenApi` / `GenModel`, overriding the config.                                           |
-| `-o`, `--out-dir` | Root directory every target is written under, overriding the config.                                             |
-| `-v`, `--verbose` | Print a per-file `UPDATED` / `NO CHANGES` / `EXISTS, LEFT ALONE` / `DRIFTED, LEFT ALONE` line under each target. |
-| `--strict`        | On by default. `--no-strict` generates from a problematic input anyway.                                          |
-| `-d`, `--dry-run` | Report what would change; write nothing.                                                                         |
+| Flag              | Notes                                                                                                                                                                          |
+| ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `[config]`, `-c`  | Config module. Default: the first of the candidates below found in the working directory.                                                                                      |
+| `-s`, `--source`  | The `.ts` file declaring `GenApi` / `GenModel`, overriding the config.                                                                                                         |
+| `-o`, `--out-dir` | Root directory every target is written under, overriding the config.                                                                                                           |
+| `-v`, `--verbose` | Print a per-file `CREATED` / `UPDATED` / `NO CHANGES` / `EXISTS, LEFT ALONE` / `DRIFTED, LEFT ALONE` (`WOULD CREATE` / `WOULD UPDATE` under a dry run) line under each target. |
+| `--strict`        | On by default. `--no-strict` generates from a problematic input anyway.                                                                                                        |
+| `-d`, `--dry-run` | Report what would change; write nothing.                                                                                                                                       |
 
 Everything structural — targets, packages, hooks — lives in the config file. There are
 no flags for it, because a flag for `java.hooks` could not carry a function.

@@ -154,7 +154,8 @@ change has to move.
 Run `npm run example:fold`: the output of that example is committed, and a test fails if it
 drifts. Commit the regenerated files with your change.
 
-A new shape that crosses the FFI belongs in `src/__tests__/ffm.fixtures.ts` and in its `Main`,
+A new shape that crosses the FFI belongs in `src/__tests__/ffm.fixtures.ts` and in the `Main` program embedded in
+`src/__tests__/ffm-build.test.ts`,
 and a new basic type or field shape in the `cases` list of `src/__tests__/go-build.test.ts` —
 not only in a snapshot, which cannot see a plausible-looking emitter bug. See
 [`design/testing.md`](./docs/design/testing.md).

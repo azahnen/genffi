@@ -174,9 +174,9 @@ what else to update when you change what genffi accepts or emits.
 
 ## Known gaps
 
-The Node binding is the newest target, and a `bigint` inside a model type does not cross from
-it yet. The accepted signature grammar is narrow by design — `(a: T, b: U) => R` over basic and declared types, with anything else reported rather
-than emitted. See [known limitations](./docs/guide/known-limitations.md) for the list with
+The Node binding is the newest target, and has not run on Windows yet. The accepted signature
+grammar is narrow by design — `(a: T, b: U) => R` over basic and declared types, with anything
+else reported rather than emitted. See [known limitations](./docs/guide/known-limitations.md) for the list with
 symptoms and workarounds.
 
 ## License

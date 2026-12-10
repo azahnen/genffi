@@ -88,7 +88,7 @@ src/
   json-schema/        # the model extraction pass and the schema target
   go/                 # model, api, cgo wrapper, stubs, Makefile — plus lang.ts, the Go mapping
   java/               # model records and identifiers (data.ts, index.ts), the FFM binding (api.ts, ffi.ts), lang.ts
-  js/                 # the Ajv validators (index.ts), the Node binding (api.ts, ffi.ts, runtime.ts), lang.ts
+  js/                 # the Ajv validators (index.ts), the Node binding (api.ts, ffi.ts, runtime.ts, and the emitted worker.ts), shapes.ts (where `bigint`s sit in a model type), lang.ts
 ```
 
 The rule that keeps this from drifting: **one type mapping per target language, living with
@@ -114,8 +114,9 @@ Three shared walks stand between the extracted `ApiType` and any emitter:
   bridging code, carrying the `Special` state where a `@fold` chain's replayed prologue
   accumulates.
 
-Both of the latter order interfaces through **`foldOrder`**, producers before the folds they
-produce. Any new walk that touches folds has to as well: the chain is recorded when the
+**`foldOrder`** orders interfaces producers before the folds they produce. `exportsOf` calls it,
+and so does the walk in `go/cgo.ts` that feeds `bridgeToLang`; `bridgeToLang` itself does not.
+Any new walk that touches folds has to as well: the chain is recorded when the
 producing method is visited and read back when the folded interface's methods are emitted, so
 source order reads a chain that has not been recorded yet.
 

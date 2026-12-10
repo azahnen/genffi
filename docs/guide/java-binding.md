@@ -35,7 +35,7 @@ try (Store store = Stores.open(cfg)) {           // @singleton factory → @hand
 }                                                     // → Stores_Close
 ```
 
-One file per declaration, plus two:
+One file per declaration, plus three:
 
 | File                | From                                                                                 |
 | ------------------- | ------------------------------------------------------------------------------------ |
@@ -44,6 +44,7 @@ One file per declaration, plus two:
 | `<Interface>.java`  | one per interface, shaped by its lifecycle tag (below)                               |
 | `FfiException.java` | thrown for a `@throws` that failed                                                   |
 | `Ffi.java`          | package-private: the layouts, the method handles, the marshaling, the free functions |
+| `package-info.java` | how to build the library, compile the binding and run it, with this project's names  |
 
 Nothing in a signature a caller can see mentions a `MemorySegment`.
 
@@ -125,7 +126,8 @@ try (Store store = Stores.open(cfg)) { … }
 ```
 
 That guard is not politeness. A closed slot is `nil` on the Go side, and calling into it
-panics **across the boundary** — which in a JVM means the process. The
+panics. Every export recovers that panic, prints the stack to stderr and returns a zero
+value, so without the guard the call would quietly succeed with garbage. The
 [closer](api-contract.md#the-closer) becomes `close()`, and it is idempotent. An interface
 with no closer gets no `close()` and is not `AutoCloseable`, matching the fact that
 nothing would release it.

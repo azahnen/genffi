@@ -61,14 +61,14 @@ Written as JSDoc tags on the type or property. Unlike the `GenApi` tags these ar
 carried through the JSON Schema as extra keywords, so they are visible to every
 downstream target.
 
-| Keyword                 | Type    | Meaning                                                                                                                                |
-| ----------------------- | ------- | -------------------------------------------------------------------------------------------------------------------------------------- |
-| `@interface`            | boolean | Marks the type as the namespace's polymorphic base. A bare `@interface` with no value is normalized to `true`.                         |
-| `@discriminator <prop>` | string  | Names the property that tells subtypes apart — Jackson `@JsonSubTypes` in Java, a marker interface in Go.                              |
-| `@optional`             | boolean | The field maps to `Optional<T>` in Java and `*T` in Go.                                                                                |
-| `@hide`                 | boolean | The field is emitted as a hidden/`null` constant.                                                                                      |
-| `@default <value>`      | scalar  | Applied in the generated constructor.                                                                                                  |
-| `@javaContextInit`      | boolean | **Recognized and ignored.** Declared as a validation keyword but no generator reads it. See [known-limitations](known-limitations.md). |
+| Keyword                 | Type    | Meaning                                                                                                        |
+| ----------------------- | ------- | -------------------------------------------------------------------------------------------------------------- |
+| `@interface`            | boolean | Marks the type as the namespace's polymorphic base. A bare `@interface` with no value is normalized to `true`. |
+| `@discriminator <prop>` | string  | Names the property that tells subtypes apart — Jackson `@JsonSubTypes` in Java, a marker interface in Go.      |
+| `@optional`             | boolean | The field maps to `Optional<T>` in Java and `*T` in Go.                                                        |
+| `@hide`                 | boolean | The field is emitted as a hidden/`null` constant.                                                              |
+| `@default <value>`      | scalar  | Applied in the generated constructor.                                                                          |
+| `@javaContextInit`      | boolean | **Recognized and ignored.** Declared as a validation keyword but no generator reads it.                        |
 
 Plus the `typescript-json-schema` natives, of which the useful one is:
 
@@ -147,7 +147,8 @@ Java `List.of(…)`.
 `type: "number"`, which would make a 64-bit integer a lossy `double` in Go and Java —
 while the very same `bigint` in `GenApi` correctly becomes `int64`. genffi rewrites it
 to `{"type": "integer", "format": "int64"}` so the keyword means the same thing in both
-pipelines.
+pipelines. In the Node binding it is a JS `bigint` both ways: written with `JSON.rawJSON`,
+and restored on receipt from the schema's `int64` fields.
 
 ---
 

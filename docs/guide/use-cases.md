@@ -50,7 +50,7 @@ stable: adding a command changes `GenModel` and nothing else.
 **Choose it when** you want a minimal, stable ABI and would rather version the protocol
 as JSON than the boundary as C signatures. **Depends on:**
 [api-contract § Model types](api-contract.md#model-types) and
-[model-contract §4](model-contract.md#5-dispatchers).
+[model-contract §5](model-contract.md#5-dispatchers).
 
 ### P2 — Typed service
 
@@ -103,7 +103,8 @@ the first level's parameters, then its own.
 
 ```go
 func ReadOnlyBlob_Exists(handle int64, basePath *C.char, path *C.char) C.short {
-    folded := store_handles[handle].BlobReader(C.GoString(basePath)).ReadOnlyBlob(C.GoString(path))
+    defer recoverExport("ReadOnlyBlob_Exists")
+    folded := getStoreHandle(handle).BlobReader(C.GoString(basePath)).ReadOnlyBlob(C.GoString(path))
 ```
 
 **Shown by:** `Store → BlobReader → ReadOnlyBlob` in

@@ -145,7 +145,7 @@ waste, but a missing one does not compile.
 ### The Java fold class reserves one name that appears nowhere in the source
 
 The root handle's field, `firstLetterToLowerCase(<HandleType>)`. FOLD004 checks declared
-chain parameters against it, but **only when `java.api` is configured**, because Go calls
+chain parameters against it, but **only when `java.api` or `ts.api` is configured**, because Go calls
 that parameter `handle` and a Go-only build has no such collision. `Shadow` in
 `bad-fold.fixtures.ts` is the shape.
 
@@ -332,7 +332,7 @@ There is no `.npmignore`, and adding one back is the trap: it listed `node_modul
 tarball used to carry gitignored files. An allowlist and a denylist next to each other is the
 problem; keep the allowlist.
 
-### The `build` job installs the packed tarball and runs one real `generate()` from it
+### The `build-and-release` job installs the packed tarball and runs one real `generate()` from it
 
 That is the only check that can see a runtime dependency that is undeclared, mis-scoped, or
 nested rather than hoisted — `publint` and `attw` read the tarball's shape, not its behavior.
