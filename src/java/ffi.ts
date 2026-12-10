@@ -104,6 +104,26 @@ const preamble = (lib: string): string => `  private Ffi() {}
   }
 `;
 
+/**
+ * Emitted only when the binding starts threads at all (async methods or listeners), so a
+ * plain binding carries no thread machinery it never uses.
+ */
+const threadsRuntime = (lib: string): string => `
+  /**
+   * Set {@code -Dgenffi.threads.${lib}=prefix} to name the threads this binding starts
+   * {@code prefix-upcall}, {@code prefix-answer-1} and so on, instead of {@code genffi-…}. Read
+   * once, when the binding is first used, so every thread it starts shares one prefix.
+   */
+  private static final String THREADS = System.getProperty("genffi.threads." + LIB, "genffi");
+
+  /** Daemon threads: nothing the library waits on may keep the JVM alive. */
+  static Thread thread$(Runnable r, String role) {
+    Thread t = new Thread(r, THREADS + "-" + role);
+    t.setDaemon(true);
+    return t;
+  }
+`;
+
 const helpers = `
   static MemorySegment str(SegmentAllocator alloc, String value) {
     return value == null ? MemorySegment.NULL : alloc.allocateFrom(value);
@@ -500,7 +520,7 @@ const elementTypes = (
  * `Ffi_WaitAny` moves the waiting to one thread and leaves the `_Await` with nothing to wait
  * for, so a thread is only ever committed to a result that has already arrived.
  *
- * Two threads rather than one, and not the `genffi-upcall` loop that drains callbacks. They
+ * Two threads rather than one, and not the `upcall` loop that drains callbacks. They
  * look like the same job, but a listener runs **inline** on the upcall thread and a listener
  * is consumer code: one that awaits a future would then be blocking the very thread that has
  * to notice the completion. That is a deadlock rather than the documented back-pressure, so
@@ -511,6 +531,9 @@ const futuresRuntime = `
 
   private static final MethodHandle Ffi_WaitAny$MH =
       downcall("Ffi_WaitAny", FunctionDescriptor.of(C_LONG_LONG, C_INT));
+
+  private static final java.util.concurrent.atomic.AtomicInteger COLLECTORS =
+      new java.util.concurrent.atomic.AtomicInteger();
 
   /**
    * Runs the collection of a completed operation, and nothing else. One task per operation
@@ -527,11 +550,7 @@ const futuresRuntime = `
    */
   private static final java.util.concurrent.ExecutorService ASYNC =
       java.util.concurrent.Executors.newCachedThreadPool(
-          r -> {
-            Thread t = new Thread(r, "genffi-collect");
-            t.setDaemon(true);
-            return t;
-          });
+          r -> thread$(r, "collect-" + COLLECTORS.incrementAndGet()));
 
   /**
    * Stands in for an id the drain thread reported before {@link #pending$} had recorded
@@ -595,8 +614,7 @@ const futuresRuntime = `
    */
   private static synchronized void startAwaits$() {
     if (AWAITS == null) {
-      AWAITS = new Thread(Ffi::drain$, "genffi-await");
-      AWAITS.setDaemon(true);
+      AWAITS = thread$(Ffi::drain$, "await");
       AWAITS.start();
     }
   }
@@ -926,6 +944,9 @@ ${locals.map((l) => `      ${l}`).join("\n")}
 
   return `
 
+  private static final java.util.concurrent.atomic.AtomicInteger ANSWERERS =
+      new java.util.concurrent.atomic.AtomicInteger();
+
   /**
    * The pool two-way callbacks run on — see {@code docs/guide/callbacks.md} §6.
    *
@@ -940,11 +961,7 @@ ${locals.map((l) => `      ${l}`).join("\n")}
    */
   private static final java.util.concurrent.ExecutorService ANSWERS =
       java.util.concurrent.Executors.newCachedThreadPool(
-          r -> {
-            Thread t = new Thread(r, "genffi-answer");
-            t.setDaemon(true);
-            return t;
-          });
+          r -> thread$(r, "answer-" + ANSWERERS.incrementAndGet()));
 ${methods}`;
 };
 
@@ -1076,8 +1093,7 @@ ${deliver}
     LISTENERS.put(id, implementation);
 
     if (UPCALLS == null) {
-      UPCALLS = new Thread(Ffi::pump$, "genffi-upcall");
-      UPCALLS.setDaemon(true);
+      UPCALLS = thread$(Ffi::pump$, "upcall");
       UPCALLS.start();
     }
 
@@ -1250,7 +1266,7 @@ ${IMPORTS}${models ? `\nimport ${jacksonPkg}.annotation.JsonInclude;\nimport ${j
 @SuppressWarnings("restricted")
 final class Ffi {
 ${preamble(lib)}
-${helpers}${models ? json : ""}${async ? futuresRuntime : ""}${callbacks ? callbacksRuntime(exports, lang) : ""}
+${helpers}${async || callbacks ? threadsRuntime(lib) : ""}${models ? json : ""}${async ? futuresRuntime : ""}${callbacks ? callbacksRuntime(exports, lang) : ""}
   //=== FIXED FREE FUNCTIONS ===
 
   private static final MethodHandle FreeString$MH =

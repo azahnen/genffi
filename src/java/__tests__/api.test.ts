@@ -287,10 +287,11 @@ describe("async methods", () => {
   // threads: a blocking downcall pins its carrier, so they would cost a real one anyway.
   it("should wait on one drain thread and collect on a pool", () => {
     expect(file("Ffi")).toContain("Ffi_WaitAny$MH.invokeExact(250)");
-    expect(file("Ffi")).toContain(`new Thread(Ffi::drain$, "genffi-await")`);
-    expect(file("Ffi")).toContain(`new Thread(r, "genffi-collect")`);
+    expect(file("Ffi")).toContain(`thread$(Ffi::drain$, "await")`);
+    expect(file("Ffi")).toContain(
+      `thread$(r, "collect-" + COLLECTORS.incrementAndGet())`,
+    );
     expect(file("Ffi")).toContain("t.setDaemon(true);");
-    expect(file("Ffi")).toContain("AWAITS.setDaemon(true);");
     expect(file("Ffi")).not.toContain("newVirtualThreadPerTaskExecutor");
   });
 
@@ -374,9 +375,15 @@ describe("@listener interfaces", () => {
   // waits: a slow listener is back-pressure on the queue, never a deadlock — and one thread
   // is what makes delivery order the order the library called in.
   it("should drain on a single daemon thread", () => {
-    expect(file("Ffi")).toContain('new Thread(Ffi::pump$, "genffi-upcall")');
-    expect(file("Ffi")).toContain("UPCALLS.setDaemon(true);");
+    expect(file("Ffi")).toContain('thread$(Ffi::pump$, "upcall")');
     expect(file("Ffi")).toContain("Callback_Next$MH.invokeExact(250,");
+  });
+
+  it("should let the host prefix thread names through a system property", () => {
+    expect(file("Ffi")).toContain(
+      'THREADS = System.getProperty("genffi.threads." + LIB, "genffi");',
+    );
+    expect(file("Ffi")).toContain('new Thread(r, THREADS + "-" + role)');
   });
 
   it("should start no thread until something registers", () => {
@@ -391,8 +398,9 @@ describe("@listener interfaces", () => {
       "demo",
     ).files.find((f) => f.path.endsWith("/Ffi.java"))?.content;
 
-    expect(plain).not.toContain("genffi-upcall");
+    expect(plain).not.toContain('"upcall"');
     expect(plain).not.toContain("Callback_Register");
+    expect(plain).not.toContain("thread$");
   });
 
   /**
@@ -406,7 +414,9 @@ describe("@listener interfaces", () => {
    */
   describe("a two-way callback", () => {
     it("should run on a cached daemon pool of its own", () => {
-      expect(file("Ffi")).toContain('new Thread(r, "genffi-answer")');
+      expect(file("Ffi")).toContain(
+        'thread$(r, "answer-" + ANSWERERS.incrementAndGet())',
+      );
       expect(file("Ffi")).toContain("newCachedThreadPool(");
     });
 
@@ -472,8 +482,8 @@ describe("@listener interfaces", () => {
         f.path.endsWith("/Ffi.java"),
       )?.content;
 
-      expect(plain).toContain("genffi-upcall");
-      expect(plain).not.toContain("genffi-answer");
+      expect(plain).toContain('"upcall"');
+      expect(plain).not.toContain('"answer-"');
       expect(plain).not.toContain("ANSWERS");
       expect(plain).not.toContain("$answer(");
     });

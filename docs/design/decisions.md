@@ -29,7 +29,7 @@ does not mean redesigning the callback path.
 export drained by one daemon thread — so a single Go-side select serving both looks like an
 obvious economy. It is a deadlock.
 
-A listener runs **inline** on `genffi-upcall`, and a listener is consumer code. One that awaits
+A listener runs **inline** on the upcall thread (`genffi-upcall` by default), and a listener is consumer code. One that awaits
 a future would be blocking the very thread that has to notice the completion. Keeping the
 drains independent is what makes [the promise](../guide/callbacks.md#6-delivery-in-java) that a
 slow listener cannot deadlock anything true. The same reasoning puts future _collection_ on

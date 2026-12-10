@@ -68,6 +68,9 @@ below. Read that file if you would rather not substitute anything by hand.
   failure beats a silently wrong layout.
 - The shared library on `java.library.path`, or an explicit path in
   `-Dgenffi.library.<lib>=/path/to/libfoo.so`.
+- Optionally `-Dgenffi.threads.<lib>=prefix`, which names the threads the binding starts
+  `prefix-upcall`, `prefix-answer-1` and so on instead of `genffi-…`. It is read once, when the
+  binding is first used, so a host setting it with `System.setProperty` must do so before then.
 
 ---
 
