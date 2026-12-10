@@ -13,7 +13,7 @@ pre-commit:
     # re-stage, so the commit contains exactly what you staged — run
     # `npm run lint` to fix. CI additionally runs the slower --type-aware pass.
     - name: lint
-      glob: "*.{ts,js,mjs,cjs,json,jsonc,md}"
+      glob: "*.{ts,mts,cts,js,mjs,cjs}"
       run: npx oxlint {staged_files}
       fail_text: "oxlint found issues — run `npm run lint`, then re-stage"
 
