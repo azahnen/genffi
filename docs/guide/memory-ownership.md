@@ -6,10 +6,11 @@ C, Java or Node binding that calls the generated shared library.
 Get this wrong and you leak on every call, or free something Go still owns. Nothing in
 the generated headers says which, so this is the contract.
 
-> **For Java, genffi now writes that binding for you.** Configure
-> [`java.api`](configuration.md#javaapi--the-ffm-binding) and none of the rules below are
-> yours to apply — see [the Java binding](java-binding.md). Read on if you are binding
-> from C, from Node, or from Java by hand.
+> **For Java and Node, genffi now writes that binding for you.** Configure
+> [`java.api`](configuration.md#javaapi--the-ffm-binding) or
+> [`ts.api`](configuration.md#tsapi--the-node-binding) and none of the rules below are yours
+> to apply — see [the Java binding](java-binding.md) and [the Node binding](node-binding.md).
+> Read on if you are binding from C, or from Java or Node by hand.
 
 ---
 
@@ -31,7 +32,7 @@ mapping its own type already has, allocated by the same converter a **return val
 type would use — so a `string` argument is a `C.CString` you free with `FreeString`, and a
 struct argument is one you free with its `Free<Struct>`. The only difference is where it
 arrives: through the `<Iface>_<Method>_Args` accessor rather than as a return. Everything in
-the table below applies verbatim. (For Java, the generated drain thread does all of it.)
+the table below applies verbatim. (For Java and Node, the generated binding does all of it.)
 
 Both halves survive [async](api-contract.md#7-async-methods) unchanged too. `_Start` marshals
 every argument before handing the work to a goroutine, so "copies what it needs during the

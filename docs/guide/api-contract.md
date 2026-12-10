@@ -185,9 +185,10 @@ one crosses as JSON while the other crosses by value.
 
 The bytes a caller hands over may not be the declared type. With [`@throws`](#6-method-tags)
 the decode error is written to `cerr` **before the method is called**, and the export
-returns without calling it. Without `@throws` the wrapper **panics** — the same policy an
-unknown handle or a twice-awaited future already gets, because calling the method with a
-zero value would be worse than stopping.
+returns without calling it. Without `@throws` the wrapper **panics** rather than call the
+method with a zero value. Every export recovers its own panic, so the process survives: the
+panic and its stack go to stderr, and the export returns its zero value. The Node binding
+reports a missing string or JSON value as an `FfiError` rather than read it.
 
 For an [async](#7-async-methods) method the decode still happens in `_Start`, where the
 arguments are marshaled — but `cerr` belongs to `_Await`, so a failure comes back as an

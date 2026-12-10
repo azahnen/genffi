@@ -309,6 +309,28 @@ _internal #65_
 
 ---
 
+## The Node binding
+
+### A `bigint` inside a model type comes back as a `number`
+
+**Symptom.** Receiving a `GenModel` value with a `bigint` field gives a `number` where the type
+says `bigint`, exact only below 2^53. Sending one works: the binding writes a `bigint` as a raw
+JSON number.
+
+**Cause.** A model value is read with plain `JSON.parse`, which cannot know which numbers the
+type declares as `bigint`. A `bigint` in a `GenApi` signature or struct is unaffected: that
+crosses as a C `int64_t`, not as JSON.
+
+**Workaround.** Convert with `BigInt(…)` where you read such a field, or use `number` in the
+model where the range allows. The fix is a reviver generated from the schema's `int64` fields.
+
+### Windows has never run it
+
+The binding has run on macOS arm64 and Linux arm64. It names `<lib>.dll` on Windows, but nothing in
+the test suite or CI has loaded it there.
+
+---
+
 ## Ownership and lifetime
 
 ### Handle slots are never reused
@@ -321,16 +343,11 @@ that opens and closes many handles grows a slice of nils.
 
 ## Targets
 
-### The JS / N-API target is incomplete
+### The C side is verified by reading, not by running
 
-It currently emits a copy of the Go CGo wrapper rather than real Node bindings. Do not
-use it.
-
-### The C and Node sides are verified by reading, not by running
-
-Everything genffi emits is compiled, and the Go wrapper, the Java binding, the struct layouts
-and the TypeScript validators are also **executed** by the test suite. Two things are not:
-there is no test that calls an export from **C**, and the JS/N-API target does not exist. The
-Go out-parameters and free functions are exercised, but only through the Java binding.
+Everything genffi emits is compiled, and the Go wrapper, the Java and Node bindings, the struct
+layouts and the TypeScript validators are also **executed** by the test suite. One thing is
+not: there is no test that calls an export from **C**. The Go out-parameters and free functions
+are exercised, but only through the two bindings.
 
 Which suite covers what is in [design § how genffi is verified](../design/testing.md).

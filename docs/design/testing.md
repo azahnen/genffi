@@ -5,7 +5,7 @@ genffi's output is code in four other languages, so "the tests pass" has to mean
 and where a new shape belongs so that it is actually exercised rather than only snapshotted.
 
 Tests live beside their sources in `__tests__/`, and `vitest.config.ts` includes exactly
-`src/**/__tests__/**/*.test.ts` — 27 files at the time of writing.
+`src/**/__tests__/**/*.test.ts` — 31 files at the time of writing.
 
 ```bash
 npm test                 # everything; toolchain suites skip if their compiler is absent
@@ -25,17 +25,18 @@ see what a human thought to look at: string-comparing a snapshot cannot notice a
 plausible-looking emitter bug.
 
 **Toolchain suites** hand the generated code to the compiler that will really consume it, and
-four of them then _run_ it. That is where wrong struct offsets, swapped enum ordinals,
+five of them then _run_ it. That is where wrong struct offsets, swapped enum ordinals,
 truncated payloads and missing mutexes are caught.
 
-| Suite                                  | Needs                 | Does                                                                                      |
-| -------------------------------------- | --------------------- | ----------------------------------------------------------------------------------------- |
-| `src/__tests__/go-build.test.ts`       | `go`                  | Compiles the CGo wrapper for every fixture, and **runs** parts of it under `-race`        |
-| `src/__tests__/java-compile.test.ts`   | JDK 17+               | Compiles the Java model, in both the shaded and the unshaded Jackson spelling             |
-| `src/__tests__/ffm-compile.test.ts`    | JDK 22+               | Compiles the FFM binding — the backstop for the arena derivation                          |
-| `src/__tests__/ffm-build.test.ts`      | `go`, `make`, JDK 22+ | Links a real shared library, compiles Java against it, and **executes** the boundary      |
-| `src/common/__tests__/clayout.test.ts` | a C compiler          | Checks every computed struct layout against `cc`'s own `sizeof` / `_Alignof` / `offsetof` |
-| `src/js/__tests__/run.test.ts`         | nothing extra         | Executes the emitted `validate.ts` in a child `node`, and asserts an empty stderr         |
+| Suite                                  | Needs                 | Does                                                                                                |
+| -------------------------------------- | --------------------- | --------------------------------------------------------------------------------------------------- |
+| `src/__tests__/go-build.test.ts`       | `go`                  | Compiles the CGo wrapper for every fixture, and **runs** parts of it under `-race`                  |
+| `src/__tests__/java-compile.test.ts`   | JDK 17+               | Compiles the Java model, in both the shaded and the unshaded Jackson spelling                       |
+| `src/__tests__/ffm-compile.test.ts`    | JDK 22+               | Compiles the FFM binding — the backstop for the arena derivation                                    |
+| `src/__tests__/ffm-build.test.ts`      | `go`, `make`, JDK 22+ | Links a real shared library, compiles Java against it, and **executes** the boundary                |
+| `src/__tests__/node-build.test.ts`     | `go`, `make`          | Links the same library, generates the Node binding, and **executes** the boundary in a child `node` |
+| `src/common/__tests__/clayout.test.ts` | a C compiler          | Checks every computed struct layout against `cc`'s own `sizeof` / `_Alignof` / `offsetof`           |
+| `src/js/__tests__/run.test.ts`         | nothing extra         | Executes the emitted `validate.ts` in a child `node`, and asserts an empty stderr                   |
 
 The JDK is found through **`JAVA_HOME`** first and `PATH` second. A machine with a JDK
 installed but not exported has no `javac` on `PATH`, so all three Java suites **skip silently**
@@ -44,7 +45,7 @@ covered.
 
 Every toolchain suite skips when its compiler is missing, so `npm test` works on a bare
 machine. CI installs all of them and sets **`GENFFI_REQUIRE_COMPILERS=1`**, which turns each
-skip into a failing assertion — that is what the five otherwise-mysterious "should find a Go
+skip into a failing assertion — that is what the six otherwise-mysterious "should find a Go
 toolchain" style tests are for.
 
 ---
@@ -71,6 +72,44 @@ Three timing rules are pinned here and nowhere else:
 
 A new shape that crosses the FFI belongs in `ffm.fixtures.ts` **and in its `Main`**, not only
 in a snapshot.
+
+### `node-build.test.ts` — the boundary from Node
+
+The same fixture, the same Go implementation and the same library, built through the same
+`Makefile`, with the generated Node binding loaded into a child `node` whose `main.ts` round-trips
+every shape `ffm-build` does. koffi is linked into the run directory rather than installed,
+and the binding runs by type stripping, which only works outside `node_modules`.
+
+What only it can catch is what only a running event loop shows:
+
+- `close()` drains the backlog: the five callbacks `emit` posted are all delivered, in order,
+  by the time the promise resolves, with no sleep in between;
+- a `@scoped` async call settles only after its ticks have arrived, and does not block before;
+- a **nested** two-way `Ask`, answered by a listener that itself calls `Factory.ask`, completes
+  rather than hangs, which is what the call worker pool is for;
+- the child **exits on its own**. `main.ts` never calls `process.exit`, so a worker left ref'd
+  turns into a timeout here rather than a hung consumer;
+- SIGINT and SIGTERM still end a process that has the library loaded, with 130 and 143. Without
+  the binding's guard the Go runtime swallows both.
+
+Two more runs share the setup:
+
+- the **`GenModel` leg**, from its own fixture (`node-model.fixtures.ts`) and Go implementation
+  (`node-model-impl.ts`), built into a second library. It crosses a model in every position:
+  a polymorphic `@interface` base both ways, a nested plain type, `@optional`, `@throws`
+  including a discriminator Go cannot decode, async, a fold chain, a listener argument and a
+  listener answer (plain and `@optional`). A `bigint` above 2^53 is judged on the Go side,
+  which echoes it as text; receiving one pins today's `number` (see known limitations), so
+  that check flips when the reviver lands. It is also the only run of the Go side's model
+  `_Return` with an error or an absent answer, which used to decode the empty payload and
+  replace the listener's error with "unexpected end of JSON input";
+- the first run **compiled to JavaScript** with `rewriteRelativeImportExtensions`. The runtime
+  names its worker file by its own extension, inside a string no compiler rewrites, so only
+  this run reaches `worker.js`.
+
+The child runs with `SIGKILL` as its kill signal and a check-count floor, so a lost guard
+cannot hang the suite and a `main.ts` that lost half its assertions cannot pass. Add to both
+`Main`s when the fixture grows.
 
 ### `go-build.test.ts` — the only test that exercises the generated runtime
 
@@ -130,9 +169,7 @@ fails the build when it stops matching what `fold-model.ts` produces. Run
 ## What is still verified by reading
 
 - **The C caller.** No test calls an export from C. The out-parameters and free functions are
-  exercised, but only through the Java binding.
-- **The JS / N-API target.** It does not really exist yet — see
-  [known limitations](../guide/known-limitations.md#targets).
+  exercised, but only through the Java and Node bindings.
 - **The Java `GenModel` leg.** It is compiled, not run: executing it needs a real Jackson on
   the class path and the suite stubs Jackson instead, so `npm test` needs no network. The Go
   half of the same leg _is_ run, in `go-build.test.ts`, which is where a payload measured before

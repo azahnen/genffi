@@ -188,6 +188,7 @@ and the library path are also emitted, with your own values already substituted,
 | see which shape of input fits your problem       | [use cases](use-cases.md)                    |
 | generate data types too, not just a boundary     | [the `GenModel` contract](model-contract.md) |
 | let the core call **you** — progress, events     | [callbacks](callbacks.md)                    |
-| bind from C or Node instead of Java              | [memory ownership](memory-ownership.md)      |
+| bind from Node instead of Java                   | [the Node binding](node-binding.md)          |
+| bind from C                                      | [memory ownership](memory-ownership.md)      |
 | read a complete, runnable version of all of this | [`examples/`](../../examples/README.md)      |
 | know what does not work yet                      | [known limitations](known-limitations.md)    |

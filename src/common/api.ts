@@ -288,6 +288,13 @@ export type ApiType = {
    * model package at all.
    */
   models?: ModelRef[];
+  /**
+   * Set when the api names model types: where the source declares `namespace GenModel`,
+   * and whether it exports it. The Node
+   * binding imports the model types from the definitions file, which only works for an
+   * exported namespace in a module (NODE002).
+   */
+  modelNamespace?: { exported: boolean; loc: Loc };
 };
 
 /** Every type a function mentions, in signature order: parameters, then the return. */
@@ -377,12 +384,42 @@ export const analyzeSource = (
     .getSourceFiles()
     .find((f) => f.fileName.endsWith(source.replace(/^\.\//, "")));
 
+  const api = analyze(program);
+  // Only an api naming model types has a reason to import them.
+  const modelNamespace =
+    api.models && sourceFile ? modelNamespaceOf(sourceFile) : undefined;
+
   return {
-    api: analyze(program),
+    api: { ...api, ...(modelNamespace ? { modelNamespace } : {}) },
     diagnostics: [
       ...program.getSyntacticDiagnostics(sourceFile),
       ...program.getSemanticDiagnostics(sourceFile),
     ],
+  };
+};
+
+const modelNamespaceOf = (
+  file: ts.SourceFile,
+): ApiType["modelNamespace"] | undefined => {
+  const declaration = file.statements.find(
+    (statement): statement is ts.ModuleDeclaration =>
+      ts.isModuleDeclaration(statement) && statement.name.text === "GenModel",
+  );
+
+  if (!declaration) {
+    return undefined;
+  }
+
+  return {
+    exported:
+      ts.isExternalModule(file) &&
+      (ts.getCombinedModifierFlags(declaration) & ts.ModifierFlags.Export) !==
+        0,
+    loc: {
+      file: file.fileName,
+      line:
+        file.getLineAndCharacterOfPosition(declaration.getStart(file)).line + 1,
+    },
   };
 };
 

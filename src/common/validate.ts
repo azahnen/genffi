@@ -107,11 +107,11 @@ export const validateCfg = (cfg: Cfg): Diagnostic[] => {
   // "…/schema.json"`, resolved against wherever the `schema` target wrote. Without that
   // target nothing writes it, so the validator cannot resolve and the whole `ts` output
   // is inert.
-  if (tsCfg && !schema) {
+  if (tsCfg && !schema && !tsCfg.api) {
     diagnostics.push({
       code: "CFG009",
       message:
-        "`ts` requires `schema` — the generated validators import the emitted `schema.json` at runtime, and nothing else writes it.",
+        "`ts` requires `schema` — the generated validators import the emitted `schema.json` at runtime, and nothing else writes it. (`ts.api` alone, the Node binding, needs no schema.)",
     });
   }
 
@@ -339,9 +339,11 @@ export const validateApi = (
   }
 
   if (interfaces.length === 0) {
-    const empty = [cfg.go?.api && "go.api", cfg.java?.api && "java.api"].filter(
-      Boolean,
-    ) as string[];
+    const empty = [
+      cfg.go?.api && "go.api",
+      cfg.java?.api && "java.api",
+      cfg.ts?.api && "ts.api",
+    ].filter(Boolean) as string[];
 
     if (empty.length > 0) {
       diagnostics.push({
@@ -846,10 +848,28 @@ export const validateApi = (
     }
   }
 
-  diagnostics.push(...validateFolds(interfaces, Boolean(cfg.java?.api)));
+  diagnostics.push(
+    ...validateFolds(interfaces, Boolean(cfg.java?.api || cfg.ts?.api)),
+  );
 
   if (cfg.java?.api) {
     diagnostics.push(...validateJavaNames(api));
+  }
+
+  if (cfg.ts?.api) {
+    diagnostics.push(...validateNodeNames(api));
+
+    if (
+      (api.models ?? []).length > 0 &&
+      api.modelNamespace?.exported === false
+    ) {
+      diagnostics.push({
+        code: "NODE002",
+        message:
+          "The Node binding imports the `GenModel` types it names from the definitions file, so `GenModel` has to be exported from a module — write `export namespace GenModel`.",
+        ...at(api.modelNamespace.loc),
+      });
+    }
   }
 
   return diagnostics;
@@ -912,6 +932,33 @@ const validateJavaNames = (api: ApiType): Diagnostic[] => {
   return diagnostics;
 };
 
+/**
+ * Names the Node binding's `api.ts` declares or uses itself. A `GenApi` type of one of these
+ * names is legal TypeScript and still breaks the binding: it shadows the global, or collides
+ * with what the module exports beside it. Reported for the reason JAVA001 is, rather than
+ * renamed.
+ */
+export const nodeReserved = new Set([
+  "FfiError",
+  "Registration",
+  "Object",
+  "Promise",
+  "Symbol",
+  "Uint8Array",
+  "Disposable",
+  "AsyncDisposable",
+  "GenModel",
+]);
+
+const validateNodeNames = (api: ApiType): Diagnostic[] =>
+  [...api.structs, ...api.enums, ...api.interfaces]
+    .filter((declared) => nodeReserved.has(declared.name))
+    .map((declared) => ({
+      code: "NODE001",
+      message: `\`${declared.name}\` is a name the generated Node binding already uses — declaring it in \`GenApi\` would shadow it or collide with it, and the binding would not compile. Rename it.`,
+      ...at(declared.loc),
+    }));
+
 type Producer = {
   iface: InterfaceType;
   method: string;
@@ -920,7 +967,8 @@ type Producer = {
 
 const validateFolds = (
   interfaces: InterfaceType[],
-  javaApi: boolean,
+  /** A Java or Node binding is configured: both hold the root handle in a field. */
+  bindings: boolean,
 ): Diagnostic[] => {
   const diagnostics: Diagnostic[] = [];
   const byName = new Map(interfaces.map((i) => [i.name, i]));
@@ -1007,17 +1055,17 @@ const validateFolds = (
       }
     }
 
-    // The generated Java fold class holds one field per chain parameter *and* one for the
-    // root handle, named after its type — `Store` becomes `store` (`chainField` in
-    // `src/java/api.ts`). A declared parameter of that name collides with it, and the
-    // class comes out with two fields of one name.
+    // The generated Java and Node fold classes hold one field per chain parameter *and* one
+    // for the root handle, named after its type — `Store` becomes `store` (`chainField` in
+    // `src/java/api.ts` and `src/js/api.ts`). A declared parameter of that name collides
+    // with it, and the class comes out with two fields of one name.
     //
-    // Only the Java target has such a field: the Go signature calls the handle `handle`,
+    // Only the bindings have such a field: the Go signature calls the handle `handle`,
     // which API009 already reserves. So this half runs only when the binding is
     // configured, on the same reasoning as JAVA001 — a Go-only definitions file must not
     // start reporting a problem it does not have (#66).
     const handleField =
-      javaApi && root?.handle ? firstLetterToLowerCase(root.name) : undefined;
+      bindings && root?.handle ? firstLetterToLowerCase(root.name) : undefined;
 
     for (const fn of iface.functions) {
       const seen = new Map<string, number>();
@@ -1043,7 +1091,7 @@ const validateFolds = (
       ) {
         diagnostics.push({
           code: "FOLD004",
-          message: `the call chain for \`${iface.name}.${fn.name}\` uses the parameter \`${handleField}\`, which is also the field the generated Java class for \`${iface.name}\` holds its \`${root?.name}\` handle in — the class would declare two fields of that name. Rename the parameter.`,
+          message: `the call chain for \`${iface.name}.${fn.name}\` uses the parameter \`${handleField}\`, which is also the field the generated Java and Node classes for \`${iface.name}\` hold their \`${root?.name}\` handle in — each class would declare two fields of that name. Rename the parameter.`,
           ...at(fn.loc),
         });
       }
@@ -1189,10 +1237,11 @@ export const validateModel = (
   // `cfg.java.pkg`, not `cfg.java`: the Java target has two independent halves and only
   // the `GenModel` one is selected here. A config asking for `java.api` alone needs no
   // model at all, and reporting MDL001 for it told the author to declare a `GenModel`
-  // that nothing would read.
+  // that nothing would read. `ts` likewise: with `ts.api` and no `schema` it emits only the
+  // binding, which needs no model either.
   const modelTargets = [
     cfg.schema && "schema",
-    cfg.ts && "ts",
+    cfg.ts && !cfg.ts.api && "ts",
     cfg.java?.pkg && "java",
     cfg.go?.model && "go.model",
   ].filter(Boolean) as string[];

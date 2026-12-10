@@ -115,8 +115,9 @@ try-with-resources for a synchronous method, and in a `whenComplete` on the futu
 the _operation_ is. Both overloads exist side by side, so a listener that does have to
 outlive the call still takes the token.
 
-`@scoped` affects the Java target only. Nothing in Go or in the C ABI changes: the tag is
-about lifetime, not representation.
+`@scoped` affects the bindings only; the Node overload is
+[described there](node-binding.md#listener--an-interface-you-implement-plus-a-registration).
+Nothing in Go or in the C ABI changes: the tag is about lifetime, not representation.
 
 | Rejected                                                    | Code    |
 | ----------------------------------------------------------- | ------- |

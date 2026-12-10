@@ -51,7 +51,7 @@ const { diagnostics, files } = generate({
 | `verbose` | `boolean?` | Print a per-file `UPDATED` / `NO CHANGES` / `EXISTS, LEFT ALONE` / `DRIFTED, LEFT ALONE` line under each target's label.                                                                                                                          |
 | `dryRun`  | `boolean?` | Run every generator and compare against disk, but write nothing. The returned `files` still report what _would_ change.                                                                                                                           |
 | `schema`  | `GenCfg?`  | JSON Schema.                                                                                                                                                                                                                                      |
-| `ts`      | `GenCfg?`  | Ajv validators.                                                                                                                                                                                                                                   |
+| `ts`      | `TsCfg?`   | Ajv validators — and, with `ts.api`, the Node binding.                                                                                                                                                                                            |
 | `java`    | `JavaCfg?` | Records, interfaces, `Identifiers` — and, with `java.api`, the FFM binding.                                                                                                                                                                       |
 | `go`      | `GoCfg?`   | See below.                                                                                                                                                                                                                                        |
 
@@ -368,16 +368,33 @@ runtime.
 
 ## `ts`
 
-`GenCfg` and nothing else — `path` (default `ts`) and `label`. One `validate.ts` is
-written there.
+| Field   | Type        | Notes                                                                   |
+| ------- | ----------- | ----------------------------------------------------------------------- |
+| `path`  | `string?`   | Directory for every TypeScript file, under `outDir`. Default `ts`.      |
+| `label` | `string?`   | Display name for `verbose`.                                             |
+| `api`   | `TsApiCfg?` | The `GenApi`-driven Node binding. From `GenApi`, unlike the validators. |
+
+Like `java`, `ts` has two halves, and `api` decides which are emitted:
+
+| Config                       | Emits                                  |
+| ---------------------------- | -------------------------------------- |
+| `{}`, with `schema`          | `validate.ts`                          |
+| `{ api: {} }`, with `schema` | both, side by side in one directory    |
+| `{ api: {} }`, no `schema`   | the Node binding alone                 |
+| `{}`, no `schema`            | nothing useful — reported **(CFG009)** |
+
+### The validators
+
+One `validate.ts` is written to `path`.
 
 Every namespace whose `@interface` base carries a `@discriminator` gets a
 `validate<Ns>(data)` dispatcher; a namespace of plain data types gets per-type validators
 and no dispatcher, which is the ordinary case and is not reported. See
 [the model contract](model-contract.md#5-dispatchers).
 
-**`ts` requires `schema` (CFG009).** The emitted validators read the schema at runtime,
-so the schema target has to write it. The import specifier is computed from the two
+**The validators require `schema` (CFG009).** They read the schema at runtime, so the
+schema target has to write it. A `ts` with `api` and no `schema` emits the binding alone and
+is not reported. The import specifier is computed from the two
 resolved directories, which means they may sit anywhere relative to each other:
 
 | `schema` resolves to | `ts` resolves to | emitted import            |
@@ -385,6 +402,26 @@ resolved directories, which means they may sit anywhere relative to each other:
 | `gen/schema`         | `gen/ts`         | `"../schema/schema.json"` |
 | `gen`                | `gen`            | `"./schema.json"`         |
 | `gen/ts/schema`      | `gen/ts`         | `"./schema/schema.json"`  |
+
+### `ts.api` — the Node binding
+
+The validators come from `GenModel`. This one comes from `GenApi`, and is the Node-side
+counterpart of [`java.api`](#javaapi--the-ffm-binding): a koffi binding to the shared library
+the CGo wrapper becomes. It needs Node 22.18 or later, and `koffi` in the consuming project.
+
+| Field | Type      | Notes                                                                                       |
+| ----- | --------- | ------------------------------------------------------------------------------------------- |
+| `lib` | `string?` | Defaults to [`go.cgo.lib`](#go), then to the last segment of `go.module`, then to `genffi`. |
+
+It writes `api.ts`, `ffi.ts`, `runtime.ts` and, when the api has an async method or a
+listener, `worker.ts`, all into `ts.path` next to `validate.ts`. The file names cannot clash.
+
+`lib` resolves exactly as `java.api.lib` does, through one shared function, so the Java and
+the Node binding cannot load different files.
+
+A signature naming a `GenModel` type makes the binding import it from the definitions file,
+so that file has to say `export namespace GenModel` **(NODE002)**. See
+[the Node binding](node-binding.md) for what is emitted and what it requires at runtime.
 
 ---
 

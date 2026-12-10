@@ -70,7 +70,7 @@ src/
   json-schema/        # JSON Schema extraction (GenModel)
   go/                 # model, api, cgo wrapper, stubs, Makefile, Go type mapping
   java/               # model records, the FFM binding, Java type mapping
-  js/                 # Ajv validators + (experimental) napi wrapper
+  js/                 # Ajv validators, the Node binding, Node type mapping
 docs/guide/           # the consumer contract
 docs/design/          # architecture, decisions, invariants, test strategy
 examples/             # five runnable definitions files, one story each

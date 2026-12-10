@@ -15,10 +15,10 @@ what they are, [invariants](invariants.md) what a change must not break, and
 genffi reads the same file twice, because behavior and data are described differently and no
 single reader serves both.
 
-| Pass      | Source construct                | Mechanism                                        | Feeds                                       |
-| --------- | ------------------------------- | ------------------------------------------------ | ------------------------------------------- |
-| **Model** | `GenModel.*` types/enums/consts | `typescript-json-schema`                         | JSON Schema, Java model, Go model, Ajv      |
-| **API**   | `GenApi.*` interfaces           | a TypeScript compiler AST walk (`analyzeSource`) | Go api, CGo wrapper, Go stubs, Java binding |
+| Pass      | Source construct                | Mechanism                                        | Feeds                                                     |
+| --------- | ------------------------------- | ------------------------------------------------ | --------------------------------------------------------- |
+| **Model** | `GenModel.*` types/enums/consts | `typescript-json-schema`                         | JSON Schema, Java model, Go model, Ajv                    |
+| **API**   | `GenApi.*` interfaces           | a TypeScript compiler AST walk (`analyzeSource`) | Go api, CGo wrapper, Go stubs, Java binding, Node binding |
 
 The model pass wants JSON Schema semantics — `$ref`, `anyOf`, annotations as keywords — and a
 schema generator already produces exactly that. The API pass wants signatures, JSDoc tags and
@@ -54,8 +54,8 @@ reports all four.
 4. **`validateApi` + `validateModel`** — the input rules, collected together. Unlike the two
    gates above, this one does not return early: without `strict` the diagnostics are reported
    and generation continues.
-5. **The targets**, each emitted as it completes — schema, ts, java (model half, then api
-   half), go (`mod`, `model`, `api`, and inside the api branch `cgo` and `impl`).
+5. **The targets**, each emitted as it completes — schema, ts (validators, then the Node
+   binding), java (model half, then api half), go (`mod`, `model`, `api`, and inside the api branch `cgo` and `impl`).
 
 Because each target is written as it finishes, a failure part-way through leaves the earlier
 targets' files on disk. Under `strict` the input problems are all reported before any writing
@@ -88,12 +88,12 @@ src/
   json-schema/        # the model extraction pass and the schema target
   go/                 # model, api, cgo wrapper, stubs, Makefile — plus lang.ts, the Go mapping
   java/               # model records and identifiers (data.ts, index.ts), the FFM binding (api.ts, ffi.ts), lang.ts
-  js/                 # the Ajv validators, and the experimental napi wrapper
+  js/                 # the Ajv validators (index.ts), the Node binding (api.ts, ffi.ts, runtime.ts), lang.ts
 ```
 
 The rule that keeps this from drifting: **one type mapping per target language, living with
 the emitter that uses it** — `common/c.ts`, `go/lang.ts`, `java/lang.ts`, all reached through
-`typeToLang`. A second mapping anywhere else does not duplicate the first, it
+`typeToLang`, and `js/lang.ts` for the Node binding. A second mapping anywhere else does not duplicate the first, it
 [disagrees with it](invariants.md#one-type-mapping-per-target-language-and-it-lives-with-its-emitter).
 
 ---

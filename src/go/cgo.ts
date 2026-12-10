@@ -1244,8 +1244,24 @@ const callbackReturn =
     // A model answer decodes into a local of its own, and a decode failure *replaces* the
     // answer rather than being reported beside it: bytes that are not the declared type mean
     // there is no value, so `goError` is not consulted at all on that path.
+    //
+    // Only once there is a value to decode, though: a failed or absent answer arrives with no
+    // bytes at all, and decoding those would replace the listener's own error, or its
+    // "nothing", with "unexpected end of JSON input".
     const prologue = model
       ? [
+          `if err != nil {`,
+          `\treturnCallback(inv, callbackAnswer{err: goError(err)})`,
+          `\treturn`,
+          `}`,
+          ...(f.returnOptional
+            ? [
+                `if ok != 1 {`,
+                `\treturnCallback(inv, callbackAnswer{})`,
+                `\treturn`,
+                `}`,
+              ]
+            : []),
           `${ANSWER}_value, ${ANSWER}_err := ${modelFunc("Unmarshal", f.returnType)}(${valueToGo("Uint8Array", ANSWER)})`,
           `if ${ANSWER}_err != nil {`,
           `\treturnCallback(inv, callbackAnswer{err: ${ANSWER}_err})`,

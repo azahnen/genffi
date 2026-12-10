@@ -442,6 +442,15 @@ describe("validateApi", () => {
         expect(found[0]).toContain("`Root` handle");
       });
 
+      // The Node fold class holds the same field, as a `#private` one, so two of one name are
+      // a syntax error there.
+      it("should report FOLD004 when ts.api is configured", () => {
+        const found = messages({ ...goCfg(source), ts: { api: {} } });
+
+        expect(found).toHaveLength(1);
+        expect(found[0]).toContain("`root`");
+      });
+
       it("should report nothing for a Go-only build", () => {
         expect(messages(goCfg(source))).toEqual([]);
       });
@@ -653,6 +662,53 @@ describe("validateApi", () => {
     expect(validateApi(api, goCfg("x.ts")).map((d) => d.code)).toContain(
       "API010",
     );
+  });
+});
+
+// Only the Node binding can be broken by one of these, so — like JAVA001 — the rule runs
+// only when its target is configured.
+describe("validateNodeNames", () => {
+  const source = fixture("node-reserved");
+  const api = generateApi(source);
+
+  it("should report every kind of declaration that can collide", () => {
+    const diagnostics = validateApi(api, { source, ts: { api: {} } });
+
+    expect(diagnostics.map((d) => d.code)).toEqual(Array(3).fill("NODE001"));
+    expect(diagnostics.map((d) => d.message.split("`")[1])).toEqual([
+      "Registration",
+      "Symbol",
+      "FfiError",
+    ]);
+  });
+
+  it("should stay silent when only the Go target is configured", () => {
+    expect(validateApi(api, goCfg(source))).toEqual([]);
+  });
+});
+
+// The binding imports the model types from the definitions file itself, which a global
+// `namespace GenModel` cannot provide.
+describe("NODE002", () => {
+  const codes = (source: string, cfg: Cfg) =>
+    validateApi(generateApi(source), cfg).map((d) => d.code);
+  const unexported = "examples/command-model.ts";
+  const exported = "src/go/__tests__/model-type.fixtures.ts";
+
+  it("should report a GenModel the binding cannot import", () => {
+    expect(
+      codes(unexported, { source: unexported, ts: { api: {} } }),
+    ).toContain("NODE002");
+  });
+
+  it("should accept an exported GenModel", () => {
+    expect(
+      codes(exported, { source: exported, ts: { api: {} } }),
+    ).not.toContain("NODE002");
+  });
+
+  it("should stay silent when the Node binding is not configured", () => {
+    expect(codes(unexported, goCfg(unexported))).not.toContain("NODE002");
   });
 });
 

@@ -110,6 +110,27 @@ describe("generate", () => {
     expect(result.files.every((f) => f.target === "java.api")).toBe(true);
   });
 
+  // The Node counterpart: `ts.api` without `schema` is the binding alone, no validators.
+  it("should emit the Node binding alone, from a source with no GenModel", () => {
+    const result = generate({
+      source: "src/common/__tests__/async.fixtures.ts",
+      outDir: `${out}/node-only`,
+      ts: { api: { lib: "blobs" } },
+    });
+
+    expect(result.diagnostics).toEqual([]);
+    expect(tree("node-only")).toEqual([
+      "node-only/ts/api.ts",
+      "node-only/ts/ffi.ts",
+      "node-only/ts/runtime.ts",
+      "node-only/ts/worker.ts",
+    ]);
+    expect(result.files.every((f) => f.target === "ts.api")).toBe(true);
+    expect(readFileSync(join(out, "node-only/ts/ffi.ts"), "utf8")).toContain(
+      "GENFFI_LIBRARY_BLOBS",
+    );
+  });
+
   it("should leave a target's directory absent when it is not configured", () => {
     generate({
       source: "examples/model.ts",

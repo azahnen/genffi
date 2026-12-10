@@ -5,15 +5,15 @@
 Describe your API surface and data model once, in TypeScript. genffi extracts it and emits
 matching code across languages: a JSON Schema, Java DTOs, a Go data model, Go interfaces, a Go
 **CGo shared-library wrapper** (`//export`ed C ABI), Go implementation stubs, a Java FFM caller,
-and TypeScript (Ajv) validators.
+a Node (koffi) caller, and TypeScript (Ajv) validators.
 
 The architecture it is built for: implement a **core in Go**, compile it to a **C shared
 library** through the generated wrapper, and call into it from Java, Node or C — with every
 side's types staying in sync with the one TypeScript definition.
 
-> **Status.** The Go, Java and JSON-Schema targets are mature and load-bearing. The JS / N-API
-> target is **experimental and incomplete** — see
-> [known limitations](./docs/guide/known-limitations.md).
+> **Status.** The Go, Java and JSON-Schema targets are mature and load-bearing. The Node
+> binding is new: compiled and run end to end, with its gaps in
+> [known limitations](./docs/guide/known-limitations.md#the-node-binding).
 
 ## What it generates
 
@@ -27,7 +27,7 @@ side's types staying in sync with the one TypeScript definition.
 | **Java model**     | Records and interfaces with Jackson `@JsonSubTypes` polymorphism, `Identifiers` | ✅ most complete data target        |
 | **JSON Schema**    | `schema.json` — the backbone of the model pipeline                              | ✅ stable                           |
 | **TS validators**  | Ajv-based `validate.ts`                                                         | ✅ runs; `ajv` is yours to install  |
-| **JS / N-API**     | _currently a copy of the Go CGo wrapper_                                        | ❌ incomplete — do not use          |
+| **Node binding**   | A koffi caller in erasable TypeScript: handles, folds, promises, listeners      | ✅ compiled and run, needs `koffi`  |
 
 ## Getting started
 
@@ -139,12 +139,12 @@ All of them run with `strict: true`, so they double as a calibration check on th
 
 ## Documentation
 
-| If you want to…                       | Read                                                                                                |
-| ------------------------------------- | --------------------------------------------------------------------------------------------------- |
-| use genffi                            | [`docs/guide/`](./docs/guide) — what it can do, and how to get it to do that                        |
-| know the exact rules for your input   | [`GenApi`](./docs/guide/api-contract.md) · [`GenModel`](./docs/guide/model-contract.md)             |
-| bind the library from C, Node or Java | [memory ownership](./docs/guide/memory-ownership.md) · [Java binding](./docs/guide/java-binding.md) |
-| change genffi itself                  | [`docs/design/`](./docs/design) — architecture, decisions, invariants                               |
+| If you want to…                       | Read                                                                                                                                               |
+| ------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
+| use genffi                            | [`docs/guide/`](./docs/guide) — what it can do, and how to get it to do that                                                                       |
+| know the exact rules for your input   | [`GenApi`](./docs/guide/api-contract.md) · [`GenModel`](./docs/guide/model-contract.md)                                                            |
+| bind the library from C, Node or Java | [memory ownership](./docs/guide/memory-ownership.md) · [Java binding](./docs/guide/java-binding.md) · [Node binding](./docs/guide/node-binding.md) |
+| change genffi itself                  | [`docs/design/`](./docs/design) — architecture, decisions, invariants                                                                              |
 
 [`docs/README.md`](./docs) is the full index.
 
@@ -174,8 +174,8 @@ what else to update when you change what genffi accepts or emits.
 
 ## Known gaps
 
-The JS/N-API target is the incomplete one. The accepted signature grammar is also narrow by
-design — `(a: T, b: U) => R` over basic and declared types, with anything else reported rather
+The Node binding is the newest target, and a `bigint` inside a model type does not cross from
+it yet. The accepted signature grammar is narrow by design — `(a: T, b: U) => R` over basic and declared types, with anything else reported rather
 than emitted. See [known limitations](./docs/guide/known-limitations.md) for the list with
 symptoms and workarounds.
 

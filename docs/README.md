@@ -24,6 +24,7 @@ that way, what a change must not break, and how any of it is verified.
 | [Callbacks](guide/callbacks.md)                 | How does the library call back into me, and what does a `@listener` cost?            |
 | [Memory ownership](guide/memory-ownership.md)   | I am writing the binding on the other side of the FFI. What do I have to free?       |
 | [Java binding](guide/java-binding.md)           | What does the generated Java caller look like, and what does it need to run?         |
+| [Node binding](guide/node-binding.md)           | What does the generated Node caller look like, and what does it need to run?         |
 | [Known limitations](guide/known-limitations.md) | Is this a bug or am I holding it wrong?                                              |
 
 ## Changing genffi

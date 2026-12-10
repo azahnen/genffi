@@ -25,6 +25,7 @@ import {
   generateJava,
   type Hooks,
 } from "./java/index.js";
+import { generateNodeApi } from "./js/api.js";
 import { generateJsValidators } from "./js/index.js";
 import { generateJsonSchema, type SchemaResult } from "./json-schema/index.js";
 
@@ -43,6 +44,7 @@ export { type Diagnostic, formatDiagnostics } from "./common/validate.js";
 // emitted binding imposes, and the generated `package-info.java` is otherwise the only place
 // that states it.
 export { generateJavaApi, JAVA_RELEASE } from "./java/api.js";
+export { generateNodeApi } from "./js/api.js";
 export type {
   ClassGenerator,
   ClassGenerators,
@@ -73,8 +75,25 @@ export type GenLangCfg = GenCfg & {
  * configuration second — and configuration for a question nobody should have had to
  * answer. A dispatcher is now emitted for **every** namespace whose `@interface` base
  * carries a `@discriminator`, so there is no name to align and nothing to set.
+ *
+ * The validators need the `schema` target (CFG009). With `api` set and no `schema`, the
+ * target emits the binding alone.
  */
-export type TsCfg = GenCfg;
+export type TsCfg = GenCfg & {
+  api?: TsApiCfg;
+};
+
+/**
+ * The `GenApi`-driven half of the TypeScript target: a koffi binding to the shared library
+ * the CGo wrapper becomes, for Node. `api.ts`, `ffi.ts`, `runtime.ts` and, when the api has
+ * listeners or async methods, `worker.ts`, written next to the validators.
+ *
+ * The generated code depends on `koffi`, an optional peer dependency of genffi.
+ */
+export type TsApiCfg = {
+  /** Defaults to `go.cgo.lib`, then to the last segment of `go.module`. */
+  lib?: string;
+};
 
 export type GoPkgCfg = {
   pkg?: string;
@@ -321,6 +340,13 @@ const basePathOf = (
  * `generateJsValidators` defaults to, which keeps the fallback consistent for a caller
  * driving the generator directly; that default *is* reachable and is a different question.
  */
+/** `to` as a module specifier relative to the directory `from`: posix, and always explicit. */
+const specifier = (from: string, to: string): string => {
+  const rel = relative(from, to).split(sep).join("/");
+
+  return rel.startsWith(".") ? rel : `./${rel}`;
+};
+
 const schemaImportFrom = (tsBase: string, schemaBase?: string): string => {
   if (schemaBase === undefined) {
     return "./schema.json";
@@ -404,20 +430,41 @@ export const generate = (cfg: Cfg): GenerateResult => {
   );
   //console.log("Data namespaces:", dataNs);
 
+  // One answer for both bindings, so the Java and the Node side cannot load different files.
+  const libraryOf = (own?: string): string =>
+    own || go?.cgo?.lib || (go?.module ? libraryName(go.module) : "genffi");
+
   if (ts) {
     const tsBase = basePathOf(cfg, ts, "ts");
 
-    const code: Result = generateJsValidators(
-      schema.obj,
-      ts.label || "Typescript code",
-      undefined,
-      schemaImportFrom(
-        tsBase,
-        schemaCfg && basePathOf(cfg, schemaCfg, "schema"),
-      ),
-    );
+    // Without `schema` the validators have nothing to import, and a `ts` asking for no
+    // binding either is CFG009 — so reaching here without one means the binding alone.
+    if (schemaCfg || !ts.api) {
+      const code: Result = generateJsValidators(
+        schema.obj,
+        ts.label || "Typescript code",
+        undefined,
+        schemaImportFrom(
+          tsBase,
+          schemaCfg && basePathOf(cfg, schemaCfg, "schema"),
+        ),
+      );
 
-    emit(code, tsBase, "ts");
+      emit(code, tsBase, "ts");
+    }
+
+    if (ts.api) {
+      const binding: Result = generateNodeApi(
+        ts.label || "Node API",
+        api,
+        libraryOf(ts.api.lib),
+        // The definitions file is valid TypeScript, so the binding names its model types by
+        // importing them — type-only, so the file is never loaded at run time.
+        specifier(tsBase, resolve(source)),
+      );
+
+      emit(binding, tsBase, "ts.api");
+    }
   }
 
   if (java) {
@@ -454,9 +501,7 @@ export const generate = (cfg: Cfg): GenerateResult => {
         // `generateJavaApi` through some other path, where a single-segment package at
         // least compiles.
         java.api.pkg || (java.pkg ? `${java.pkg}.api` : "api"),
-        java.api.lib ||
-          go?.cgo?.lib ||
-          (go?.module ? libraryName(go.module) : "genffi"),
+        libraryOf(java.api.lib),
         // The model half as the binding needs to see it. `java.pkg` is what selects it,
         // and CFG013 reports a `GenApi` naming a model type without one — so an api that
         // needs the records is either given them or has already said why it was not.
