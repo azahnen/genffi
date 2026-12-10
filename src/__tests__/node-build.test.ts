@@ -463,6 +463,7 @@ const build = (
       api,
       lib,
       model ? "../model.ts" : undefined,
+      schema?.obj.definitions,
     ).files.map((f) => ({ ...f, path: `ts/${f.path}` })),
     { path: "main.ts", content: options.main },
     { path: "checks.ts", content: checks },
@@ -685,16 +686,15 @@ eq(
   "a nested model type, every field changed by Go",
 );
 
-//=== bigint: sent exactly, received as a number ===
+//=== bigint: exact both ways ===
 eq(Lab.bigText({ ...doc, big: BIG }), "1152921504606846977", "a bigint above 2^53 reaches Go exactly");
-// Pins the known limitation "A \\\`bigint\\\` inside a model type comes back as a \\\`number\\\`"
-// (docs/guide/known-limitations.md). When receiving is fixed this flips to \\\`42n\\\`.
-eq(grown.big as unknown, 42, "a bigint field comes back as a number (known limitation)");
+eq(grown.big, 42n, "a bigint field comes back as a bigint");
+eq(Lab.grow({ ...doc, big: BIG }).big, BIG + 1n, "a bigint above 2^53 comes back exactly");
 
 //=== @optional, both branches ===
 eq(
   Lab.find("present"),
-  { title: "found", tags: ["a"], grid: [[1, 2], []], meta: { key: "k", value: 1 }, parts: [], big: 7 },
+  { title: "found", tags: ["a"], grid: [[1, 2], []], meta: { key: "k", value: 1 }, parts: [], big: 7n },
   "@optional model, present",
 );
 eq(Lab.find("absent"), undefined, "@optional model, absent");
@@ -730,7 +730,7 @@ await fails(() => Lab.area(hexagon), /Hexagon/, "an unknown discriminator fails 
   eq(shapes, [{ kind: "Rect", w: 10, h: 4 }], "a polymorphic model as a callback argument");
   eq(
     docs,
-    [{ title: "watched", tags: ["x", "y"], grid: [[3]], meta: { key: "w", value: 2 }, parts: [{ key: "p", value: 3 }], big: 9000000000 }],
+    [{ title: "watched", tags: ["x", "y"], grid: [[3]], meta: { key: "w", value: 2 }, parts: [{ key: "p", value: 3 }], big: 9000000000n }],
     "a plain model as a callback argument",
   );
 }

@@ -16,9 +16,11 @@ import {
 import { generated } from "../common/generated.ts";
 import type { File, Result } from "../common/io.ts";
 import { firstLetterToLowerCase } from "../common/schema.ts";
+import type { Definition } from "typescript-json-schema";
 import { generateNodeFfi } from "./ffi.ts";
 import { nodeLang, type NodeLang } from "./lang.ts";
 import { generateNodeRuntime, generateNodeWorker } from "./runtime.ts";
+import { bigintShapes } from "./shapes.ts";
 
 /**
  * The `GenApi`-driven Node target: a TypeScript binding to the shared library the CGo
@@ -458,8 +460,11 @@ export const generateNodeApi = (
    * the binding. Required when the api names a model type.
    */
   modelImport?: string,
+  /** The model schema's `definitions`, which say where a model type holds a `bigint`. */
+  definitions: { [ns: string]: { [name: string]: Definition } } = {},
 ): Result => {
-  const lang = nodeLang(api, lib);
+  const shapes = bigintShapes(definitions);
+  const lang = nodeLang(api, lib, shapes);
   const exports = exportsOf(api);
   const models = (api.models ?? []).length > 0;
 
@@ -532,6 +537,7 @@ ${declarations.join("")}`;
           lib,
           models ? modelImport : undefined,
           blocking,
+          shapes,
         ),
       ),
       toFile("runtime.ts", generateNodeRuntime(api, exports, lib)),

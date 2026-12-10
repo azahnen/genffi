@@ -1,5 +1,6 @@
 import type { ApiType, BasicType, StructType, Type } from "../common/api.ts";
 import { isModelType, modelTypeOf } from "../common/api.ts";
+import type { Shape } from "./shapes.ts";
 
 /**
  * The spellings of one type on the Node side of the boundary.
@@ -28,6 +29,8 @@ export type NodeLang = {
   isHandle: (t: Type) => boolean;
   isModel: (t: Type) => boolean;
   isCallback: (t: Type) => boolean;
+  /** For a model type holding a `bigint`, its key in `bigintShapes`. */
+  bigintShape: (t: Type) => string | undefined;
 };
 
 const types: Record<BasicType, string> = {
@@ -54,7 +57,11 @@ const basic = (t: Type): t is BasicType => Object.hasOwn(types, t);
 export const pointerTo = (c: string): string =>
   c.endsWith("*") ? `${c}*` : `${c} *`;
 
-export const nodeLang = (api: ApiType, lib: string): NodeLang => {
+export const nodeLang = (
+  api: ApiType,
+  lib: string,
+  shapes: Map<string, Shape> = new Map(),
+): NodeLang => {
   const structs = new Set(api.structs.map((s) => s.name));
   const enums = new Set(api.enums.map((e) => e.name));
   const handles = new Set(
@@ -71,6 +78,12 @@ export const nodeLang = (api: ApiType, lib: string): NodeLang => {
   const isHandle = (t: Type) => handles.has(t);
   const isModel = (t: Type) => isModelType(t);
   const isCallback = (t: Type) => callbacks.has(t);
+  const bigintShape = (t: Type) => {
+    const ref = modelTypeOf(t);
+    const key = ref && `${ref.ns}/${ref.name}`;
+
+    return key && shapes.has(key) ? key : undefined;
+  };
 
   // koffi keeps one registry of type names per thread, so two bindings loaded into one
   // process would both register an `Item` and the second would throw. The library name is
@@ -160,6 +173,7 @@ export const nodeLang = (api: ApiType, lib: string): NodeLang => {
     isHandle,
     isModel,
     isCallback,
+    bigintShape,
   };
 };
 

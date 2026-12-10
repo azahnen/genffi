@@ -99,8 +99,7 @@ Two more runs share the setup:
   a polymorphic `@interface` base both ways, a nested plain type, `@optional`, `@throws`
   including a discriminator Go cannot decode, async, a fold chain, a listener argument and a
   listener answer (plain and `@optional`). A `bigint` above 2^53 is judged on the Go side,
-  which echoes it as text; receiving one pins today's `number` (see known limitations), so
-  that check flips when the reviver lands. It is also the only run of the Go side's model
+  which echoes it as text, and on the way back, where it has to arrive as the exact `bigint`. It is also the only run of the Go side's model
   `_Return` with an error or an absent answer, which used to decode the empty payload and
   replace the listener's error with "unexpected end of JSON input";
 - the first run **compiled to JavaScript** with `rewriteRelativeImportExtensions`. The runtime

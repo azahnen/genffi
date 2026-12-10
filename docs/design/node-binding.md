@@ -261,12 +261,11 @@ xtralink is the first consumer and covers the hard shapes: three listeners, one 
 
 ## Open questions
 
-- **`bigint` inside model types.** `JSON.parse` turns an `int64` field such as
-  `BaseJob.createdAt` into a `number`, losing precision above 2^53 while the type says `bigint`.
-  Sending is solved: `json$` writes a `bigint` with `JSON.rawJSON`.
-  Listed in [known limitations](../guide/known-limitations.md#a-bigint-inside-a-model-type-comes-back-as-a-number).
-  Recommendation: parse with a reviver keyed on the schema's `int64` fields. The reviver comes
-  from the schema the `schema` target already emits.
+- **`bigint` inside model types.** Solved. `JSON.parse` would turn an `int64` field such as
+  `BaseJob.createdAt` into a `number`. Sending writes a `bigint` with `JSON.rawJSON`; receiving
+  walks the value along a shape generated from the schema's `int64` fields (`src/js/shapes.ts`)
+  and converts those fields with `BigInt`. A number above 2^53 is converted from its source text,
+  which the `JSON.parse` reviver receives since Node 21, so it arrives exact.
 - **Validation on the boundary.** The `validate.ts` validators could check model values before
   they cross. Recommendation: leave it out of the first version; the Go side unmarshals strictly
   already.

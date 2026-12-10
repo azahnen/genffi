@@ -2,6 +2,7 @@ import type { ApiType, StructType, Type, VarType } from "../common/api.ts";
 import type { CExport, ExportParam, Exports } from "../common/exports.ts";
 import { needsLength } from "../common/lang.ts";
 import { type NodeLang, pointerTo, registrationOrder } from "./lang.ts";
+import type { Shape } from "./shapes.ts";
 
 /**
  * `ffi.ts` — the koffi layer: the library, the struct types, one prototype per C export and
@@ -204,7 +205,9 @@ const takeC = (
     return `takeBytes$(${expr}, ${len})`;
   }
   if (lang.isModel(type)) {
-    return `takeJson$(${expr}, ${len}) as ${lang.raw(type)}`;
+    const shape = lang.bigintShape(type);
+
+    return `takeJson$(${expr}, ${len}${shape ? `, shapes$["${shape}"]` : ""}) as ${lang.raw(type)}`;
   }
   if (lang.isStruct(type)) {
     return `${type}$take(${expr})`;
@@ -695,6 +698,93 @@ const takeJson$ = (p: Native$, n: number): unknown => {
   },
 ];
 
+/** The same, for a model type holding a `bigint`; only emitted when one does. */
+const bigintHelpers: Chunk[] = [
+  {
+    name: "takeJson$",
+    code: `/** As \`takeJson$\`, giving the \`bigint\`s of the model type \`shape\` describes back. */
+const takeJson$ = (p: Native$, n: number, shape?: Shape$): unknown => {
+  if (p === null) {
+    throw new FfiError("the library returned no value: the call panicked inside it (see stderr)");
+  }
+  const text = fromUtf8$.decode(takeBytes$(p, n));
+
+  return shape ? parseBigints$(text, shape) : JSON.parse(text);
+};`,
+  },
+  {
+    name: "parseBigints$",
+    code: `/**
+ * Where the \`bigint\`s sit in a model type, so a received one gets them back: plain
+ * \`JSON.parse\` makes every number a \`number\`, and one above 2^53 loses digits on the way.
+ */
+type Shape$ =
+  | "bigint"
+  | { fields: { [name: string]: Shape$ } }
+  | { items: Shape$ }
+  | { values: Shape$ }
+  | { ref: string }
+  | { tag: string; cases: { [literal: string]: Shape$ } }
+  | { anyOf: Shape$[] };
+
+/**
+ * Parses, then turns the numbers at the shape's \`bigint\` positions into \`bigint\`s. A number
+ * too large for a \`number\` keeps its source text, read off the reviver's context (Node 21+),
+ * so it converts exactly; everything else stays as \`JSON.parse\` made it.
+ */
+const parseBigints$ = (text: string, shape: Shape$): unknown => {
+  const top: { [key: string]: unknown } = {};
+  const exact = new WeakMap<object, Map<string, string>>();
+
+  top[""] = JSON.parse(text, function (this: object, key: string, value: unknown, context?: { source?: string }) {
+    if (typeof value === "number" && !Number.isSafeInteger(value) && /^-?\\d+$/.test(context?.source ?? "")) {
+      const holder = key === "" ? top : this;
+      exact.set(holder, (exact.get(holder) ?? new Map()).set(key, context!.source!));
+    }
+    return value;
+  });
+
+  const revive = (holder: { [key: string]: unknown }, key: string, shape: Shape$): void => {
+    const value = holder[key];
+
+    if (value === null || value === undefined) {
+      return;
+    }
+    if (shape === "bigint") {
+      if (typeof value === "number") {
+        holder[key] = BigInt(exact.get(holder)?.get(key) ?? value);
+      }
+      return;
+    }
+    if (typeof value !== "object") {
+      return;
+    }
+    const object = value as { [key: string]: unknown };
+
+    if ("ref" in shape) {
+      revive(holder, key, shapes$[shape.ref]);
+    } else if ("anyOf" in shape) {
+      shape.anyOf.forEach((branch) => revive(holder, key, branch));
+    } else if ("tag" in shape) {
+      const branch = shape.cases[String(object[shape.tag])];
+      if (branch) {
+        revive(holder, key, branch);
+      }
+    } else if ("items" in shape) {
+      Object.keys(object).forEach((index) => revive(object, index, shape.items));
+    } else if ("values" in shape) {
+      Object.keys(object).forEach((name) => revive(object, name, shape.values));
+    } else {
+      Object.entries(shape.fields).forEach(([name, field]) => revive(object, name, field));
+    }
+  };
+  revive(top, "", shape);
+
+  return top[""];
+};`,
+  },
+];
+
 const futures = `
 export const Ffi_WaitAny: (timeoutMs: number) => number = lib.func("int64_t Ffi_WaitAny(int timeout_ms)");`;
 
@@ -730,6 +820,8 @@ export const generateNodeFfi = (
   modelImport: string | undefined,
   /** Downcalls a call worker runs, by symbol. */
   blocking: string[],
+  /** Where the `bigint`s sit in each model type holding one. */
+  shapes: Map<string, Shape> = new Map(),
 ): string => {
   const async = api.interfaces.some((i) => i.functions.some((f) => f.async));
   const hasCallbacks = api.interfaces.some((i) => i.callback);
@@ -737,7 +829,16 @@ export const generateNodeFfi = (
   const ordered = registrationOrder(api.structs);
 
   const chunks: Chunk[] = [
-    ...helpers,
+    ...(shapes.size > 0
+      ? [
+          ...helpers.filter((h) => h.name !== "takeJson$"),
+          ...bigintHelpers,
+          {
+            name: "shapes$",
+            code: `const shapes$: { [ref: string]: Shape$ } = ${JSON.stringify(Object.fromEntries(shapes), null, 2)};`,
+          },
+        ]
+      : helpers),
     ...api.structs.map((s) => ({
       name: `Free${s.name}$`,
       code: `const Free${s.name}$ = lib.func("void Free${s.name}(${lang.struct(s.name, "out")} *value)");`,

@@ -461,6 +461,7 @@ export const generate = (cfg: Cfg): GenerateResult => {
         // The definitions file is valid TypeScript, so the binding names its model types by
         // importing them — type-only, so the file is never loaded at run time.
         specifier(tsBase, resolve(source)),
+        schema.obj.definitions,
       );
 
       emit(binding, tsBase, "ts.api");

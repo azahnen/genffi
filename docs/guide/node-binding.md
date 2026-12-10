@@ -226,9 +226,10 @@ the Java side. A zero-length payload, which is what a failed `@throws` call leav
 is never parsed: the `FfiError` is thrown first. Without `@throws`, a value the library
 cannot decode makes the export panic; the wrapper recovers, writes the stack to stderr and
 returns no payload, which the binding throws as an `FfiError` saying the call panicked rather
-than as a JSON parse error. A `bigint` _inside_ a model type is written as
-a raw JSON number, but comes back as a `number`; see
-[known limitations](known-limitations.md#a-bigint-inside-a-model-type-comes-back-as-a-number).
+than as a JSON parse error. A `bigint` _inside_ a model type crosses exactly both ways: it is
+written as a raw JSON number, and a received value is walked along the shape the schema's
+`int64` fields give it, so those fields come back as `bigint`s, above 2^53 included. A field
+typed `unknown` has no shape, so its numbers stay `number`s.
 
 ### Async → `Promise<T>`
 
