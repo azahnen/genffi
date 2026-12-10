@@ -57,6 +57,10 @@ jobs:
           node-version: ${{ matrix.node }}
           cache: "npm"
       - run: npm ci
+      # The examples import their config type from `../build/index.js`; without the build
+      # that import fails to resolve and the schema generator refuses the whole program.
+      - name: 🔨 Build
+        run: node --run build
       - name: ⚡ Tests
         run: node --run test:coverage
 

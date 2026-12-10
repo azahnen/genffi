@@ -42,7 +42,7 @@ suites that need them skip when they are absent.
 
 ```bash
 npm run build               # tsdown: ESM bundle + rolled-up d.ts
-npm test                    # vitest
+npm test                    # vitest; needs a build first, the examples import its types
 npm run test:coverage       # what CI runs
 node --run test:compilers   # the suites that compile and run generated code
 npm run type:check          # tsc --noEmit
